@@ -26,6 +26,25 @@ pub struct ArtistRef {
     pub id: Option<String>,
 }
 
+/// Prefix of an artist "id" that is really a name YouTube didn't link; the
+/// artist page looks it up (`YouTube::artist`).
+pub const ARTIST_BY_NAME: &str = "name:";
+
+/// Where clicking an artist goes: its channel, or a lookup by name.
+pub fn artist_page_id(name: &str, id: Option<&str>) -> Option<String> {
+    match id {
+        Some(id) => Some(id.to_string()),
+        None if !name.trim().is_empty() => Some(format!("{ARTIST_BY_NAME}{}", name.trim())),
+        None => None,
+    }
+}
+
+impl ArtistRef {
+    pub fn page_id(&self) -> Option<String> {
+        artist_page_id(&self.name, self.id.as_deref())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AlbumRef {
     pub name: String,

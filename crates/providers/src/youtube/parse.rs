@@ -133,6 +133,7 @@ fn byline(runs: &[Value]) -> Byline {
             continue;
         }
         let mut linked = false;
+        let artist_group = group.iter().any(|r| matches!(page_type(&r["navigationEndpoint"]), "MUSIC_PAGE_TYPE_ARTIST" | "MUSIC_PAGE_TYPE_USER_CHANNEL"));
         for r in group {
             let ep = &r["navigationEndpoint"];
             match page_type(ep) {
@@ -143,6 +144,12 @@ fn byline(runs: &[Value]) -> Byline {
                 "MUSIC_PAGE_TYPE_ALBUM" => {
                     linked = true;
                     out.album = Some(AlbumRef { name: r["text"].as_str().unwrap_or("").into(), id: browse_id(ep) });
+                }
+                // An unlinked name among linked ones ("A & B" with only A linked) is still an artist.
+                _ if artist_group => {
+                    for name in r["text"].as_str().unwrap_or("").split([',', '&']).map(str::trim).filter(|s| !s.is_empty()) {
+                        out.artists.push(ArtistRef { name: name.into(), id: None });
+                    }
                 }
                 _ => {}
             }
@@ -843,6 +850,15 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/innertube").join(name);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn unlinked_artist_beside_linked_one() {
+        let ep = serde_json::json!({"browseEndpoint": {"browseId": "UC1", "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}});
+        let runs = vec![serde_json::json!({"text": "GOSHA", "navigationEndpoint": ep}), serde_json::json!({"text": " & goshararris"})];
+        let names: Vec<_> = byline(&runs).artists.into_iter().map(|a| (a.name, a.id)).collect();
+        assert_eq!(names, vec![("GOSHA".to_string(), Some("UC1".to_string())), ("goshararris".to_string(), None)]);
+        assert_eq!(model::artist_page_id("goshararris", None).as_deref(), Some("name:goshararris"));
     }
 
     #[test]

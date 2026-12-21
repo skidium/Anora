@@ -389,10 +389,13 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             let _ = e.update(cx, |this, cx| this.navigate(Route::Album { id }, cx));
         }));
     }
-    if let Some(artist) = track.artists.iter().find_map(|ar| ar.id.clone()) {
+    let several = track.artists.len() > 1;
+    for ar in &track.artists {
+        let Some(id) = ar.page_id() else { continue };
+        let label = if several { format!("Go to {}", ar.name) } else { "Go to Artist".into() };
         let e = app.clone();
-        m = m.item(PopupMenuItem::new("Go to Artist").icon(Icon::empty().path(icon("user"))).on_click(move |_, _, cx| {
-            let id = artist.clone();
+        m = m.item(PopupMenuItem::new(label).icon(Icon::empty().path(icon("user"))).on_click(move |_, _, cx| {
+            let id = id.clone();
             let _ = e.update(cx, |this, cx| this.navigate(Route::Artist { id }, cx));
         }));
     }
@@ -471,7 +474,7 @@ pub fn artist_links_styled(
     }
     if artists.len() == 1 {
         let a = &artists[0];
-        let route = a.id.clone().map(|id| Route::Artist { id });
+        let route = a.page_id().map(|id| Route::Artist { id });
         return div()
             .flex()
             .min_w_0()
@@ -486,7 +489,7 @@ pub fn artist_links_styled(
             let sep = if conjunction && i + 1 == artists.len() { " & " } else { ", " };
             line = line.child(div().flex_none().child(sep));
         }
-        let route = a.id.clone().map(|id| Route::Artist { id });
+        let route = a.page_id().map(|id| Route::Artist { id });
         // The last name gives way with an ellipsis when the line is too long.
         let last = i + 1 == artists.len();
         line = line.child(inline_nav_link(SharedString::from(format!("{prefix}-artist-{i}")), a.name.clone(), route, last, cx));
@@ -504,7 +507,7 @@ fn subtitle_segments(
 ) -> Vec<(String, Option<Route>)> {
     let mut targets: Vec<(&str, Route)> = artists
         .iter()
-        .filter_map(|a| (!a.name.is_empty()).then_some((a.name.as_str(), Route::Artist { id: a.id.clone()? })))
+        .filter_map(|a| Some((a.name.as_str(), Route::Artist { id: a.page_id()? })))
         .collect();
     if let Some(al) = album {
         if let Some(id) = al.id.clone() {
@@ -1027,9 +1030,9 @@ mod tests {
     }
 
     #[test]
-    fn leaves_unlinked_subtitles_plain() {
+    fn unlinked_artists_open_by_name() {
         let artists = vec![ArtistRef { name: "Ed Sheeran".into(), id: None }];
         let segs = subtitle_segments("Ed Sheeran, Imagine Dragons", &artists, None);
-        assert_eq!(segs, vec![("Ed Sheeran, Imagine Dragons".into(), None)]);
+        assert_eq!(segs, vec![("Ed Sheeran".into(), Some(Route::Artist { id: "name:Ed Sheeran".into() })), (", Imagine Dragons".into(), None)]);
     }
 }

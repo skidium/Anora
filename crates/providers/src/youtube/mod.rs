@@ -380,6 +380,14 @@ impl YouTube {
     /// that fails, the five stand.
     pub fn artist(&self, id: &str) -> Result<ArtistPage> {
         const TOP_SONGS: usize = 20;
+        let found;
+        let id = match id.strip_prefix(model::ARTIST_BY_NAME) {
+            Some(name) => {
+                found = self.artist_named(name)?;
+                found.as_str()
+            }
+            None => id,
+        };
         let mut page = parse::artist(id, &self.browse(id, None)?);
         let list = page.top_songs_see_all.as_ref().map(|l| l.browse_id.clone()).filter(|b| b.starts_with("VL"));
         if let Some(list) = list.filter(|_| page.top_songs.len() < TOP_SONGS) {
@@ -391,6 +399,14 @@ impl YouTube {
             }
         }
         Ok(page)
+    }
+
+    /// The channel of the artist called `name`: the exact match among artist
+    /// results, else the first one.
+    fn artist_named(&self, name: &str) -> Result<String> {
+        let found = self.search(name, Some(SearchFilter::Artists))?.artists;
+        let pick = found.iter().find(|a| a.title.eq_ignore_ascii_case(name)).or(found.first());
+        pick.map(|a| a.id.clone()).ok_or_else(|| anyhow::anyhow!("Couldn't find {name} on YouTube Music"))
     }
 
     pub fn search(&self, query: &str, filter: Option<SearchFilter>) -> Result<SearchResults> {

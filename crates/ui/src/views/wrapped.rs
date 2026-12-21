@@ -143,7 +143,7 @@ impl Anora {
         // ---- the top artist
         let top_artist = w.top_artists.first().map(|a| {
             let art = artwork(self, a.image.as_deref(), 150.0, 75.0, true, cx);
-            let link = a.id.clone();
+            let link = model::artist_page_id(&a.name, a.id.as_deref());
             div()
                 .id("wrapped-top-artist")
                 .flex()
@@ -211,7 +211,7 @@ impl Anora {
             .enumerate()
             .map(|(i, a)| {
                 let art = artwork(self, a.image.as_deref(), 40.0, 20.0, true, cx);
-                let link = a.id.clone();
+                let link = model::artist_page_id(&a.name, a.id.as_deref());
                 rank_row(i + 1, art, a.name.clone(), format!("{} minutes", thousands(a.minutes)), ("wrapped-artist", i).into())
                     .when(link.is_some(), |d| d.cursor_pointer().hover(move |d| d.bg(p.hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -242,7 +242,7 @@ impl Anora {
             .enumerate()
             .map(|(i, a)| {
                 let art = artwork(self, a.image.as_deref(), 150.0, size::R_ART_LARGE, false, cx);
-                let link = a.id.clone();
+                let link = model::artist_page_id(&a.name, a.id.as_deref());
                 div()
                     .id(("wrapped-album", i))
                     .flex()

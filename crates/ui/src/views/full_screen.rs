@@ -323,7 +323,7 @@ impl Anora {
                 if i > 0 {
                     credits = credits.child(if i + 1 == artists.len() { " & " } else { ", " });
                 }
-                credits = credits.child(link(SharedString::from(format!("fs-artist-{i}")), a.name.clone(), a.id.clone().map(|id| Route::Artist { id }), cx));
+                credits = credits.child(link(SharedString::from(format!("fs-artist-{i}")), a.name.clone(), a.page_id().map(|id| Route::Artist { id }), cx));
             }
         }
         if let Some(al) = &album {
