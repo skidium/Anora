@@ -58,7 +58,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
     <td width="50%" valign="top">
 
 #### Listening
-- **YouTube Music**: home, search, albums, artists, playlists, your library and history. Click any artist or album name to go there.
+- **YouTube Music**: home, search, albums, artists, playlists, your library and history. Click any artist or album name to go there, even an artist YouTube doesn't link. Albums with more than one disc show each disc under its own heading (Settings › Content › Separate discs).
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
 - **Your own music**: add folders and Anora scans them. Rescanning updates every page at once.
 - **Age-restricted songs still play**: from another upload of the same song, your own file of it, or an extension that has it.
@@ -112,7 +112,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.7.6.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.7.7.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -172,7 +172,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.7.6.exe`.
+You get `target\installer\Anora-Setup-1.7.7.exe`.
 
 ---
 
