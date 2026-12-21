@@ -1,6 +1,7 @@
 //! Routed pages (web `routes/*`): Home, New, Search, Album, Artist,
 //! Playlist, Browse, Library sections, Spotify import.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::prelude::FluentBuilder as _;
@@ -99,8 +100,47 @@ impl Anora {
         let no_match = self.list_query(cx).filter(|_| tracks.is_empty());
         let (t1, t2, t3, s1) = (tracks.clone(), tracks.clone(), tracks.clone(), source.clone());
         let s2 = source.clone();
-        let ctx = RowContext { id: "collection", tracks: tracks.clone(), source, show_art: !album, show_album: !album, numbered: album };
-        let list = track_list(self, &ctx, cx);
+        let discs = if album && self.settings.content.album_discs && self.list_query(cx).is_none() { self.album_discs(id, header, &tracks, cx) } else { None };
+        let list = match discs {
+            Some(discs) => {
+                // Each disc under its heading, numbered from 1 again.
+                let mut counts: HashMap<u32, u32> = HashMap::new();
+                let shown: Vec<(u32, Track)> = tracks
+                    .iter()
+                    .map(|t| {
+                        let disc = discs.get(&t.video_id).copied().unwrap_or(1);
+                        let n = counts.entry(disc).or_insert(0);
+                        *n += 1;
+                        (disc, Track { index: Some(*n), ..t.clone() })
+                    })
+                    .collect();
+                let ctx = RowContext { id: "collection", tracks: Rc::new(shown.iter().map(|(_, t)| t.clone()).collect()), source, show_art: false, show_album: false, numbered: true };
+                let mut column = div().flex().flex_col();
+                let mut current = 0;
+                for (i, (disc, _)) in shown.iter().enumerate() {
+                    if *disc != current {
+                        current = *disc;
+                        column = column.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .pt(px(if i == 0 { 4.0 } else { 22.0 }))
+                                .pb(px(6.0))
+                                .px(px(8.0))
+                                .child(svg_icon("disc-3", 15.0, p.secondary))
+                                .child(div().ty(ty::TITLE_3_EMPHASIZED).text_color(p.secondary).child(format!("Disc {disc}"))),
+                        );
+                    }
+                    column = column.child(track_row(self, &ctx, i, cx));
+                }
+                column
+            }
+            None => {
+                let ctx = RowContext { id: "collection", tracks: tracks.clone(), source, show_art: !album, show_album: !album, numbered: album };
+                track_list(self, &ctx, cx)
+            }
+        };
         let library = header.library.clone();
         let signed_in = self.yt.signed_in();
         div()
@@ -184,6 +224,48 @@ impl Anora {
                 format!("{} of {all} songs", tracks.len())
             }))
             .into_any_element()
+    }
+
+    /// The disc each of an album's songs is on (from Apple Music, kept a
+    /// month), or None while it's looked up or when the album has one disc.
+    fn album_discs(&mut self, id: &str, header: &HeaderInfo, tracks: &[Track], cx: &mut Context<Self>) -> Option<Rc<HashMap<String, u32>>> {
+        if let Some(known) = self.album_discs.get(id) {
+            return known.clone();
+        }
+        let by_video = |discs: Vec<u32>, tracks: &[Track]| Rc::new(tracks.iter().map(|t| t.video_id.clone()).zip(discs).collect::<HashMap<_, _>>());
+        let cache_key = format!("album-discs:{id}");
+        if let Some(saved) = self.db.cache_get(&cache_key).and_then(|v| serde_json::from_str::<Option<Vec<u32>>>(&v).ok()) {
+            let found = saved.filter(|d| d.len() == tracks.len()).map(|d| by_video(d, tracks));
+            self.album_discs.insert(id.to_string(), found.clone());
+            return found;
+        }
+        self.album_discs.insert(id.to_string(), None);
+        let artist = header.artists.first().map(|a| a.name.clone()).unwrap_or_else(|| header.subtitle.clone());
+        let (album, titles, db) = (header.title.clone(), tracks.iter().map(|t| t.title.clone()).collect::<Vec<_>>(), self.db.clone());
+        let (id, tracks) = (id.to_string(), tracks.to_vec());
+        self.bg(
+            cx,
+            move || {
+                let found = providers::apple::album_discs(&artist, &album, &titles);
+                if let Ok(discs) = &found {
+                    let ttl = if discs.is_some() { 30 * 86_400 } else { 7 * 86_400 };
+                    let _ = db.cache_put(&cache_key, &serde_json::to_string(discs).unwrap_or_default(), ttl);
+                }
+                found
+            },
+            move |this, found, _| match found {
+                Ok(Some(discs)) => {
+                    this.album_discs.insert(id, Some(by_video(discs, &tracks)));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    log::info!("album discs for {id}: {e:#}");
+                    // Ask again next time the album opens.
+                    this.album_discs.remove(&id);
+                }
+            },
+        );
+        None
     }
 
     fn album_view(&mut self, a: &model::AlbumPage, cx: &mut Context<Self>) -> AnyElement {

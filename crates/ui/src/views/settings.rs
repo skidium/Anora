@@ -74,11 +74,13 @@ fn row(app: &Anora, title: &str, detail: &str, control: AnyElement) -> AnyElemen
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
+                // A wide control (a long list of output devices) wraps instead
+                // of squeezing the name to a letter a line (issue #8).
+                .min_w(px(160.0))
                 .child(div().ty(ty::BODY).text_color(p.primary).child(title.to_string()))
                 .when(!detail.is_empty(), |d| d.child(div().ty(ty::FOOTNOTE).text_color(p.secondary).child(detail.to_string()))),
         )
-        .child(control)
+        .child(div().flex().justify_end().min_w_0().flex_shrink(1.0).child(control))
         .into_any_element()
 }
 
@@ -498,7 +500,8 @@ impl Anora {
         let bars: Vec<(u32, SharedString)> = state::AUTOMIX_BAR_CHOICES.iter().map(|b| (*b, format!("{b} bars").into())).collect();
         let mut devices: Vec<(Option<String>, SharedString)> = vec![(None, "System Default".into())];
         devices.extend(self.devices.iter().map(|d| (Some(d.clone()), d.clone().into())));
-        let transitions = vec![
+        // Each group right after its rows: settings search counts the rows kept since the last group.
+        let transitions = group(self, "Transitions", vec![
             row(self, "Crossfade", &format!("{:.0} s — blend the end of one song into the next (0–12 s)", pb.crossfade_sec), div().flex().items_center().gap(px(8.0)).child(crossfade).into_any_element()),
             row(self, "Gapless Playback", "No silence between tracks of an album", switch("gapless", pb.gapless, self, |a, on, cx| a.update_settings(cx, |s| s.playback.gapless = on), cx)),
             row(self, "Preload Next Song", "Loads the next song while this one plays, so skipping to it starts instantly", switch("preload-next", pb.preload_next, self, |a, on, cx| {
@@ -509,15 +512,15 @@ impl Anora {
             }, cx)),
             row(self, "Automix", "Beat-matched transitions: tempo and bars are aligned between songs", switch("automix", pb.automix, self, |a, on, cx| a.update_settings(cx, |s| s.playback.automix = on), cx)),
             row(self, "Automix length", "Longest blend", segmented("bars", bars, &pb.automix_bars, self, |a, v, cx| a.update_settings(cx, |s| s.playback.automix_bars = v), cx).into_any_element()),
-        ];
-        let sound = vec![
+        ]);
+        let sound = group(self, "Sound", vec![
             row(self, "Playback Speed", &format!("{:.2}×", pb.speed), div().flex().items_center().gap(px(8.0)).child(speed).child(pill_button("speed-reset", None, "1×", false, self, |a, _, cx| a.update_settings(cx, |s| s.playback.set_speed(1.0)), cx)).into_any_element()),
             row(self, "Keep Pitch", "Change speed without changing pitch", switch("keep-pitch", pb.keep_pitch, self, |a, on, cx| a.update_settings(cx, |s| s.playback.keep_pitch = on), cx)),
             row(self, "Skip Silence", "Skip quiet passages longer than a quarter second", switch("skip-silence", pb.skip_silence, self, |a, on, cx| a.update_settings(cx, |s| s.playback.skip_silence = on), cx)),
             row(self, "Normalise Volume", "Use YouTube's loudness figure to even out levels", switch("normalize", pb.normalize, self, |a, on, cx| a.update_settings(cx, |s| s.playback.normalize = on), cx)),
             row(self, "Equalizer", if pb.equalizer.enabled { pb.equalizer.preset.label() } else { "Off" }, pill_button("open-eq", None, "Open", false, self, |a, _, cx| a.navigate(Route::SettingsPage { section: SettingsSection::Equalizer }, cx), cx).into_any_element()),
-        ];
-        let other = vec![
+        ]);
+        let other = group(self, "Player", vec![
             row(self, "Autoplay", "Keep playing similar music when the queue ends", switch("autoplay-s", pb.autoplay, self, |a, on, cx| {
                 a.player.set_autoplay(on);
                 a.update_settings(cx, |s| s.playback.autoplay = on)
@@ -536,8 +539,8 @@ impl Anora {
                 }
                 a.update_settings(cx, |s| s.playback.output_device = v)
             }, cx).into_any_element()),
-        ];
-        vec![group(self, "Transitions", transitions), group(self, "Sound", sound), group(self, "Player", other)]
+        ]);
+        vec![transitions, sound, other]
     }
 
     fn settings_equalizer(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -633,6 +636,7 @@ impl Anora {
                 },
                 segmented("artist-art", state::ArtistArtSource::ALL.iter().map(|s| (*s, s.label().into())).collect(), &c.artist_art, self, |a, v, cx| a.update_settings(cx, |s| s.content.artist_art = v), cx).into_any_element(),
             ),
+            row(self, "Separate discs", "Albums with several discs show each under its own heading, numbered as on the record (disc layout from Apple Music). Off: one list, as YouTube Music has it.", switch("album-discs", c.album_discs, self, |a, on, cx| a.update_settings(cx, |s| s.content.album_discs = on), cx)),
             row(self, "Hide Explicit Content", "Leaves explicit songs out of lists and queues", switch("explicit", c.hide_explicit, self, |a, on, cx| a.update_settings(cx, |s| s.content.hide_explicit = on), cx)),
             row(self, "Listening History", "Keep a local history of what you play", switch("history", c.share_listening_history, self, |a, on, cx| a.update_settings(cx, |s| s.content.share_listening_history = on), cx)),
         ])]

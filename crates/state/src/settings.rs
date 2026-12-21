@@ -470,11 +470,13 @@ pub struct ContentSettings {
     pub share_listening_history: bool,
     /// Where an artist page's photograph and colours come from.
     pub artist_art: ArtistArtSource,
+    /// Albums with several discs show each under its own heading.
+    pub album_discs: bool,
 }
 
 impl Default for ContentSettings {
     fn default() -> Self {
-        Self { language: "en".into(), region: "US".into(), hide_explicit: false, share_listening_history: true, artist_art: ArtistArtSource::default() }
+        Self { language: "en".into(), region: "US".into(), hide_explicit: false, share_listening_history: true, artist_art: ArtistArtSource::default(), album_discs: true }
     }
 }
 

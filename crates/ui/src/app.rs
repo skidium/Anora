@@ -326,6 +326,9 @@ pub struct Anora {
     /// Apple Music's artist art, by normalised name (None: Apple has none).
     /// Artist header art by source and name (see `views::artist`).
     pub artist_art: HashMap<String, crate::views::artist::ArtLookup>,
+    /// Each album's songs' disc numbers by video id, once looked up (None:
+    /// being looked up, or the album has one disc).
+    pub album_discs: HashMap<String, Option<Rc<HashMap<String, u32>>>>,
     /// Which side panel is showing and since when, for its slide-in.
     pub side_panel_shown: Option<(state::ui::SidePanel, Instant)>,
     /// The pill moving aside for the side panel: towards open?, from where (0..1), since when.
@@ -606,6 +609,7 @@ impl Anora {
             page_tint: None,
             page_layout: (900.0, 40.0, 1280.0, 800.0),
             artist_art: HashMap::new(),
+            album_discs: HashMap::new(),
             side_panel_shown: None,
             pill_aside: (false, 0.0, Instant::now()),
             queue_drag: None,

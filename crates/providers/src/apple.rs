@@ -246,3 +246,98 @@ mod tests {
         assert_eq!(normalized("AC/DC"), "acdc");
     }
 }
+
+/// A title without its bracketed or dashed tail ("Song (Remastered 2009)",
+/// "Song - 2009 Remaster" → "Song").
+fn plain_title(title: &str) -> &str {
+    let cut = [title.find(['(', '[']), title.find(" - ")].into_iter().flatten().filter(|&i| i > 0).min().unwrap_or(title.len());
+    title[..cut].trim()
+}
+
+fn base_title(title: &str) -> String {
+    normalized(plain_title(title))
+}
+
+/// Which disc each of an album's songs is on, from Apple Music's copy of the
+/// album (YouTube Music lists every disc as one run). `titles` are the album's
+/// songs in order; the answer has one disc number per song, or `None` when
+/// Apple doesn't have the album, matched too few songs, or it has one disc.
+pub fn album_discs(artist: &str, album: &str, titles: &[String]) -> Result<Option<Vec<u32>>> {
+    let (artist_key, album_key) = (normalized(artist), base_title(album));
+    if titles.is_empty() || album_key.is_empty() {
+        return Ok(None);
+    }
+    // The artist's name as Apple has it may carry or drop "The" ("Smashing Pumpkins").
+    let same_artist = |name: &str| {
+        let n = normalized(name);
+        n == artist_key || n.strip_prefix("the") == Some(artist_key.as_str()) || artist_key.strip_prefix("the") == Some(n.as_str())
+    };
+    let search = |term: String| -> Result<Value> {
+        let mut url = url::Url::parse("https://itunes.apple.com/search")?;
+        url.query_pairs_mut().append_pair("term", &term).append_pair("entity", "album").append_pair("limit", "25");
+        http::get_json(url.as_str(), &[])
+    };
+    let mut found = search(format!("{artist} {}", plain_title(album)))?;
+    if found["resultCount"].as_u64() == Some(0) {
+        found = search(plain_title(album).to_string())?;
+    }
+    let candidates: Vec<u64> = found["results"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter(|a| a["artistName"].as_str().is_some_and(same_artist))
+                .filter(|a| a["collectionName"].as_str().map(base_title).is_some_and(|t| !t.is_empty() && (t == album_key || t.contains(&album_key) || album_key.contains(&t))))
+                .filter_map(|a| a["collectionId"].as_u64())
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in candidates {
+        let songs = http::get_json(&format!("https://itunes.apple.com/lookup?id={id}&entity=song&limit=200"), &[])?;
+        let apple: Vec<(String, u32)> = songs["results"]
+            .as_array()
+            .map(|r| r.iter().filter(|s| s["wrapperType"] == "track").filter_map(|s| Some((base_title(s["trackName"].as_str()?), s["discNumber"].as_u64()? as u32))).collect())
+            .unwrap_or_default();
+        if let Some(discs) = discs_by_title(titles, &apple) {
+            return Ok(Some(discs));
+        }
+    }
+    Ok(None)
+}
+
+/// Gives each title the disc of the same-titled song on Apple's copy (each
+/// used once); a song Apple lacks takes the disc of the one before it.
+fn discs_by_title(titles: &[String], apple: &[(String, u32)]) -> Option<Vec<u32>> {
+    let mut used = vec![false; apple.len()];
+    let mut matched = 0;
+    let mut last = 1;
+    let mut discs = Vec::with_capacity(titles.len());
+    for t in titles {
+        let key = base_title(t);
+        let hit = apple.iter().enumerate().find(|(i, (name, _))| !used[*i] && *name == key);
+        if let Some((i, (_, disc))) = hit {
+            used[i] = true;
+            matched += 1;
+            last = *disc;
+        }
+        discs.push(last);
+    }
+    let in_order = discs.windows(2).all(|w| w[0] <= w[1]);
+    let several = discs.first() != discs.last();
+    (matched * 5 >= titles.len() * 4 && in_order && several).then_some(discs)
+}
+
+#[cfg(test)]
+mod disc_tests {
+    use super::discs_by_title;
+
+    #[test]
+    fn splits_by_apples_discs() {
+        let titles: Vec<String> = ["Back in the U.S.S.R. (Remastered 2009)", "Dear Prudence", "Birthday", "Yer Blues", "Bonus Demo"].map(String::from).to_vec();
+        let apple = vec![("backintheussr".into(), 1), ("dearprudence".into(), 1), ("birthday".into(), 2), ("yerblues".into(), 2)];
+        assert_eq!(discs_by_title(&titles, &apple), Some(vec![1, 1, 2, 2, 2]));
+        // One disc, or too few songs matched: no split.
+        assert_eq!(discs_by_title(&titles[..2], &apple), None);
+        assert_eq!(discs_by_title(&titles, &[("birthday".into(), 2)]), None);
+    }
+}
