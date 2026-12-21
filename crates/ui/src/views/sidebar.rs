@@ -277,13 +277,23 @@ impl Anora {
                             .child(div().min_w_0().flex_1().child(account_button))
                             // Private session: nothing goes to Last.fm, ListenBrainz or Discord while on.
                             .child({
-                                use gpui_kit::component::Sizable as _;
-                                gpui_kit::component::switch::Switch::new("nav-private")
-                                    .checked(self.private_session)
-                                    .small()
-                                    .color(p.green)
-                                    .tooltip(if self.private_session { "Private session on: not scrobbling or sharing to Discord" } else { "Private session: stop scrobbling and sharing to Discord" })
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_private_session(*on, cx)))
+                                let on = self.private_session;
+                                div()
+                                    .id("nav-private")
+                                    .size(px(28.0))
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(8.0))
+                                    .cursor_pointer()
+                                    .when(on, |d| d.bg(p.quinary))
+                                    .hover(move |d| d.bg(p.quinary))
+                                    .child(svg_icon("venetian-mask", 17.0, if on { p.key } else { p.secondary }))
+                                    .tooltip(move |window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(if on { "Private session on: not scrobbling or sharing to Discord" } else { "Private session: stop scrobbling and sharing to Discord" }).build(window, cx)
+                                    })
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_private_session(!on, cx)))
                             })
                             .child(
                                 div()

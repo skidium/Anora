@@ -958,7 +958,7 @@ impl Anora {
             group(self, "Privacy", vec![row(
                 self,
                 "Private session",
-                "Stop scrobbling and hide your Discord status for now. Ends when you turn it off or restart Anora; also in the player's … menu.",
+                "Stop scrobbling and hide your Discord status for now. Ends when you turn it off or restart Anora; also the mask beside the settings cog and the player's … menu.",
                 switch("private", self.private_session, self, |a, on, cx| a.set_private_session(on, cx), cx),
             )]),
             group(self, "Rules", vec![

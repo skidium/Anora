@@ -1268,11 +1268,6 @@ impl Anora {
         self.private_session = on;
         self.sync_presence_worker();
         self.presence_sent = None;
-        self.toast(if on {
-            "Private session: nothing goes to Last.fm or Discord until you turn it off or restart Anora"
-        } else {
-            "Private session ended"
-        });
         cx.notify();
     }
 
