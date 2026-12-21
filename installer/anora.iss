@@ -4,7 +4,7 @@
 ; Output: target\installer\Anora-Setup-<version>.exe
 
 #define AppName "Anora"
-#define AppVersion "1.7.5"
+#define AppVersion "1.7.6"
 #define AppExe "anora.exe"
 #define Root ".."
 
