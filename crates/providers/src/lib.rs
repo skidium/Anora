@@ -6,6 +6,7 @@
 //! which keeps the main thread free without pulling in an async runtime.
 
 pub mod apple;
+pub mod artist_art;
 pub mod download;
 pub mod http;
 pub mod local;

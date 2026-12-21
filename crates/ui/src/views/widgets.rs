@@ -185,7 +185,25 @@ pub fn switch(id: impl Into<ElementId>, on: bool, app: &Anora, set: impl Fn(&mut
         .into_any_element()
 }
 
-/// A segmented control (`--segmentedControl*`).
+/// Where each segmented control's options were last laid out (relative to
+/// the control), and which one its highlight glides from.
+#[derive(Default)]
+struct Glide {
+    options: Vec<Bounds<Pixels>>,
+    selected: Option<usize>,
+    from: Option<usize>,
+    generation: u64,
+}
+
+thread_local! {
+    static GLIDES: std::cell::RefCell<std::collections::HashMap<&'static str, Glide>> = Default::default();
+}
+
+const GLIDE_MS: u64 = 240;
+
+/// A segmented control (`--segmentedControl*`). The selection's highlight
+/// glides to the option picked (the pick itself applies at once), and every
+/// option keeps the width of its bold label, so choosing one moves nothing.
 pub fn segmented<T: Clone + PartialEq + 'static>(
     id: &'static str,
     options: Vec<(T, SharedString)>,
@@ -196,9 +214,68 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
 ) -> Div {
     let p = app.palette;
     let on_pick = std::rc::Rc::new(on_pick);
-    div().flex().flex_wrap().gap(px(2.0)).p(px(2.0)).rounded(px(8.0)).bg(p.segmented_bg).children(options.into_iter().enumerate().map(|(i, (value, label))| {
-        let active = &value == selected;
+    let picked = options.iter().position(|(v, _)| v == selected);
+    let (laid_out, from, generation) = GLIDES.with(|g| {
+        let mut g = g.borrow_mut();
+        let st = g.entry(id).or_default();
+        if st.selected != picked {
+            st.from = st.selected;
+            st.selected = picked;
+            st.generation += 1;
+        }
+        (st.options.clone(), st.from, st.generation)
+    });
+    // Until the options have been laid out once, the selected one draws its own background.
+    let known = laid_out.len() == options.len();
+    let highlight = match picked.filter(|_| known) {
+        Some(to) => {
+            let target = laid_out[to];
+            let start = from.and_then(|f| laid_out.get(f).copied()).unwrap_or(target);
+            let ease = crate::motion::ease_out_panel();
+            div()
+                .absolute()
+                .rounded(px(6.0))
+                .bg(p.segmented_selected)
+                .shadow_sm()
+                .with_animation(SharedString::from(format!("{id}-glide-{generation}")), Animation::new(crate::motion::ms(GLIDE_MS)), move |el, t| {
+                    let k = ease(t);
+                    let at = |a: Pixels, b: Pixels| px(crate::motion::lerp(f32::from(a), f32::from(b), k));
+                    el.left(at(start.origin.x, target.origin.x))
+                        .top(at(start.origin.y, target.origin.y))
+                        .w(at(start.size.width, target.size.width))
+                        .h(at(start.size.height, target.size.height))
+                })
+                .into_any_element()
+        }
+        None => div().absolute().into_any_element(),
+    };
+    let control = div()
+        .relative()
+        .flex()
+        .flex_wrap()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .bg(p.segmented_bg)
+        // Children: the highlight, the frame recorder, then the options.
+        .on_children_prepainted(move |b, _, _| {
+            if b.len() < 2 {
+                return;
+            }
+            let o = b[1].origin;
+            let options = b[2..].iter().map(|r| Bounds { origin: point(r.origin.x - o.x, r.origin.y - o.y), size: r.size }).collect();
+            GLIDES.with(|g| g.borrow_mut().entry(id).or_default().options = options);
+        })
+        .child(highlight)
+        .child(div().absolute().inset_0());
+    control.children(options.into_iter().enumerate().map(|(i, (value, label))| {
+        let active = Some(i) == picked;
         let on_pick = on_pick.clone();
+        // The bold label, invisible, sets the width; the shown one sits on it.
+        let text = div()
+            .relative()
+            .child(div().ty(ty::BODY_EMPHASIZED).text_color(hsla(0.0, 0.0, 0.0, 0.0)).child(label.clone()))
+            .child(div().absolute().inset_0().flex().items_center().justify_center().ty(if active { ty::BODY_EMPHASIZED } else { ty::BODY }).text_color(p.primary).child(label));
         div()
             .id((id, i))
             .px(px(12.0))
@@ -206,11 +283,9 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
             .flex()
             .items_center()
             .rounded(px(6.0))
-            .ty(if active { ty::BODY_EMPHASIZED } else { ty::BODY })
-            .text_color(p.primary)
-            .when(active, |d| d.bg(p.segmented_selected).shadow_sm())
+            .when(active && !known, |d| d.bg(p.segmented_selected).shadow_sm())
             .cursor_pointer()
-            .child(label)
+            .child(text)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_pick(this, value.clone(), cx)))
     }))
 }

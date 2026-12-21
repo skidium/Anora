@@ -128,7 +128,11 @@ impl Anora {
             .items_center()
             .justify_end()
             .gap(px(9.0))
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_volume_group(*hovered, cx)));
+            .on_hover(cx.listener(|this, hovered: &bool, window, cx| this.hover_volume_group(*hovered, window, cx)))
+            .child({
+                let sink = self.volume_group.clone();
+                canvas(move |b, _, _| sink.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
+            });
         if let Some(n) = np.clone() {
             let id = n.video_id.clone();
             actions = actions

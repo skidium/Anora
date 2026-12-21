@@ -15,7 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::http;
 
 /// What Apple Music's artist page shows at the top.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AppleArtistArt {
     pub hero_url: String,
     /// Width over height of the photograph.
@@ -23,8 +23,9 @@ pub struct AppleArtistArt {
     /// A transparent PNG; most artists have none.
     pub logo_url: Option<String>,
     pub logo_aspect: f32,
-    /// Apple's `bgColor`, 0xRRGGBB: what the page is tinted with.
-    pub background: u32,
+    /// Apple's `bgColor`, 0xRRGGBB: what the page is tinted with (None: the
+    /// photograph's own colour).
+    pub background: Option<u32>,
     /// Apple's `textColor1`.
     pub accent: u32,
     /// The colour Apple fills the artist's Play button with.
@@ -101,7 +102,7 @@ fn build(hero: &Map<String, Value>, logo: Option<&Map<String, Value>>, key_color
         hero_aspect: (hw / hh) as f32,
         logo_aspect: if logo_url.is_some() { (lw / lh) as f32 } else { 1.0 },
         logo_url,
-        background,
+        background: Some(background),
         accent: hex(hero.get("textColor1")).unwrap_or(background),
         key_color,
     })
@@ -226,7 +227,7 @@ mod tests {
         assert_eq!(art.hero_aspect, 2.0);
         assert_eq!(art.logo_url.as_deref(), Some("https://a/1600x400bb.png"));
         assert_eq!(art.logo_aspect, 4.0);
-        assert_eq!(art.background, 0x1a2b3c);
+        assert_eq!(art.background, Some(0x1a2b3c));
         assert_eq!(art.accent, 0xffffff);
         assert_eq!(art.key_color, Some(0xff0000));
     }

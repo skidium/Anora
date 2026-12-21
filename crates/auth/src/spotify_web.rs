@@ -49,8 +49,10 @@ struct WebPlayer {
 }
 
 /// The last hashes known to work (the extension's `KNOWN_HASHES`).
-const KNOWN_HASHES: [(&str, &str); 4] = [
+const KNOWN_HASHES: [(&str, &str); 6] = [
     ("libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"),
+    ("searchSuggestions", "384b40abf8539c17d0627bc004f87b92b98bead65ff7173f68895633c66b1c06"),
+    ("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"),
     ("fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"),
     ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
     ("profileAttributes", "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"),

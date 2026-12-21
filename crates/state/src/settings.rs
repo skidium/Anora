@@ -468,11 +468,38 @@ pub struct ContentSettings {
     pub hide_explicit: bool,
     /// Send plays to the account's YouTube Music history.
     pub share_listening_history: bool,
+    /// Where an artist page's photograph and colours come from.
+    pub artist_art: ArtistArtSource,
 }
 
 impl Default for ContentSettings {
     fn default() -> Self {
-        Self { language: "en".into(), region: "US".into(), hide_explicit: false, share_listening_history: true }
+        Self { language: "en".into(), region: "US".into(), hide_explicit: false, share_listening_history: true, artist_art: ArtistArtSource::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ArtistArtSource {
+    YouTubeMusic,
+    #[default]
+    AppleMusic,
+    Spotify,
+    Deezer,
+    YandexMusic,
+}
+
+impl ArtistArtSource {
+    pub const ALL: [ArtistArtSource; 5] = [Self::AppleMusic, Self::Spotify, Self::YouTubeMusic, Self::Deezer, Self::YandexMusic];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "YouTube Music",
+            Self::AppleMusic => "Apple Music",
+            Self::Spotify => "Spotify",
+            Self::Deezer => "Deezer",
+            Self::YandexMusic => "Yandex Music",
+        }
     }
 }
 

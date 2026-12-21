@@ -275,6 +275,16 @@ impl Anora {
                             .justify_between()
                             .gap(px(8.0))
                             .child(div().min_w_0().flex_1().child(account_button))
+                            // Private session: nothing goes to Last.fm, ListenBrainz or Discord while on.
+                            .child({
+                                use gpui_kit::component::Sizable as _;
+                                gpui_kit::component::switch::Switch::new("nav-private")
+                                    .checked(self.private_session)
+                                    .small()
+                                    .color(p.green)
+                                    .tooltip(if self.private_session { "Private session on: not scrobbling or sharing to Discord" } else { "Private session: stop scrobbling and sharing to Discord" })
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| this.set_private_session(*on, cx)))
+                            })
                             .child(
                                 div()
                                     .id("nav-settings")

@@ -623,6 +623,16 @@ impl Anora {
                     a.load_favourites(cx);
                 }, cx),
             ),
+            row(
+                self,
+                "Artist pages",
+                match c.artist_art {
+                    state::ArtistArtSource::Spotify => "Photograph and colours from Spotify (needs Spotify signed in through the browser extension; otherwise YouTube Music's)",
+                    state::ArtistArtSource::YouTubeMusic => "Photograph and colours from YouTube Music",
+                    _ => "Photograph and colours from this service, or YouTube Music's when it doesn't have the artist",
+                },
+                segmented("artist-art", state::ArtistArtSource::ALL.iter().map(|s| (*s, s.label().into())).collect(), &c.artist_art, self, |a, v, cx| a.update_settings(cx, |s| s.content.artist_art = v), cx).into_any_element(),
+            ),
             row(self, "Hide Explicit Content", "Leaves explicit songs out of lists and queues", switch("explicit", c.hide_explicit, self, |a, on, cx| a.update_settings(cx, |s| s.content.hide_explicit = on), cx)),
             row(self, "Listening History", "Keep a local history of what you play", switch("history", c.share_listening_history, self, |a, on, cx| a.update_settings(cx, |s| s.content.share_listening_history = on), cx)),
         ])]

@@ -110,7 +110,9 @@ impl Render for Anora {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_forward(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
             .when(!covered, |d| d.child(page_host.cached(page_style)).child(sidebar_host.cached(sidebar_style)))
-            .when(self.full_screen.is_none(), |d| d.child(pill_host))
+            // Closing, the pill is already in place under the shrinking player
+            // (which covers it to the end), so nothing blinks as it hands over.
+            .when(self.full_screen.is_none() || self.fs.closing.is_some(), |d| d.child(pill_host))
             .when(panel_open, |d| d.child(side_host))
             .when(self.full_screen.is_some(), |d| d.child(full_host))
             .when(self.nerd_stats_open, |d| d.child(self.render_nerd_stats(cx)))

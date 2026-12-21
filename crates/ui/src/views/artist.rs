@@ -9,7 +9,8 @@ use std::rc::Rc;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use model::{ItemKind, MusicItem, Shelf};
-use providers::apple::AppleArtistArt;
+use providers::artist_art::ArtistArt;
+use state::ArtistArtSource;
 use state::queue::SourceType;
 use state::ui::Route;
 
@@ -104,45 +105,117 @@ fn latest_release(shelves: &[Shelf]) -> Option<MusicItem> {
     best.map(|(i, _)| i.clone())
 }
 
+/// An artist's header art from the chosen source.
+#[derive(Clone)]
+pub enum ArtLookup {
+    /// Being looked up, since then.
+    Pending(std::time::Instant),
+    Found(ArtistArt, std::time::Instant),
+    /// The source doesn't have the artist (or is YouTube Music itself).
+    Missing,
+}
+
+/// How long the page waits for the chosen source (and its photograph) before
+/// showing YouTube's photograph instead.
+const ART_PATIENCE_SECS: u64 = 5;
+
 impl Anora {
-    /// Apple Music's art for an artist, fetched once per name in the background.
-    fn apple_artist(&mut self, name: &str, cx: &mut Context<Self>) -> Option<AppleArtistArt> {
-        let key = providers::apple::normalized(name);
-        if key.is_empty() {
-            return None;
+    /// The header art for an artist from the source picked in Settings, looked
+    /// up once per name in the background and kept for a week.
+    fn artist_art(&mut self, name: &str, cx: &mut Context<Self>) -> ArtLookup {
+        let source = self.settings.content.artist_art;
+        let normalized = providers::apple::normalized(name);
+        if normalized.is_empty() || source == ArtistArtSource::YouTubeMusic {
+            return ArtLookup::Missing;
         }
-        if let Some(art) = self.apple_art.get(&key) {
-            return art.clone();
+        // Spotify's queries need the browser session.
+        if source == ArtistArtSource::Spotify && !auth::spotify_web::signed_in() {
+            return ArtLookup::Missing;
         }
-        self.apple_art.insert(key.clone(), None);
-        let name = name.to_string();
-        self.bg(cx, move || providers::apple::artist_art(&name), move |this, found, _| match found {
-            Ok(art) => {
-                this.apple_art.insert(key, art);
-            }
-            Err(e) => {
-                log::warn!("Apple Music artist art: {e:#}");
-                // Try again next time the page opens.
-                this.apple_art.remove(&key);
-            }
-        });
-        None
+        let key = format!("{source:?}:{normalized}");
+        if let Some(found) = self.artist_art.get(&key) {
+            return found.clone();
+        }
+        let cache_key = format!("artist-art:{key}");
+        if let Some(saved) = self.db.cache_get(&cache_key).and_then(|v| serde_json::from_str::<Option<ArtistArt>>(&v).ok()) {
+            let found = match saved {
+                Some(art) => ArtLookup::Found(art, std::time::Instant::now()),
+                None => ArtLookup::Missing,
+            };
+            self.artist_art.insert(key, found.clone());
+            return found;
+        }
+        let pending = ArtLookup::Pending(std::time::Instant::now());
+        self.artist_art.insert(key.clone(), pending.clone());
+        let (name, db) = (name.to_string(), self.db.clone());
+        self.bg(
+            cx,
+            move || {
+                let found = match source {
+                    ArtistArtSource::AppleMusic => providers::apple::artist_art(&name),
+                    ArtistArtSource::Spotify => providers::artist_art::spotify(&name, |op, vars| auth::spotify_web::gql(op, vars)),
+                    ArtistArtSource::Deezer => providers::artist_art::deezer(&name),
+                    ArtistArtSource::YandexMusic => providers::artist_art::yandex(&name),
+                    ArtistArtSource::YouTubeMusic => Ok(None),
+                };
+                if let Ok(art) = &found {
+                    let ttl = if art.is_some() { 7 * 86_400 } else { 86_400 };
+                    let _ = db.cache_put(&cache_key, &serde_json::to_string(art).unwrap_or_default(), ttl);
+                }
+                found
+            },
+            move |this, found, _| {
+                let state = match found {
+                    Ok(Some(art)) => ArtLookup::Found(art, std::time::Instant::now()),
+                    Ok(None) => ArtLookup::Missing,
+                    Err(e) => {
+                        log::warn!("{} artist art: {e:#}", source.label());
+                        ArtLookup::Missing
+                    }
+                };
+                this.artist_art.insert(key, state);
+            },
+        );
+        pending
     }
 
     pub(crate) fn artist_view(&mut self, a: &model::ArtistPage, cx: &mut Context<Self>) -> AnyElement {
-        let apple = self.apple_artist(&a.name, cx);
+        let lookup = self.artist_art(&a.name, cx);
+        let width = self.page_layout.2.max(800.0);
+        let (found, since) = match &lookup {
+            ArtLookup::Found(art, at) => (Some(art.clone()), Some(*at)),
+            ArtLookup::Pending(at) => (None, Some(*at)),
+            ArtLookup::Missing => (None, None),
+        };
+        let found_hero = found.as_ref().and_then(|art| self.artwork(&art.hero_url, width, cx));
+        // While the chosen source (or its photograph) is on its way, the hero
+        // stays plain rather than showing YouTube's photograph and swapping;
+        // past ART_PATIENCE_SECS, YouTube's shows after all.
+        let patient = since.is_some_and(|at| at.elapsed().as_secs() < ART_PATIENCE_SECS);
+        let waiting = found_hero.is_none() && patient && !matches!(lookup, ArtLookup::Missing);
+        // A source whose photograph never arrived counts as none.
+        let apple = found.filter(|_| found_hero.is_some() || waiting);
+        if waiting {
+            // Look again when patience runs out, in case nothing else redraws the page.
+            let left = since.map(|at| std::time::Duration::from_secs(ART_PATIENCE_SECS).saturating_sub(at.elapsed())).unwrap_or_default();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(left + std::time::Duration::from_millis(50)).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
         let yt_hero = a.hero_image.as_deref().map(|u| providers::youtube::artwork::at_pixels(u, 1600));
-        let yt = yt_hero.as_deref().and_then(|u| self.artwork(u, self.page_layout.2.max(800.0), cx));
-        let apple_hero = apple.as_ref().and_then(|art| self.artwork(&art.hero_url, self.page_layout.2.max(800.0), cx));
+        let yt = if apple.is_some() || waiting { None } else { yt_hero.as_deref().and_then(|u| self.artwork(u, width, cx)) };
+        let apple_hero = found_hero;
         let apple_logo = apple.as_ref().and_then(|art| art.logo_url.clone()).and_then(|u| self.artwork(&u, 400.0, cx));
 
-        // ---- the tint: Apple's colour, or the photograph's
-        let tint = match &apple {
-            Some(art) => {
-                let c = rgb6(art.background);
+        // ---- the tint: the source's colour, or its photograph's, or YouTube's
+        let tint = match apple.as_ref().and_then(|art| art.background) {
+            Some(bg) => {
+                let c = rgb6(bg);
                 Some((c, luminance(c) < 0.34))
             }
-            None => yt.as_ref().map(|d| (crate::art::color(d.tint), d.tint_is_dark)),
+            None => apple_hero.as_ref().or(yt.as_ref()).map(|d| (crate::art::color(d.tint), d.tint_is_dark)),
         };
         let saved = self.palette;
         if let Some((c, dark)) = tint {
@@ -181,11 +254,8 @@ impl Anora {
                     .into_any_element()
             }
         };
-        let (play_fill, play_glyph) = match &apple {
-            Some(art) => (
-                art.key_color.map(rgb6).unwrap_or(if tint.is_some_and(|t| t.1) { hex(0xffffffff) } else { hex(0x111111ff) }),
-                rgb6(art.background),
-            ),
+        let (play_fill, play_glyph) = match apple.as_ref().and_then(|art| art.background.map(|bg| (art, bg))) {
+            Some((art, bg)) => (art.key_color.map(rgb6).unwrap_or(if tint.is_some_and(|t| t.1) { hex(0xffffffff) } else { hex(0x111111ff) }), rgb6(bg)),
             None => (p.key_bg, gpui_kit::white()),
         };
         let can_play = !top.is_empty();

@@ -644,7 +644,11 @@ impl Anora {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.hover_volume_group(*hovered, cx)))
+                    .on_hover(cx.listener(|this, hovered: &bool, window, cx| this.hover_volume_group(*hovered, window, cx)))
+                    .child({
+                        let sink = self.volume_group.clone();
+                        canvas(move |b, _, _| sink.set(Some(b)), |_, _, _, _| {}).absolute().inset_0()
+                    })
                     .child(vol_slider)
                     .child(
                         div()

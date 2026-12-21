@@ -324,7 +324,8 @@ pub struct Anora {
     /// The page's content width, side gutter, and the window's width and height.
     pub page_layout: (f32, f32, f32, f32),
     /// Apple Music's artist art, by normalised name (None: Apple has none).
-    pub apple_art: HashMap<String, Option<providers::apple::AppleArtistArt>>,
+    /// Artist header art by source and name (see `views::artist`).
+    pub artist_art: HashMap<String, crate::views::artist::ArtLookup>,
     /// Which side panel is showing and since when, for its slide-in.
     pub side_panel_shown: Option<(state::ui::SidePanel, Instant)>,
     /// The pill moving aside for the side panel: towards open?, from where (0..1), since when.
@@ -344,6 +345,8 @@ pub struct Anora {
     pub pending_seek: Option<(f64, Instant)>,
     pub pulses: crate::views::transport::Pulses,
     pub volume_open: bool,
+    /// Where the speaker and its level were last drawn (pill or full screen).
+    pub volume_group: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     pub full_screen_opened: std::time::Instant,
     /// Bumped whenever the volume level opens or closes, to replay its slide.
     pub volume_version: u32,
@@ -602,7 +605,7 @@ impl Anora {
             page_frames: false,
             page_tint: None,
             page_layout: (900.0, 40.0, 1280.0, 800.0),
-            apple_art: HashMap::new(),
+            artist_art: HashMap::new(),
             side_panel_shown: None,
             pill_aside: (false, 0.0, Instant::now()),
             queue_drag: None,
@@ -614,6 +617,7 @@ impl Anora {
             pending_seek: None,
             pulses: Default::default(),
             volume_open: false,
+            volume_group: Default::default(),
             full_screen_opened: std::time::Instant::now(),
             volume_version: 0,
             volume_hovered: false,
@@ -1200,20 +1204,34 @@ impl Anora {
 
     /// The pointer entering or leaving the pill's actions: leaving closes the
     /// level after a moment's grace (web `VOLUME_LEAVE_GRACE_MS`, 450ms).
-    pub fn hover_volume_group(&mut self, hovered: bool, cx: &mut Context<Self>) {
+    pub fn hover_volume_group(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.volume_hovered = hovered;
         if hovered || !self.volume_open {
             return;
         }
-        cx.spawn(async move |this, cx| {
+        let group = self.volume_group.clone();
+        cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(450)).await;
-            let _ = this.update(cx, |this, cx| {
-                if !this.volume_hovered && this.volume_open && !matches!(this.drag, Some((Knob::Volume | Knob::FullVolume, _))) {
+            let done = this
+                .update_in(cx, |this, window, cx| {
+                    if this.volume_hovered || !this.volume_open {
+                        return true;
+                    }
+                    // Held, or still under the pointer: a redraw (a scroll on the
+                    // level) can report the pointer gone when it hasn't moved.
+                    let held = matches!(this.drag, Some((Knob::Volume | Knob::FullVolume, _)));
+                    if held || group.get().is_some_and(|b| b.contains(&window.mouse_position())) {
+                        return false;
+                    }
                     this.volume_open = false;
                     this.volume_version += 1;
                     cx.notify();
-                }
-            });
+                    true
+                })
+                .unwrap_or(true);
+            if done {
+                break;
+            }
         })
         .detach();
     }
@@ -1596,7 +1614,16 @@ impl Anora {
             return;
         }
         let start = start.min(tracks.len() - 1);
+        // The song picked may be the one already loaded to play next (the next
+        // song of this album, clicked): keep its queue id so it starts at once.
+        let prepared = self.prepared_next.clone().and_then(|id| self.player.queue.iter().find(|e| e.entry_id == id).map(|e| (id, e.track.video_id.clone())));
         if let Some(at) = self.player.play_tracks(&tracks, start, source) {
+            if let Some((id, video)) = prepared {
+                let taken = self.player.queue.iter().any(|e| e.entry_id == id);
+                if let Some(e) = self.player.queue.get_mut(at).filter(|e| e.track.video_id == video && !taken) {
+                    e.entry_id = id;
+                }
+            }
             self.begin(at, true, cx);
         }
     }
