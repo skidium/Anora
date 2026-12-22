@@ -58,6 +58,18 @@ pub struct FullScreenMotion {
     column: Option<(FullScreenPanel, Instant)>,
 }
 
+/// The cover's size while paused.
+const PAUSED: f32 = 0.92;
+
+/// The cover in its `slot`, `scale` of full size (1 playing, `PAUSED` paused).
+/// Both ends sit exactly on device pixels, so the picture is sharp at rest and
+/// doesn't shift as it arrives; in between its edges are fractional.
+fn shrunk(slot: Bounds<Pixels>, scale: f32, device: f32) -> Bounds<Pixels> {
+    let full = f32::from(slot.size.width) * device;
+    let inset = (full * (1.0 - PAUSED) / 2.0).round() * (1.0 - scale) / (1.0 - PAUSED) / device;
+    slot.dilate(px(-inset))
+}
+
 impl Default for FullScreenMotion {
     fn default() -> Self {
         Self {
@@ -224,7 +236,11 @@ impl Anora {
         // ---- the backdrop
         let art_url = np.artwork_url.clone();
         let hi = art_url.as_deref().map(|u| if u.starts_with("http") { providers::youtube::artwork::at_pixels(u, 1200) } else { u.to_string() });
-        let decoded = hi.as_deref().and_then(|u| self.artwork(u, 640.0, cx));
+        let narrow = vw < 768.0;
+        let art = if narrow { (vw * 0.84).min(vh - 330.0).min(420.0) } else { (vw * 0.32).min(vh - 330.0).min(720.0) }.max(140.0);
+        // About the size it's drawn: a picture drawn at less than half its size shimmers as it scales.
+        let (width, other) = if art > 320.0 { (640.0, 320.0) } else { (320.0, 640.0) };
+        let decoded = hi.as_deref().and_then(|u| self.artwork(u, width, cx).or_else(|| self.artwork_loaded(u, other)));
         let trio = decoded.as_ref().map(|d| d.trio).unwrap_or(crate::art::FALLBACK_TRIO);
         let backdrop = if glassy {
             let blurred = decoded.as_ref().map(|d| d.blurred.clone());
@@ -255,16 +271,13 @@ impl Anora {
         };
 
         // ---- the cover
-        let narrow = vw < 768.0;
-        // Even sizes keep the centred cover on whole pixels, so it doesn't wobble as it scales.
-        let even = |x: f32| (x / 2.0).round() * 2.0;
-        let art = even(if narrow { (vw * 0.84).min(vh - 330.0).min(420.0) } else { (vw * 0.32).min(vh - 330.0).min(720.0) }.max(140.0));
-        let swing_at = |since: f32| bezier(0.34, 1.3, 0.64, 1.0)((since / 450.0).clamp(0.0, 1.0));
+        // Overshoots by a tenth: enough to see on the smaller cover of a small window.
+        let swing_at = |since: f32| bezier(0.34, 1.56, 0.64, 1.0)((since / 450.0).clamp(0.0, 1.0));
         let (was_playing, start, from) = self.fs.art_playing;
         if was_playing != playing {
             // Turn around from wherever the cover is now, not from the far end.
             let t = now.duration_since(start).as_secs_f32() * 1000.0;
-            let current = lerp(from, if was_playing { 1.0 } else { 0.92 }, swing_at(t));
+            let current = lerp(from, if was_playing { 1.0 } else { PAUSED }, swing_at(t));
             self.fs.art_playing = (playing, now, current);
         }
         let since = now.duration_since(self.fs.art_playing.1).as_secs_f32() * 1000.0;
@@ -272,30 +285,41 @@ impl Anora {
             // Paused, nothing else asks for frames: the swing has to.
             window.request_animation_frame();
         }
-        let scale = lerp(self.fs.art_playing.2, if playing { 1.0 } else { 0.92 }, swing_at(since));
-        let shown = even(art * scale);
+        let scale = lerp(self.fs.art_playing.2, if playing { 1.0 } else { PAUSED }, swing_at(since));
+        let device = window.scale_factor();
         let slot_sink = self.fs.art_slot.clone();
-        let cover = |d: Option<&crate::art::Decoded>, side: f32, r: f32| {
-            div()
-                .size(px(side))
-                .rounded(px(r))
-                .overflow_hidden()
-                .bg(p.quinary)
-                .shadow(vec![
-                    BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.25), offset: point(px(0.0), px(8.0)), blur_radius: px(32.0), spread_radius: px(0.0), inset: false },
-                    BoxShadow { color: crate::art::color(trio.prim).opacity(0.4), offset: point(px(0.0), px(8.0)), blur_radius: px(24.0), spread_radius: px(-side * 0.04), inset: false },
-                ])
-                .when_some(d.map(|d| d.image.clone()), |el, i| el.child(img(i).size_full().rounded(px(r)).object_fit(ObjectFit::Cover)))
+        let paint_cover = {
+            let image = decoded.as_ref().map(|d| d.image.clone());
+            let (glow, blank) = (crate::art::color(trio.prim).opacity(0.4), p.quinary);
+            move |b: Bounds<Pixels>, r: f32, window: &mut Window| {
+                let shadow = |color, blur: f32, spread: f32| BoxShadow { color, offset: point(px(0.0), px(8.0)), blur_radius: px(blur), spread_radius: px(spread), inset: false };
+                let corners = Corners::all(px(r));
+                window.with_exact_edges(|window| {
+                    window.paint_drop_shadows(b, corners, &[shadow(hsla(0.0, 0.0, 0.0, 0.25), 32.0, 0.0), shadow(glow, 24.0, -f32::from(b.size.width) * 0.04)]);
+                    match &image {
+                        Some(i) => {
+                            let fit = ObjectFit::Cover.get_bounds(b, i.size(0));
+                            let _ = window.paint_image(b, fit, corners, i.clone(), 0, false);
+                        }
+                        None => window.paint_quad(fill(b, blank).corner_radii(corners)),
+                    }
+                });
+            }
         };
         let flying = !settled;
         let slot = div()
             .relative()
             .size(px(art))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(canvas(move |b, _, _| slot_sink.set(Some(b)), |_, _, _, _| {}).absolute().inset_0())
-            .child(cover(decoded.as_ref(), shown, 10.0).when(flying, |d| d.opacity(0.0)));
+            .child({
+                let paint = paint_cover.clone();
+                canvas(move |b, _, _| slot_sink.set(Some(b)), move |b, _, window, _| {
+                    if !flying {
+                        paint(shrunk(b, scale, device), 10.0, window);
+                    }
+                })
+                .absolute()
+                .inset_0()
+            });
 
         // ---- title, credits and the two actions
         let title = np.title.clone();
@@ -675,18 +699,10 @@ impl Anora {
         // ---- the flying cover, between the pill's thumbnail and its slot
         let fly = flying.then(|| {
             let from = self.fs.pill_art.get().unwrap_or(Bounds { origin: point(px(pl + 216.0), px(pt + 11.0)), size: size(px(34.0), px(34.0)) });
-            let to = self.fs.art_slot.get().map(|b| {
-                let inset = (f32::from(b.size.width) - shown) / 2.0;
-                Bounds { origin: point(b.origin.x + px(inset), b.origin.y + px(inset)), size: size(px(shown), px(shown)) }
-            });
-            to.map(|to| {
-                let b = lerp_bounds(from, to, art_t.clamp(-0.2, 1.2));
-                let side = f32::from(b.size.width);
-                div()
-                    .absolute()
-                    .left(b.origin.x)
-                    .top(b.origin.y)
-                    .child(cover(decoded.as_ref(), side, lerp(6.0, 10.0, art_t.clamp(0.0, 1.0))))
+            self.fs.art_slot.get().map(|slot| {
+                let b = lerp_bounds(from, shrunk(slot, scale, device), art_t.clamp(-0.2, 1.2));
+                let r = lerp(6.0, 10.0, art_t.clamp(0.0, 1.0));
+                canvas(|_, _, _| {}, move |whole, _, window, _| paint_cover(b + whole.origin, r, window)).absolute().inset_0()
             })
         });
 
@@ -803,5 +819,27 @@ impl Anora {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PAUSED, shrunk};
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[test]
+    fn the_cover_rests_on_whole_pixels() {
+        for (device, full) in [(1.0, 301.0), (1.25, 447.0), (1.375, 374.0), (2.0, 615.0)] {
+            // A slot as layout gives it: its edges on device pixels.
+            let slot = Bounds { origin: point(px(101.0 / device), px(57.0 / device)), size: size(px(full / device), px(full / device)) };
+            for scale in [1.0, PAUSED] {
+                let b = shrunk(slot, scale, device);
+                for edge in [b.left(), b.top(), b.right(), b.bottom()] {
+                    let at = f32::from(edge) * device;
+                    assert!((at - at.round()).abs() < 0.01, "{at} at {device}x");
+                }
+                assert!((f32::from(b.center().x - slot.center().x)).abs() < 0.01);
+            }
+        }
     }
 }

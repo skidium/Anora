@@ -1483,6 +1483,8 @@ pub struct Window {
     /// Anora: a fractional offset added to layout bounds after pixel
     /// snapping (see `with_unsnapped_offset`).
     pub(crate) unsnapped_offset: Point<Pixels>,
+    /// Anora: painting keeps fractional edges (see `with_exact_edges`).
+    exact_edges: bool,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -2709,6 +2711,7 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             unsnapped_offset: Point::default(),
+            exact_edges: false,
             content_mask_stack: Vec::new(),
             element_opacity: 1.0,
             requested_autoscroll: None,
@@ -4079,6 +4082,9 @@ impl Window {
     #[inline]
     fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
+        if self.exact_edges {
+            return bounds.scale(scale_factor);
+        }
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
         let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
@@ -5431,8 +5437,8 @@ impl Window {
             if shadow.inset {
                 continue;
             }
-            let shape_bounds =
-                self.cover_bounds((bounds + shadow.offset).dilate(shadow.spread_radius));
+            let shape = (bounds + shadow.offset).dilate(shadow.spread_radius);
+            let shape_bounds = if self.exact_edges { shape.scale(scale_factor) } else { self.cover_bounds(shape) };
             if shape_bounds.is_empty() {
                 continue;
             }
@@ -6379,6 +6385,17 @@ impl Window {
         self.unsnapped_offset = previous + offset;
         let result = f(self);
         self.unsnapped_offset = previous;
+        result
+    }
+
+    /// Quads, drop shadows and images painted inside `f` keep their fractional
+    /// edges instead of snapping to device pixels (Anora), so a picture that
+    /// changes size does it smoothly, as a browser's scaled layer does.
+    /// Give them rounded corners: that is what draws their edges soft.
+    pub fn with_exact_edges<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = std::mem::replace(&mut self.exact_edges, true);
+        let result = f(self);
+        self.exact_edges = previous;
         result
     }
 

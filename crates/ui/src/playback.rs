@@ -1227,6 +1227,9 @@ impl Anora {
                     self.prepared_next = None;
                 }
             }
+            Event::Buffering { buffering: true, .. } if self.snapshot.position_sec > 1.0 => {
+                log::info!("the song ran out of loaded sound at {:.1} s", self.snapshot.position_sec);
+            }
             Event::Buffering { .. } | Event::Analysed { .. } => {}
         }
     }

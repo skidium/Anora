@@ -681,15 +681,40 @@ pub fn output_devices() -> Vec<String> {
     cpal::default_host().output_devices().map(|ds| ds.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
 }
 
+/// Puts the sound thread ahead of everything else, so a busy computer can't
+/// make it late. cpal 0.15 means to, but hands Windows a thread id where it
+/// wants a handle, and the call fails unseen.
+#[cfg(windows)]
+fn raise_priority() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+    }
+    const TIME_CRITICAL: i32 = 15;
+    // SAFETY: the pseudo-handle is always valid on its own thread.
+    if unsafe { SetThreadPriority(GetCurrentThread(), TIME_CRITICAL) } == 0 {
+        log::warn!("audio output: couldn't raise its priority");
+    }
+}
+
+#[cfg(not(windows))]
+fn raise_priority() {}
+
 fn build_stream<T>(device: &cpal::Device, config: &cpal::StreamConfig, mixer: Arc<Mutex<Mixer>>, lost: Arc<AtomicBool>) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let channels = config.channels as usize;
     let mut scratch: Vec<f32> = Vec::new();
+    let mut raised = false;
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _| {
+            if !raised {
+                raised = true;
+                raise_priority();
+            }
             let frames = data.len() / channels;
             scratch.resize(frames * CHANNELS, 0.0);
             mixer.lock().render(&mut scratch);
@@ -735,8 +760,12 @@ fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mu
             let name = device.name().unwrap_or_else(|_| "Output".into());
             let supported = device.default_output_config()?;
             let format = supported.sample_format();
-            let config: cpal::StreamConfig = supported.into();
+            let mut config: cpal::StreamConfig = supported.into();
             let rate = config.sample_rate.0;
+            // Windows gives about 20 ms by default: one late turn is a gap.
+            if cfg!(windows) {
+                config.buffer_size = cpal::BufferSize::Fixed(rate / 20);
+            }
             let mixer = Arc::new(Mutex::new(Mixer::new(rate, events.clone())));
             *mixer_slot.lock() = Some(mixer.clone());
             let stream = match format {

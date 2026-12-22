@@ -24,6 +24,10 @@ moved through layout still climbs a pixel at a time however finely its
 glyphs could be placed. This offset is added after the snapping; the lyrics
 wrap each line's glide in it (`ui/src/views/glide.rs`).
 
+And `Window::with_exact_edges`: quads, drop shadows and images painted inside
+it keep fractional edges, so the full-screen cover shrinks and grows on pause
+without stepping from pixel to pixel.
+
 And smooth wheel scrolling (`gestures.rs` `OngoingScroll::add_smooth` /
 `step_smooth`, used in `elements/div.rs`): a mouse wheel notch is travelled
 over about 180 ms instead of in one jump, in every scrolling container.

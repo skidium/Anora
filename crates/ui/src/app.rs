@@ -1199,6 +1199,12 @@ impl Anora {
         None
     }
 
+    /// The decoded artwork at this width if it's already here, without fetching it.
+    pub fn artwork_loaded(&mut self, url: &str, width: f32) -> Option<crate::art::Decoded> {
+        let max_px = crate::art::size_step((width * self.display_scale.max(1.0)).ceil() as u32);
+        self.art.get(&crate::art::ArtCache::key(url, max_px))
+    }
+
     // ---- navigation ------------------------------------------------------------------
 
     pub fn route(&self) -> &Route {
