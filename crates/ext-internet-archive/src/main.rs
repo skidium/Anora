@@ -21,18 +21,29 @@ const ITEMS_PER_SEARCH: usize = 8;
 fn main() {
     let mut enabled = true;
     let stdin = std::io::stdin();
-    let mut out = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let Ok(line) = line else { break };
-        let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
-        let answer = match handle(&req["method"].as_str().unwrap_or_default(), &req["params"], &mut enabled) {
-            Ok(result) => json!({ "id": req["id"], "result": result }),
-            Err(e) => json!({ "id": req["id"], "error": { "message": format!("{e:#}") } }),
-        };
-        if writeln!(out, "{answer}").and_then(|_| out.flush()).is_err() {
-            break;
+    // `concurrent` in the manifest: requests are answered as they finish, so
+    // a song plays while another downloads.
+    std::thread::scope(|scope| {
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
+            let method = req["method"].as_str().unwrap_or_default().to_string();
+            if matches!(method.as_str(), "search" | "stream" | "download") {
+                scope.spawn(move || answer(&req["id"], handle(&method, &req["params"], &mut true)));
+            } else {
+                answer(&req["id"], handle(&method, &req["params"], &mut enabled));
+            }
         }
-    }
+    });
+}
+
+fn answer(id: &Value, result: Result<Value>) {
+    let line = match result {
+        Ok(result) => json!({ "id": id, "result": result }),
+        Err(e) => json!({ "id": id, "error": { "message": format!("{e:#}") } }),
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}").and_then(|_| out.flush());
 }
 
 fn handle(method: &str, params: &Value, enabled: &mut bool) -> Result<Value> {
@@ -46,6 +57,7 @@ fn handle(method: &str, params: &Value, enabled: &mut bool) -> Result<Value> {
             "badge": "Free & legal",
             "cta_label": "Browse archive.org",
             "cta_url": "https://archive.org/details/audio",
+            "concurrent": true,
         }),
         "init" | "list_providers" => providers(*enabled),
         "set_provider_enabled" => {

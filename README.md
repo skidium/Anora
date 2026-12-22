@@ -62,7 +62,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
 - **Your own music**: add folders and Anora scans them. Rescanning updates every page at once.
 - **Age-restricted songs still play**: from another upload of the same song, your own file of it, or an extension that has it.
-- **Downloads** with the album's cover, year, track number and album artist embedded.
+- **Downloads** with the album's cover, year, track number and album artist embedded, queued three at a time.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio. Pick where the photograph and colours come from: Apple Music, Spotify, YouTube Music, Deezer or Yandex Music.
 - **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side. Any song can also go into a YouTube Music playlist, picked from a list you can search and sort A–Z.
 - **Copy to YouTube Music**: turn a Spotify or Anora playlist into a private YouTube Music playlist in one click.
@@ -71,7 +71,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 #### Lyrics
 - **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
-- **Lyrics saved with your files**: embedded in the file or in an `.lrc` beside it, they come first.
+- **Lyrics saved with your files**: embedded in the file or in an `.lrc` beside it, they come first. Save synced lyrics beside your songs to have them offline.
 - **Word and syllable timing** with a soft wipe, background vocals and duet sides.
 - **Letter-by-letter mode**: long words rise one letter at a time.
 - **Pick the source** per song from the lyrics panel.
@@ -114,7 +114,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.7.8.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.8.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -174,7 +174,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.7.8.exe`.
+You get `target\installer\Anora-Setup-1.8.0.exe`.
 
 ---
 

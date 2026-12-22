@@ -48,6 +48,9 @@ const BUDGET_BYTES: usize = 40 << 20;
 /// What was drawn this recently stays, budget or not (it would only come back).
 const IN_USE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How long a cover that failed is left alone.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The decode size for something drawn `px` wide: a few steps, so one image
 /// isn't kept at many sizes.
 pub fn size_step(px: u32) -> u32 {
@@ -69,10 +72,18 @@ impl ArtCache {
         }
     }
 
-    /// True if the caller should start a fetch for `key`.
+    /// Lets every cover that failed be asked for again.
+    pub fn forget_failed(&mut self) {
+        self.slots.retain(|_, (slot, _)| !matches!(slot, Slot::Failed));
+    }
+
+    /// True if the caller should start a fetch for `key`. One that failed is
+    /// tried again after a while: it may have been the connection.
     pub fn claim(&mut self, key: &str) -> bool {
-        if self.slots.contains_key(key) {
-            return false;
+        match self.slots.get(key) {
+            Some((Slot::Failed, at)) if at.elapsed() >= RETRY_AFTER => {}
+            Some(_) => return false,
+            None => {}
         }
         self.slots.insert(key.to_string(), (Slot::Loading, std::time::Instant::now()));
         true

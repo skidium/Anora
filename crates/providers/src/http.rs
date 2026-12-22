@@ -32,6 +32,22 @@ pub fn describe(err: ureq::Error) -> anyhow::Error {
     }
 }
 
+/// For trying what happens offline: `ANORA_DEV_OFFLINE` names a file, and
+/// songs can't be reached while it exists.
+pub fn dev_offline() -> bool {
+    std::env::var_os("ANORA_DEV_OFFLINE").is_some_and(|f| std::path::Path::new(&f).exists())
+}
+
+/// Whether the internet can be reached at all (blocks up to a few seconds).
+pub fn online() -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    if dev_offline() {
+        return false;
+    }
+    let Ok(addrs) = ("music.youtube.com", 443).to_socket_addrs() else { return false };
+    addrs.take(3).any(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).is_ok())
+}
+
 pub fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<Value> {
     let mut req = agent().get(url);
     for (k, v) in headers {

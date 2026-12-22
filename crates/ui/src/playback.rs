@@ -125,6 +125,9 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
             });
         }
     }
+    if providers::http::dev_offline() {
+        bail!("no connection (ANORA_DEV_OFFLINE)");
+    }
     if let Some((rt, pt)) = plugin {
         return plugin_resolved(&rt, &pt, track.duration_sec);
     }
@@ -403,6 +406,7 @@ impl Anora {
         self.load_seq += 1;
         let seq = self.load_seq;
         self.prepared_next = None;
+        self.resolving = None;
         self.stats = None;
         // Until the engine reports this song, it's at its start (see `engine_on_current`).
         self.player.position_sec = start_sec;
@@ -429,10 +433,13 @@ impl Anora {
         let everywhere = self.settings.library.local_everywhere;
         let stream_retry = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map(|(_, n)| *n).unwrap_or(0);
         let track = entry.track.clone();
+        self.resolving = Some(play);
         self.bg(cx, move || resolve(&yt, &db, &modules, module, plugin, streamers, &track, everywhere, stream_retry), move |this, res, cx| {
             if this.load_seq != seq {
                 return;
             }
+            // Pause may have been pressed while it was being found.
+            let play = this.resolving.take().unwrap_or(play);
             match res {
                 Ok(mut r) => {
                     if let Some(song) = r.song.take() {
@@ -458,12 +465,12 @@ impl Anora {
                     }
                     this.player.status = if play { PlayerStatus::Buffering } else { PlayerStatus::Paused };
                 }
-                Err(e) => this.on_unplayable(format!("{e:#}"), cx),
+                Err(e) => this.on_unplayable(format!("{e:#}"), play, cx),
             }
         });
     }
 
-    fn on_unplayable(&mut self, message: String, cx: &mut Context<Self>) {
+    fn on_unplayable(&mut self, message: String, play: bool, cx: &mut Context<Self>) {
         // YouTube refusing a stream is about this session's visitor id or
         // player client, not the song: retry with a fresh visitor id, then
         // with the fallback client (ANDROID_VR), before giving up.
@@ -477,15 +484,123 @@ impl Anora {
                     self.yt.invalidate_stream(&entry.track.video_id);
                     self.yt.renew_player_visitor();
                     let at = self.player.position_sec;
-                    self.load_current(true, at, cx);
+                    self.load_current(play, at, cx);
                     return;
                 }
             }
         }
-        let title = self.player.current().map(|e| e.track.title.clone()).unwrap_or_default();
+        // The song before may still be sounding if this one was skipped to.
+        if let Some(engine) = &self.engine {
+            engine.stop();
+        }
         self.player.status = PlayerStatus::Error;
         self.player.error = Some(message.clone());
+        if self.player.current().is_some_and(|e| e.track.local_path.is_some()) {
+            return self.give_up(message, play, cx);
+        }
+        // With no connection every song after this one would fail as well: wait for it.
+        let seq = self.load_seq;
+        self.bg(cx, providers::http::online, move |this, online, cx| {
+            if this.load_seq != seq {
+                return;
+            }
+            if online {
+                this.give_up(message, play, cx);
+            } else {
+                this.wait_for_connection(play, cx);
+            }
+        });
+    }
+
+    /// Plays the current song from where it was once the internet is back,
+    /// unless something else is played first.
+    fn wait_for_connection(&mut self, play: bool, cx: &mut Context<Self>) {
+        self.player.error = Some("You're offline. This continues when your connection is back.".into());
+        self.toast_error("You're offline. The music continues when your connection is back.");
+        let seq = self.load_seq;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let online = cx.background_executor().spawn(async { providers::http::online() }).await;
+                let waiting = this.update(cx, |this, cx| {
+                    if this.load_seq != seq {
+                        return false;
+                    }
+                    if online {
+                        this.retry_failed(cx);
+                        this.load_current(play, this.player.position_sec, cx);
+                    }
+                    !online
+                });
+                if !waiting.unwrap_or(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Asks again for the covers, lyrics and page that didn't load.
+    fn retry_failed(&mut self, cx: &mut Context<Self>) {
+        self.art.forget_failed();
+        providers::lyrics::forget();
+        self.lyrics.retain(|_, l| !matches!(l, LyricsState::Ready(None)));
+        self.ensure_page(cx);
+        cx.notify();
+    }
+
+    /// Follows the sound output: moves to the new default device, back to the
+    /// chosen one, or off one that was unplugged.
+    pub fn watch_output(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let Ok((engine, wanted)) = this.update(cx, |this, _| (this.engine.clone(), this.settings.playback.output_device.clone())) else { break };
+                let work = move || {
+                    let working = engine.as_ref().and_then(|e| e.working_device());
+                    // Listing devices opens every one of them there.
+                    if cfg!(target_os = "linux") && wanted.is_some() && working.is_some() {
+                        return None;
+                    }
+                    let target = audio::output_for(wanted.as_deref())?;
+                    if working.as_ref() == Some(&target) {
+                        return None;
+                    }
+                    log::info!("sound output: {} -> {target}", working.as_deref().unwrap_or("none"));
+                    let engine = match engine {
+                        Some(e) => e.set_device(wanted).map(|_| e),
+                        None => audio::Engine::new(wanted).map(Arc::new),
+                    };
+                    engine.inspect_err(|e| log::warn!("sound output: {e:#}")).ok()
+                };
+                if let Some(engine) = cx.background_executor().spawn(async move { work() }).await {
+                    let _ = this.update(cx, |this, cx| {
+                        this.engine = Some(engine);
+                        this.output_changed(cx);
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// The engine has a new output with nothing loaded: carries on from here.
+    pub fn output_changed(&mut self, cx: &mut Context<Self>) {
+        self.devices = audio::output_devices();
+        self.apply_engine_settings();
+        self.prepared_next = None;
+        if self.resolving.is_none() && matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering) {
+            self.load_current(true, self.player.position_sec, cx);
+        }
+        cx.notify();
+    }
+
+    fn give_up(&mut self, message: String, play: bool, cx: &mut Context<Self>) {
+        let title = self.player.current().map(|e| e.track.title.clone()).unwrap_or_default();
         self.toast_error(format!("Couldn't play “{title}”: {message}"));
+        if !play {
+            return;
+        }
         // As the web player does: move on rather than stop the queue.
         if let NextPlan::Index(i) = self.player.plan_next(false) {
             if (i as isize) > self.player.index {
@@ -622,7 +737,8 @@ impl Anora {
 
     pub fn fetch_lyrics(&mut self, track: &Track, cx: &mut Context<Self>) {
         let key = self.lyrics_key(&track.video_id);
-        if self.lyrics.contains_key(&key) {
+        // Lyrics that weren't found are looked for again: it may have been the connection.
+        if matches!(self.lyrics.get(&key), Some(LyricsState::Loading | LyricsState::Ready(Some(_)))) {
             return;
         }
         self.lyrics.insert(key.clone(), LyricsState::Loading);
@@ -715,6 +831,14 @@ impl Anora {
             self.toast_error("No audio output device");
             return;
         };
+        // The song is still being found: only whether it starts changes.
+        if let Some(play) = self.resolving.as_mut() {
+            *play = !*play;
+            self.player.status = if *play { PlayerStatus::Loading } else { PlayerStatus::Paused };
+            engine.pause();
+            cx.notify();
+            return;
+        }
         match self.player.status {
             PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading => {
                 engine.pause();
@@ -940,6 +1064,7 @@ impl Anora {
             SleepTick::Pause => {
                 engine.pause();
                 engine.set_sleep_gain(1.0);
+                self.resolving = self.resolving.map(|_| false);
                 self.player.status = PlayerStatus::Paused;
                 self.toast("Sleep timer ended");
                 changed = true;
@@ -1096,7 +1221,8 @@ impl Anora {
             }
             Event::Error { key, message } => {
                 if Some(&key) == current.as_ref() {
-                    self.on_unplayable(message, cx);
+                    let play = matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading);
+                    self.on_unplayable(message, play, cx);
                 } else if self.prepared_next.as_deref() == Some(key.as_str()) {
                     self.prepared_next = None;
                 }

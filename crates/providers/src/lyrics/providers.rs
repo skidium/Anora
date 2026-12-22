@@ -169,17 +169,25 @@ pub fn best_lrc_red_hit(hits: &[LrcRedHit], title: &str, artist: &str, duration_
     passing.first().map(|h| (*h).clone())
 }
 
-pub fn local(q: &LyricsQuery) -> Option<Parsed> {
+/// Whether lyrics text carries times (LRC or TTML).
+pub(crate) fn is_timed(text: &str) -> bool {
+    text.contains("<tt") || !parse_lrc(text).is_empty()
+}
+
+/// The lyrics text a music file has: what Anora saved beside it, else what's
+/// inside, else its .lrc file. A timed .lrc beats untimed words inside.
+pub(crate) fn local_text(path: &std::path::Path) -> Option<String> {
     use lofty::file::TaggedFileExt as _;
     use lofty::tag::ItemKey;
 
-    let path_str = q.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
-    let path = std::path::Path::new(path_str);
     if !path.is_file() {
         return None;
     }
-
-    let mut raw: Option<String> = None;
+    let beside = std::fs::read_to_string(path.with_extension("lrc")).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if beside.as_ref().is_some_and(|t| t.starts_with(super::SAVED_BY_ANORA)) {
+        return beside;
+    }
+    let mut inside: Option<String> = None;
     if let Ok(tagged) = lofty::read_from_path(path) {
         let tags = tagged.primary_tag().into_iter().chain(tagged.tags());
         'outer: for tag in tags {
@@ -193,27 +201,22 @@ pub fn local(q: &LyricsQuery) -> Option<Parsed> {
                 for text in tag.get_strings(key) {
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
-                        raw = Some(trimmed.to_string());
+                        inside = Some(trimmed.to_string());
                         break 'outer;
                     }
                 }
             }
         }
     }
-
-    if raw.is_none() {
-        let sidecar = path.with_extension("lrc");
-        if sidecar.is_file() {
-            if let Ok(text) = std::fs::read_to_string(&sidecar) {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    raw = Some(trimmed.to_string());
-                }
-            }
-        }
+    match (inside, beside) {
+        (Some(i), Some(b)) => Some(if !is_timed(&i) && is_timed(&b) { b } else { i }),
+        (i, b) => i.or(b),
     }
+}
 
-    let raw = raw?;
+pub fn local(q: &LyricsQuery) -> Option<Parsed> {
+    let path_str = q.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let raw = local_text(std::path::Path::new(path_str))?;
     if raw.trim_start().starts_with('<') && raw.contains("<tt") {
         let lines = parse_ttml(&raw);
         if !lines.is_empty() {

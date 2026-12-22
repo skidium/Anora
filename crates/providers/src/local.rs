@@ -143,21 +143,34 @@ pub struct ScanReport {
 
 /// Walks `folders`. `known` gives the mtime last stored for a path (None = new);
 /// `found` receives each new or changed file. Returns every audio path seen,
-/// so the caller can prune rows whose files are gone.
+/// so the caller can prune rows whose files are gone, and the folders that
+/// couldn't be read (an unplugged drive), whose rows are to be kept.
 pub fn scan(
     folders: &[PathBuf],
     artwork_dir: &Path,
     known: impl Fn(&str) -> Option<i64>,
     mut found: impl FnMut(ScannedFile),
     cancelled: impl Fn() -> bool,
-) -> Result<(ScanReport, Vec<String>)> {
+) -> Result<(ScanReport, Vec<String>, Vec<PathBuf>)> {
     let mut report = ScanReport::default();
     let mut seen = Vec::new();
+    let mut unread = Vec::new();
     for folder in folders {
-        for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
+        // An unmounted drive can leave its empty folder behind.
+        if std::fs::read_dir(folder).is_ok_and(|mut d| d.next().is_none()) {
+            unread.push(folder.clone());
+        }
+        for entry in walkdir::WalkDir::new(folder).follow_links(true) {
             if cancelled() {
-                return Ok((report, seen));
+                return Ok((report, seen, unread));
             }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    unread.push(e.path().unwrap_or(folder).to_path_buf());
+                    continue;
+                }
+            };
             let path = entry.path();
             if !entry.file_type().is_file() || !is_audio(path) {
                 continue;
@@ -177,5 +190,23 @@ pub fn scan(
             }
         }
     }
-    Ok((report, seen))
+    Ok((report, seen, unread))
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn an_unplugged_folder_is_reported_not_taken_as_empty() {
+        let dir = std::env::temp_dir().join(format!("anora-scan-{}", std::process::id()));
+        let (here, empty, gone) = (dir.join("here"), dir.join("empty"), dir.join("gone"));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(here.join("a.mp3"), b"x").unwrap();
+        let (_, seen, unread) = scan(&[here.clone(), empty.clone(), gone.clone()], &dir, |_| None, |_| {}, || false).unwrap();
+        assert_eq!(seen, [here.join("a.mp3").to_string_lossy()]);
+        assert_eq!(unread, [empty, gone]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

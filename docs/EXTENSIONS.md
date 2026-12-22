@@ -9,7 +9,7 @@ nothing else.
 
 Anora starts it with `--stdio`, writes one JSON request
 per line to its stdin and reads one JSON answer per line from its stdout.
-Requests come one at a time. Requests look like
+Requests come one at a time, unless the manifest says `concurrent` (below). Requests look like
 `{"id": 1, "method": "search", "params": {...}}`. Answer with
 `{"id": 1, "result": ...}`, or `{"id": 1, "error": {"message": "..."}}`.
 Write nothing else to stdout; log with `eprintln!` to stderr, which ends up in `anora.log`.
@@ -21,7 +21,7 @@ searches, plays and downloads.
 
 | Method | Params | Result |
 |---|---|---|
-| `manifest` | none | `{id, name, version, author, description, badge?, cta_label?, cta_url?, config_label?, config_hint?, default_config_dir?, events?, has_settings?}` |
+| `manifest` | none | `{id, name, version, author, description, badge?, cta_label?, cta_url?, config_label?, config_hint?, default_config_dir?, events?, has_settings?, concurrent?}` |
 | `init` | `{data_dir, config_dir}` | the providers list |
 | `list_providers` | none | the providers list |
 | `set_provider_enabled` | `{provider_id, enabled}` | the providers list |
@@ -50,6 +50,15 @@ cover_url, release_date, track_number, isrc, provider_id, explicit, extra}`.
 a list of `{id, label, description, enabled}`, which the extension stores and
 Anora shows on its page's Settings tab. Such an extension decides for itself
 what to embed in downloads: `embed_metadata` and `embed_lyrics` are then false.
+
+`concurrent` in the manifest says the extension can take a request while it
+still works on others: run the slow ones on their own threads and answer in
+any order, each with its request's `id`. Without it, everything else waits for a
+download to finish. Anora still asks for one download at a time.
+
+A request that gets no answer for 90 seconds is given up on; `init`
+has 10 minutes and `download` 30, counted again from every progress line
+(`{"progress": 0.5}`, from 0 to 1).
 
 An Anora song (in `action` and `event`) is `{video_id, title, artist, album,
 duration_ms, file_path}`.

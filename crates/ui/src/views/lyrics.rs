@@ -294,7 +294,8 @@ impl Anora {
                     .flex()
                     .justify_center()
                     .px(px(16.0))
-                    .pt(px(6.0))
+                    // Below the window's buttons: it used to cover minimise.
+                    .pt(px(super::title_bar::CONTROL + 4.0))
                     .child(div().opacity(0.0).group_hover("lyrics-panel", |s| s.opacity(1.0)).child(picker)),
             )
         }
@@ -1036,8 +1037,20 @@ fn provider_menu(menu: gpui_kit::component::menu::PopupMenu, weak: WeakEntity<An
         .on_click(pick(Some(id.clone())));
         m = m.item(item);
     }
+    let on_disk = a.player.current().is_some_and(|e| e.track.local_path.is_some()) || a.db.downloaded_path(&video).is_some();
+    let shown = matches!(a.lyrics.get(&a.lyrics_key(&video)), Some(LyricsState::Ready(Some(r))) if r.synced && r.source != "local");
+    m = m.separator();
+    if on_disk && shown {
+        let w = weak.clone();
+        m = m.item(PopupMenuItem::new("Save for Offline").on_click(move |_, _, cx| {
+            let _ = w.update(cx, |this, cx| {
+                this.save_shown_lyrics();
+                cx.notify();
+            });
+        }));
+    }
     let w = weak.clone();
-    m.separator().item(PopupMenuItem::new("Lyric Settings…").on_click(move |_, _, cx| {
+    m.item(PopupMenuItem::new("Lyric Settings…").on_click(move |_, _, cx| {
         let _ = w.update(cx, |this, cx| this.navigate(state::ui::Route::SettingsPage { section: state::ui::SettingsSection::Appearance }, cx));
     }))
 }

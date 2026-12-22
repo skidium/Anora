@@ -10,11 +10,14 @@ use gpui_kit::*;
 
 use model::Track;
 use providers::modules::{Module, ModuleEntry};
-use providers::youtube::Credentials;
+use providers::youtube::{Credentials, YouTube};
 use state::ui::Route;
 use storage::{Database, LocalTrack, Secrets};
 
 use crate::app::{Anora, DownloadState, Page};
+
+/// YouTube songs downloaded side by side; the rest wait their turn.
+const DOWNLOADS_AT_ONCE: usize = 3;
 
 const KEY_GOOGLE_CLIENT: &str = "google.client";
 const KEY_SPOTIFY_CLIENT: &str = "spotify.client";
@@ -68,6 +71,55 @@ pub fn flush_outbox(db: &Database, service: &str, send: impl Fn(&providers::scro
             }
         }
     }
+}
+
+/// Signs requests with the browser login last saved.
+fn use_saved_cookies(yt: &YouTube) {
+    if let auth::google::Session::Cookies { cookie, auth_user } = auth::google::session() {
+        yt.set_credentials(Some(Credentials::Cookies { cookie, auth_user, page_id: None }));
+    }
+}
+
+/// Makes a change to the YouTube account. When YouTube refuses the login, the
+/// paired browser is asked for its current one (it looks in every half minute)
+/// and the change is tried once more. Blocks: for background work only.
+pub fn with_fresh_login<T>(yt: &YouTube, change: impl Fn() -> Result<T>) -> Result<T> {
+    if !(auth::bridge::paired() && auth::google::from_browser()) {
+        return change();
+    }
+    retry_refused(
+        yt,
+        change,
+        || use_saved_cookies(yt),
+        || {
+            auth::bridge::request_session();
+            (0..40).any(|_| {
+                std::thread::sleep(Duration::from_secs(1));
+                !auth::bridge::session_wanted()
+            })
+        },
+    )
+}
+
+fn retry_refused<T>(yt: &YouTube, change: impl Fn() -> Result<T>, reload: impl Fn(), ask_browser: impl Fn() -> bool) -> Result<T> {
+    let refused = |r: &Result<T>| r.as_ref().is_err_and(|e| format!("{e:#}").contains("HTTP 401"));
+    let used = yt.credentials();
+    let mut res = change();
+    if refused(&res) {
+        // A newer login may be saved already.
+        reload();
+        if yt.credentials() != used {
+            res = change();
+        }
+    }
+    if refused(&res) && ask_browser() {
+        reload();
+        res = change();
+    }
+    if refused(&res) {
+        return Err(anyhow!("YouTube didn't accept the sign-in. Open your browser, check you're signed in at music.youtube.com, and try again."));
+    }
+    res
 }
 
 impl Anora {
@@ -308,6 +360,12 @@ impl Anora {
                 auth::bridge::Event::SessionRefreshed => {
                     log::info!("the browser sent its current login");
                     reconnect = true;
+                }
+                // Google replaces its cookies as the browser runs and stops taking
+                // the old ones: use the newer ones, or changes to the account fail.
+                auth::bridge::Event::CookiesRefreshed => {
+                    let yt = self.yt.clone();
+                    self.bg(cx, move || use_saved_cookies(&yt), |_, _, _| {});
                 }
                 auth::bridge::Event::Problem(msg) => self.toast_error(msg),
             }
@@ -831,7 +889,7 @@ impl Anora {
         self.scan_status = Some("Scanning…".into());
         let mut folders: Vec<std::path::PathBuf> = self.settings.library.folders.iter().map(Into::into).collect();
         let downloads = self.settings.downloads.folder.clone().map(std::path::PathBuf::from).unwrap_or_else(storage::default_download_dir);
-        if downloads.is_dir() && !folders.iter().any(|f| downloads.starts_with(f)) {
+        if !folders.iter().any(|f| downloads.starts_with(f)) {
             folders.push(downloads);
         }
         let db = self.db.clone();
@@ -839,7 +897,7 @@ impl Anora {
             cx,
             move || -> Result<providers::local::ScanReport> {
                 let art = storage::covers_dir();
-                let (report, seen) = providers::local::scan(
+                let (report, seen, unread) = providers::local::scan(
                     &folders,
                     &art,
                     |p| db.local_modified(p),
@@ -850,7 +908,10 @@ impl Anora {
                 )?;
                 let seen: std::collections::HashSet<String> = seen.into_iter().collect();
                 let download_dir = storage::default_download_dir();
-                db.prune_local(|p| seen.contains(p) || std::path::Path::new(p).starts_with(&download_dir))?;
+                db.prune_local(|p| {
+                    let path = std::path::Path::new(p);
+                    seen.contains(p) || path.starts_with(&download_dir) || unread.iter().any(|f| path.starts_with(f))
+                })?;
                 Ok(report)
             },
             |this, res, cx| {
@@ -878,6 +939,185 @@ impl Anora {
             self.toast("Already downloaded");
             return;
         }
+        self.download_all(vec![track], cx);
+    }
+
+    /// Queues every YouTube song of `tracks` that isn't on this computer yet.
+    pub fn download_all(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        let mut added = 0;
+        for track in tracks {
+            if track.local_path.is_some() || track.video_id.contains(':') || self.db.downloaded_path(&track.video_id).is_some() {
+                continue;
+            }
+            added += usize::from(self.queue_download(track, false).is_some());
+        }
+        match added {
+            0 => self.toast("Nothing left to download"),
+            1 => {}
+            n => self.toast(format!("Downloading {n} songs")),
+        }
+        self.start_downloads(cx);
+        cx.notify();
+    }
+
+    /// Saves the lyrics on screen beside the song's file, for when there's no connection.
+    pub fn save_shown_lyrics(&mut self) {
+        let Some(track) = self.player.current().map(|e| e.track.clone()) else { return };
+        let Some(path) = track.local_path.clone().or_else(|| self.db.downloaded_path(&track.video_id)) else { return };
+        let Some(crate::app::LyricsState::Ready(Some(found))) = self.lyrics.get(&self.lyrics_key(&track.video_id)) else { return };
+        match providers::lyrics::save_beside(std::path::Path::new(&path), found) {
+            Ok(()) => {
+                providers::lyrics::forget();
+                self.toast("Lyrics saved for offline use");
+            }
+            Err(e) => self.toast_error(format!("{e:#}")),
+        }
+    }
+
+    /// Finds and saves timed lyrics for the files of `tracks` that have none,
+    /// one song at a time; again while it runs stops it.
+    pub fn save_all_lyrics(&mut self, tracks: Vec<Track>, cx: &mut Context<Self>) {
+        if self.lyrics_saving.take().is_some() {
+            return;
+        }
+        let sources: Vec<String> = self.settings.lyrics.enabled_sources().into_iter().filter(|s| s != "local").collect();
+        let songs: Vec<(Track, String)> = tracks.into_iter().filter_map(|t| t.local_path.clone().map(|p| (t, p))).collect();
+        let all = songs.len();
+        let run = std::time::Instant::now();
+        self.lyrics_saving = Some((0, all, run));
+        let (yt, prefer) = (self.yt.clone(), self.settings.lyrics.prefer_syllables);
+        cx.spawn(async move |this, cx| {
+            let mut saved = 0;
+            let mut offline = false;
+            for (i, (track, path)) in songs.into_iter().enumerate() {
+                let (yt, sources) = (yt.clone(), sources.clone());
+                let work = move || -> Result<bool> {
+                    let path = std::path::Path::new(&path);
+                    if !path.is_file() || providers::lyrics::has_timed(path) {
+                        return Ok(false);
+                    }
+                    if !providers::http::online() {
+                        anyhow::bail!("offline");
+                    }
+                    let q = providers::lyrics::LyricsTrack {
+                        video_id: track.video_id.clone(),
+                        title: track.title.clone(),
+                        artist: track.artist_line(),
+                        duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
+                        album: track.album.as_ref().map(|a| a.name.clone()),
+                        local_path: None,
+                    };
+                    let Some(found) = providers::lyrics::lookup(yt, &q, &sources, prefer, |_, _| {}).filter(|r| r.synced) else { return Ok(false) };
+                    // One file that can't be written beside doesn't stop the others.
+                    Ok(providers::lyrics::save_beside(path, &found).inspect_err(|e| log::warn!("{e:#}")).is_ok())
+                };
+                match cx.background_executor().spawn(async move { work() }).await {
+                    Ok(ok) => saved += usize::from(ok),
+                    Err(_) => offline = true,
+                }
+                let go_on = this.update(cx, |this, cx| {
+                    let running = this.lyrics_saving.is_some_and(|s| s.2 == run);
+                    if running {
+                        this.lyrics_saving = Some((i + 1, all, run));
+                        cx.notify();
+                    }
+                    running
+                });
+                if offline || !go_on.unwrap_or(false) {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                // Stopped and started again meanwhile: that run has the button.
+                this.lyrics_saving = this.lyrics_saving.filter(|s| s.2 != run);
+                providers::lyrics::forget();
+                if offline {
+                    this.toast_error("You're offline. Lyrics can be saved once your connection is back.");
+                } else {
+                    this.toast(match saved {
+                        0 => "No new lyrics to save".to_string(),
+                        1 => "Saved lyrics for 1 song".to_string(),
+                        n => format!("Saved lyrics for {n} songs"),
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Puts a song in the queue; None when it's already there.
+    fn queue_download(&mut self, track: Track, by_extension: bool) -> Option<Arc<AtomicBool>> {
+        if self.active_downloads.iter().any(|d| d.track.video_id == track.video_id) {
+            return None;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.downloads.insert(track.video_id.clone(), DownloadState::Waiting);
+        self.active_downloads.push(crate::app::ActiveDownload { track, cancel: cancel.clone(), by_extension });
+        Some(cancel)
+    }
+
+    /// Takes a song off the queue, or stops it where it is.
+    pub fn cancel_download(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(d) = self.active_downloads.iter().find(|d| d.track.video_id == id) else { return };
+        d.cancel.store(true, Ordering::Relaxed);
+        if matches!(self.downloads.get(id), Some(DownloadState::Waiting)) {
+            self.end_download(id, None, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_all_downloads(&mut self, cx: &mut Context<Self>) {
+        for id in self.active_downloads.iter().map(|d| d.track.video_id.clone()).collect::<Vec<_>>() {
+            self.cancel_download(&id, cx);
+        }
+    }
+
+    /// Takes a song off the queue with what became of it (None: cancelled).
+    fn end_download(&mut self, id: &str, state: Option<DownloadState>, cx: &mut Context<Self>) {
+        let queued = self.active_downloads.len();
+        self.active_downloads.retain(|d| d.track.video_id != id);
+        if self.active_downloads.len() == queued {
+            return;
+        }
+        let done = matches!(state, Some(DownloadState::Done));
+        match state {
+            Some(state) => self.downloads.insert(id.to_string(), state),
+            None => self.downloads.remove(id),
+        };
+        if self.active_downloads.is_empty() {
+            self.download_failure_shown = false;
+        }
+        if done {
+            self.downloads_changed(cx);
+        }
+    }
+
+    /// The lists of files on this computer are out of date; the one on screen loads again.
+    fn downloads_changed(&mut self, cx: &mut Context<Self>) {
+        let shown = crate::app::page_key(self.route(), &self.scope);
+        let stale = |k: &String| k.contains("Downloads") || k.contains("Local");
+        self.pages.retain(|k, _| *k == shown || !stale(k));
+        if stale(&shown) {
+            self.refresh_page(cx);
+        }
+    }
+
+    /// Starts songs waiting in the queue, up to `DOWNLOADS_AT_ONCE`.
+    fn start_downloads(&mut self, cx: &mut Context<Self>) {
+        loop {
+            let waiting = |this: &Self, id: &str| matches!(this.downloads.get(id), Some(DownloadState::Waiting));
+            let built_in = || self.active_downloads.iter().filter(|d| !d.by_extension);
+            if built_in().filter(|d| !waiting(self, &d.track.video_id)).count() >= DOWNLOADS_AT_ONCE {
+                return;
+            }
+            let Some((track, cancel)) = built_in().find(|d| waiting(self, &d.track.video_id)).map(|d| (d.track.clone(), d.cancel.clone())) else { return };
+            self.run_download(track, cancel, cx);
+        }
+    }
+
+    fn run_download(&mut self, track: Track, cancel: Arc<AtomicBool>, cx: &mut Context<Self>) {
         let id = track.video_id.clone();
         self.downloads.insert(id.clone(), DownloadState::Running(0.0));
         let yt = self.yt.clone();
@@ -890,6 +1130,7 @@ impl Anora {
         let progress = Arc::new(parking_lot::Mutex::new(0.0f32));
         let p2 = progress.clone();
         let id2 = id.clone();
+        let cancelled = cancel.clone();
         // Progress mirror, so the row's ring moves while the file downloads.
         cx.spawn(async move |this, cx| {
             loop {
@@ -947,11 +1188,16 @@ impl Anora {
                     artwork_url: if embed_art { cover.as_deref().map(providers::youtube::artwork::highest) } else { None },
                     lyrics,
                 };
-                let path = providers::download::target_path(&folder, &meta, "m4a");
-                let resp = providers::http::agent().get(&s.url).call().map_err(providers::http::describe)?;
-                let total = s.content_length.or_else(|| resp.header("Content-Length").and_then(|v| v.parse().ok()));
+                let mut path = providers::download::target_path(&folder, &meta, "m4a");
+                // Another song (or the user's own file) already has that name: keep both.
+                // shortcut: same-named songs downloading at the same moment aren't noticed, reserve names if it comes up.
+                if path.exists() && providers::local::read_file(&path, &storage::covers_dir()).and_then(|f| f.source_id).as_deref() != Some(&track.video_id) {
+                    path.set_file_name(format!("{} [{}].m4a", path.file_stem().unwrap_or_default().to_string_lossy(), track.video_id));
+                }
+                let file = providers::download::Windows::open(&s.url)?;
+                let total = file.total.or(s.content_length);
                 providers::download::save_stream(
-                    resp.into_reader(),
+                    file,
                     total,
                     &path,
                     |got, total| {
@@ -959,7 +1205,7 @@ impl Anora {
                             *progress.lock() = got as f32 / t as f32;
                         }
                     },
-                    || false,
+                    || cancelled.load(Ordering::Relaxed),
                 )?;
                 providers::download::tag_file(&path, &meta).context("tagging")?;
                 // Read the finished file back like the library scan does, so the app shows
@@ -968,17 +1214,18 @@ impl Anora {
                 db.upsert_local(&local_row(providers::local::ScannedFile { source_id: Some(track.video_id.clone()), ..file }))?;
                 Ok(())
             },
-            move |this, res, _| {
-                match res {
-                    Ok(()) => {
-                        this.downloads.insert(id, DownloadState::Done);
-                        this.pages.retain(|k, _| !k.contains("Downloads"));
-                    }
+            move |this, res, cx| {
+                let state = match res {
+                    Ok(()) => Some(DownloadState::Done),
+                    Err(_) if cancel.load(Ordering::Relaxed) => None,
                     Err(e) => {
-                        this.toast_error(format!("Download failed: {e:#}"));
-                        this.downloads.insert(id, DownloadState::Failed);
+                        let text = format!("Download failed: {e:#}");
+                        if std::mem::replace(&mut this.download_failure_shown, true) { log::warn!("{text}") } else { this.toast_error(text) }
+                        Some(DownloadState::Failed)
                     }
-                }
+                };
+                this.end_download(&id, state, cx);
+                this.start_downloads(cx);
             },
         );
         cx.notify();
@@ -1005,10 +1252,6 @@ impl Anora {
 
         let disabled = self.settings.plugins.disabled.clone();
         let paths: Vec<String> = self.settings.plugins.plugin_paths.iter().filter(|p| !disabled.contains(p)).cloned().collect();
-        if paths.is_empty() {
-            cx.notify();
-            return;
-        }
         let config_dirs = self.settings.plugins.config_dirs.clone();
         let data_dir = storage::data_dir();
         self.bg(
@@ -1047,6 +1290,8 @@ impl Anora {
                         Err(e) => errors.push((p_str, format!("{e:#}"))),
                     }
                 }
+                let used: Vec<_> = loaded.iter().map(|pl| pl.runtime.program.clone()).collect();
+                providers::plugins::clear_old_programs(&data_dir, &used);
                 (loaded, errors)
             },
             |this, (loaded, errors), cx| {
@@ -1475,8 +1720,12 @@ impl Anora {
                     .map(|pr| (pl.manifest.id.clone(), pr.clone()))
             })
             .collect();
-        if download_exts.is_empty() && !(tracks.len() == 1 && !tracks[0].video_id.contains(':')) {
-            self.toast_error("No enabled plugin download providers found");
+        if download_exts.is_empty() {
+            if tracks.iter().all(|t| t.video_id.contains(':')) {
+                self.toast_error("No enabled plugin download providers found");
+            } else {
+                self.download_all(tracks, cx);
+            }
             return;
         }
         let valid_provider = self.plugin_dl_provider.as_ref().is_some_and(|(pl, pr)| {
@@ -1504,11 +1753,7 @@ impl Anora {
         cx: &mut Context<Self>,
     ) {
         if plugin_id == "__youtube__" {
-            for t in tracks {
-                if !t.video_id.contains(':') {
-                    self.download(t, cx);
-                }
-            }
+            self.download_all(tracks, cx);
             return;
         }
         let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
@@ -1538,7 +1783,7 @@ impl Anora {
                 continue;
             }
             let id = track.video_id.clone();
-            self.downloads.insert(id.clone(), DownloadState::Running(0.0));
+            let Some(cancel) = self.queue_download(track.clone(), true) else { continue };
             let meta = self.plugin_tracks.get(&id).map(|(_, m)| m.clone());
             let (source_provider, raw_track_id, isrc, album_artist, release_date, extra) =
                 if let Some(m) = meta {
@@ -1575,7 +1820,7 @@ impl Anora {
                 item_id: id.clone(),
                 extra,
             };
-            jobs.push((id, req));
+            jobs.push((id, req, cancel));
         }
 
         if jobs.is_empty() {
@@ -1588,10 +1833,19 @@ impl Anora {
 
         let active_progress = Arc::new(parking_lot::Mutex::new(None::<(String, f32)>));
         let ap_poll = active_progress.clone();
+        // Songs of this list that finished: whether each worked.
+        let finished = Arc::new(parking_lot::Mutex::new(Vec::<(String, bool)>::new()));
+        let finished_poll = finished.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 let snap = ap_poll.lock().clone();
+                for (id, ok) in std::mem::take(&mut *finished_poll.lock()) {
+                    let _ = this.update(cx, |this, cx| {
+                        this.end_download(&id, Some(if ok { DownloadState::Done } else { DownloadState::Failed }), cx);
+                        cx.notify();
+                    });
+                }
                 let Some((cur_id, v)) = snap else {
                     if Arc::strong_count(&ap_poll) == 1 {
                         break;
@@ -1600,8 +1854,8 @@ impl Anora {
                 };
                 let keep = this
                     .update(cx, |this, cx| match this.downloads.get_mut(&cur_id) {
-                        Some(DownloadState::Running(p)) => {
-                            *p = v;
+                        Some(s @ (DownloadState::Running(_) | DownloadState::Waiting)) => {
+                            *s = DownloadState::Running(v);
                             cx.notify();
                             true
                         }
@@ -1632,7 +1886,10 @@ impl Anora {
                 }
 
                 let mut results = Vec::with_capacity(jobs.len());
-                for (id, req) in jobs {
+                for (id, req, cancel) in jobs {
+                    if cancel.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     *active_progress.lock() = Some((id.clone(), 0.02));
                     let res = (|| -> Result<()> {
                         let outcome = rt.download_with_progress(&req, |p| {
@@ -1691,6 +1948,7 @@ impl Anora {
                         }))?;
                         Ok(())
                     })();
+                    finished.lock().push((id.clone(), res.is_ok()));
                     results.push((id, res));
                 }
                 *active_progress.lock() = None;
@@ -1706,11 +1964,11 @@ impl Anora {
                         Ok(()) => {
                             // Lyrics looked up before may not be the ones now in the file.
                             this.lyrics.retain(|k, _| !k.starts_with(&id));
-                            this.downloads.insert(id, DownloadState::Done);
+                            this.end_download(&id, Some(DownloadState::Done), cx);
                             ok_count += 1;
                         }
                         Err(e) => {
-                            this.downloads.insert(id, DownloadState::Failed);
+                            this.end_download(&id, Some(DownloadState::Failed), cx);
                             if verify_req.is_none() {
                                 if let Some(v) = e.downcast_ref::<providers::plugins::VerificationRequired>() {
                                     verify_req = Some(v.clone());
@@ -1721,7 +1979,7 @@ impl Anora {
                         }
                     }
                 }
-                this.pages.retain(|k, _| !k.contains("Downloads") && !k.contains("Local"));
+                this.downloads_changed(cx);
                 this.refresh_plugin_downloaded(cx);
                 if let Some(v) = verify_req {
                     if !v.auth_url.is_empty() {
@@ -2101,7 +2359,7 @@ impl crate::app::Anora {
         let (total, found) = (tracks.len(), ids.len());
         self.toast(format!("Copying {found} songs to YouTube Music…"));
         let yt = self.yt.clone();
-        self.bg(cx, move || yt.create_playlist(&name, &ids), move |this, res, cx| match res {
+        self.bg(cx, move || with_fresh_login(&yt, || yt.create_playlist(&name, &ids)), move |this, res, cx| match res {
             Ok(id) => {
                 this.toast(if found == total { format!("Copied all {total} songs to YouTube Music") } else { format!("Copied {found} of {total} songs to YouTube Music") });
                 this.pages.retain(|k, _| !k.contains("Library"));
@@ -2146,4 +2404,37 @@ fn extension_track(t: &Track) -> serde_json::Value {
         "duration_ms": t.duration_sec.map(|d| u64::from(d) * 1000),
         "file_path": t.local_path,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Credentials, Result, YouTube, anyhow, retry_refused};
+    use std::cell::Cell;
+
+    #[test]
+    fn a_refused_change_is_retried_with_a_newer_login() {
+        let login = |cookie: &str| Some(Credentials::Cookies { cookie: cookie.into(), auth_user: 0, page_id: None });
+        // (the login already saved, the one the browser sends, asked the browser, works)
+        for (saved, sent, asks, works) in [("new", "", false, true), ("old", "new", true, true), ("old", "old", true, false)] {
+            let yt = YouTube::default();
+            yt.set_credentials(login("old"));
+            let (stored, asked) = (Cell::new(saved), Cell::new(false));
+            let res = retry_refused(
+                &yt,
+                || if yt.credentials() == login("new") { Ok(()) } else { Err(anyhow!("HTTP 401: signed out")) },
+                || yt.set_credentials(login(stored.get())),
+                || {
+                    asked.set(true);
+                    stored.set(sent);
+                    true
+                },
+            );
+            assert_eq!((asked.get(), res.is_ok()), (asks, works), "{saved} {sent}");
+        }
+        // Any other failure is passed on, once.
+        let tries = Cell::new(0);
+        let yt = YouTube::default();
+        let res: Result<()> = retry_refused(&yt, || { tries.set(tries.get() + 1); Err(anyhow!("HTTP 500")) }, || {}, || true);
+        assert_eq!((tries.get(), res.unwrap_err().to_string().as_str()), (1, "HTTP 500"));
+    }
 }

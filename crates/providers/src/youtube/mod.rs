@@ -159,6 +159,10 @@ impl YouTube {
         *self.credentials.write() = credentials;
     }
 
+    pub fn credentials(&self) -> Option<Credentials> {
+        self.credentials.read().clone()
+    }
+
     pub fn signed_in(&self) -> bool {
         self.credentials.read().is_some()
     }

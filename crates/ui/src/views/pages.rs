@@ -12,7 +12,7 @@ use state::queue::SourceType;
 use state::ui::{LibrarySection, Route};
 
 use super::widgets::*;
-use crate::app::{Anora, Page, Scope};
+use crate::app::{DownloadState, Anora, Page, Scope};
 use crate::art;
 use crate::theme::{TypeExt as _, size, ty};
 
@@ -27,7 +27,11 @@ impl Anora {
         }
         let key = crate::app::page_key(&route, &self.scope);
         // Take the page out while rendering so views can borrow `self` mutably.
-        let Some(page) = self.pages.remove(&key) else { return loading(self) };
+        let Some(page) = self.pages.remove(&key) else {
+            // Dropped as out of date while on screen.
+            self.ensure_page(cx);
+            return loading(self);
+        };
         let body = match &page {
             Page::Loading => {
                 if let Route::Search { query } = &route {
@@ -204,7 +208,7 @@ impl Anora {
                                     .pt(px(16.0))
                                     .child(pill_button("play-all", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
                                     .child(pill_button("shuffle-all", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx))
-                                    .when(!t3.is_empty() && !self.plugins.is_empty(), |d| {
+                                    .when(!self.plugins.is_empty() || t3.iter().any(|t| t.local_path.is_none() && !t.video_id.contains(':')), |d| {
                                         d.child(pill_button("download-collection", Some("download"), "Download", false, self, move |a, _, cx| a.open_plugin_download(t3.as_ref().clone(), cx), cx))
                                     })
                                     .when_some(library.filter(|_| signed_in), |d, lib| {
@@ -351,6 +355,14 @@ impl Anora {
         let (s1, s2) = (source.clone(), source.clone());
         let ctx = RowContext { id: "tracks", tracks: tracks.clone(), source, show_art: true, show_album: true, numbered: false };
         let list = track_list(self, &ctx, cx);
+        let on_disk = matches!(section, Some(LibrarySection::Local | LibrarySection::Downloads));
+        let queue = (section == Some(LibrarySection::Downloads) && !self.active_downloads.is_empty()).then(|| self.download_queue(cx));
+        let queued = queue.is_some();
+        let lyrics_label = match self.lyrics_saving {
+            Some((done, all, _)) => format!("Stop ({done} of {all})"),
+            None => "Save Lyrics Offline".to_string(),
+        };
+        let files = every.clone();
         let empty = match section {
             Some(LibrarySection::Local) => Some(empty_state(self, "folder", "No local music", "Add a folder in Settings › Library and Anora will scan it.")),
             Some(LibrarySection::Downloads) => Some(empty_state(self, "download", "No downloads", "Choose Download on any song to keep it on this computer.")),
@@ -385,15 +397,20 @@ impl Anora {
                             }),
                     ),
             )
+            .children(queue)
             .when(!every.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(px(12.0))
                         .pb(px(16.0))
                         .child(pill_button("play-tracks", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
                         .child(pill_button("shuffle-tracks", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx))
+                        .when(on_disk, |d| {
+                            d.child(pill_button("save-lyrics", Some("t-lyrics"), lyrics_label, false, self, move |a, _, cx| a.save_all_lyrics(files.as_ref().clone(), cx), cx))
+                        })
                         .child(list_search(self, cx))
                         .when(section == Some(LibrarySection::Local), |d| {
                             use state::LocalSort::*;
@@ -414,7 +431,73 @@ impl Anora {
                 .child(list)
                 .when_some(no_match, |d, _| d.child(div().py(px(20.0)).ty(ty::BODY).text_color(p.secondary).child("No songs match your search.")))
             })
-            .when(every.is_empty(), |d| d.children(empty))
+            .when(every.is_empty() && !queued, |d| d.children(empty))
+            .into_any_element()
+    }
+
+    /// What is downloading and waiting to, above the finished downloads.
+    fn download_queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        const SHOWN: usize = 8;
+        let p = self.palette;
+        let all = self.active_downloads.len();
+        let rows: Vec<AnyElement> = self
+            .active_downloads
+            .iter()
+            .take(SHOWN)
+            .enumerate()
+            .map(|(i, d)| {
+                let id = d.track.video_id.clone();
+                let waiting = matches!(self.downloads.get(&id), Some(DownloadState::Waiting));
+                let status = match self.downloads.get(&id) {
+                    Some(DownloadState::Running(_)) if d.cancel.load(std::sync::atomic::Ordering::Relaxed) => "Stopping…".to_string(),
+                    Some(DownloadState::Running(f)) => format!("{:.0}%", f * 100.0),
+                    _ => "Waiting".to_string(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .h(px(34.0))
+                    .px(px(8.0))
+                    .child(div().flex_1().min_w_0().truncate().ty(ty::BODY).text_color(p.primary).child(format!("{} — {}", d.track.title, d.track.artist_line())))
+                    .child(div().flex_none().ty(ty::CALLOUT).text_color(p.secondary).child(status))
+                    .child(div().w(px(24.0)).flex_none().when(waiting || !d.by_extension, |el| {
+                        el.child(
+                            div()
+                                .id(("cancel-download", i))
+                                .size(px(24.0))
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.quinary))
+                                .child(svg_icon("x", 13.0, p.secondary))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.cancel_download(&id, cx))),
+                        )
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .mb(px(24.0))
+            .p(px(12.0))
+            .rounded(px(size::R_ART_MEDIUM))
+            .bg(p.shelf_bg)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.0))
+                    .pb(px(6.0))
+                    .child(div().ty(ty::TITLE_3_EMPHASIZED).text_color(p.primary).child(if all == 1 { "Downloading 1 song".to_string() } else { format!("Downloading {all} songs") }))
+                    .child(pill_button("cancel-downloads", None, "Cancel All", false, self, |a, _, cx| a.cancel_all_downloads(cx), cx)),
+            )
+            .children(rows)
+            .when(all > SHOWN, |d| d.child(div().px(px(8.0)).pt(px(4.0)).ty(ty::CALLOUT).text_color(p.secondary).child(format!("and {} more", all - SHOWN))))
             .into_any_element()
     }
 
@@ -650,7 +733,7 @@ impl Anora {
 
     pub fn toggle_saved(&mut self, playlist_id: String, saved: bool, cx: &mut Context<Self>) {
         let yt = self.yt.clone();
-        self.bg(cx, move || yt.set_saved(&playlist_id, saved), move |this, res, cx| match res {
+        self.bg(cx, move || crate::services::with_fresh_login(&yt, || yt.set_saved(&playlist_id, saved)), move |this, res, cx| match res {
             Ok(()) => {
                 this.toast(if saved { "Added to your library" } else { "Removed from your library" });
                 this.reload(cx);

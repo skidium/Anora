@@ -130,6 +130,9 @@ pub fn artist_for_lyrics_search(artist: &str) -> String {
 const IDENTIFY_TIMEOUT: Duration = Duration::from_millis(2500);
 const CACHE_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 
+/// "Not found" may only mean "not reachable", so it's believed for less long.
+const MISS_TTL: Duration = Duration::from_secs(2 * 60);
+
 /// The recording behind a video id, once something worked it out (bounded, memory only).
 static ISRCS: LazyLock<Mutex<VecDeque<(String, String)>>> = LazyLock::new(Default::default);
 static CACHE: LazyLock<Mutex<HashMap<String, (Instant, Option<LyricsResult>)>>> = LazyLock::new(Default::default);
@@ -165,6 +168,27 @@ impl providers::SharedGet for Documents {
         let slot = self.0.lock().unwrap().entry(url.to_string()).or_default().clone();
         slot.get_or_init(|| providers::lyrics_get(url)).clone()
     }
+}
+
+/// Marks an .lrc file Anora wrote, which it may replace; nobody else's is touched.
+pub(crate) const SAVED_BY_ANORA: &str = "[re:Anora]";
+
+/// Whether the file has timed lyrics of its own, inside or beside it.
+pub fn has_timed(audio: &std::path::Path) -> bool {
+    providers::local_text(audio).is_some_and(|t| providers::is_timed(&t))
+}
+
+/// Writes timed lyrics beside `audio` as an .lrc file.
+pub fn save_beside(audio: &std::path::Path, lyrics: &LyricsResult) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    if !lyrics.synced {
+        anyhow::bail!("Only synced lyrics can be saved");
+    }
+    let path = audio.with_extension("lrc");
+    if path.exists() && !std::fs::read_to_string(&path).is_ok_and(|t| t.starts_with(SAVED_BY_ANORA)) {
+        anyhow::bail!("{} is already there, and it isn't Anora's to replace", path.file_name().unwrap_or_default().to_string_lossy());
+    }
+    std::fs::write(&path, format!("{SAVED_BY_ANORA}\n{}\n", lyrics.to_lrc())).with_context(|| format!("saving {}", path.display()))
 }
 
 /// Where a source stands in a lookup, for the provider picker.
@@ -223,7 +247,7 @@ pub fn lookup(
         sequence.join(",")
     );
     if let Some((at, result)) = CACHE.lock().unwrap().get(&key) {
-        if at.elapsed() < CACHE_TTL {
+        if at.elapsed() < if result.is_some() { CACHE_TTL } else { MISS_TTL } {
             return result.clone();
         }
     }
@@ -469,5 +493,35 @@ mod tests {
     fn writes_enhanced_lrc() {
         let r = LyricsResult::of("x", "X", Parsed { lines: parse_lrc("[00:01.00]<00:01.00>Let <00:01.50>down<00:02.00>"), ttml: None }, None);
         assert_eq!(r.to_lrc(), "[00:01.00]<00:01.00>Let <00:01.50>down<00:02.00>");
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use super::*;
+
+    #[test]
+    fn saved_lyrics_play_back_and_leave_other_files_alone() {
+        let dir = std::env::temp_dir().join(format!("anora-offline-lyrics-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (song, lrc) = (dir.join("song.mp3"), dir.join("song.lrc"));
+        std::fs::write(&song, "x").unwrap();
+        let result = |text: &str| LyricsResult::of("lrclib", "LRCLIB", Parsed::of(parse_lrc(text)).unwrap(), None);
+        let found = result("[00:01.00]One\n[00:02.50]Two");
+
+        assert!(!has_timed(&song));
+        save_beside(&song, &found).unwrap();
+        assert!(has_timed(&song));
+        let q = LyricsQuery { local_path: Some(song.to_string_lossy().into_owned()), ..Default::default() };
+        let lines = |q: &LyricsQuery| providers::local(q).unwrap().lines.into_iter().map(|l| (l.time_ms, l.text)).collect::<Vec<_>>();
+        assert_eq!(lines(&q), [(1000, "One".to_string()), (2500, "Two".to_string())]);
+
+        // Its own file is replaced; someone else's isn't.
+        save_beside(&song, &result("[00:01.00]New")).unwrap();
+        assert_eq!(lines(&q), [(1000, "New".to_string())]);
+        std::fs::write(&lrc, "[00:09.00]Mine").unwrap();
+        assert!(save_beside(&song, &found).is_err());
+        assert_eq!(std::fs::read_to_string(&lrc).unwrap(), "[00:09.00]Mine");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

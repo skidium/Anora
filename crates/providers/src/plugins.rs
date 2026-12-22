@@ -7,13 +7,16 @@
 //! actions, and which player events it wants to hear about.
 //! The protocol is documented in `docs/EXTENSIONS.md`.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::Mutex;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -64,6 +67,9 @@ pub struct PluginManifest {
     /// Keeps switches of its own (`settings`, `set_setting`).
     #[serde(default, deserialize_with = "de_null_bool")]
     pub has_settings: bool,
+    /// Answers requests as they finish, so several can be under way at once.
+    #[serde(default, deserialize_with = "de_null_bool")]
+    pub concurrent: bool,
 }
 
 /// One of an extension's own switches. The extension stores it.
@@ -278,25 +284,84 @@ impl std::fmt::Display for VerificationRequired {
 
 impl std::error::Error for VerificationRequired {}
 
-struct RpcIo {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+/// Longest silence before a request is given up on, so a frozen extension
+/// can't hold Anora up forever. Starting may fetch what the extension needs,
+/// and a download reports progress only as often as it likes.
+fn patience(method: &str) -> Duration {
+    Duration::from_secs(match method {
+        "init" => 10 * 60,
+        "download" => 30 * 60,
+        _ => 90,
+    })
 }
 
-impl Drop for RpcIo {
+/// Requests waiting for their answer, by id; None once the extension exited.
+type Waiting = Arc<Mutex<Option<HashMap<u64, Sender<Value>>>>>;
+
+struct Process(Child);
+
+impl Drop for Process {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
 pub struct PluginRuntime {
     pub path: PathBuf,
+    /// The unpacked program that runs (in `plugins/cache`).
+    pub program: PathBuf,
     pub manifest: PluginManifest,
     settings: Mutex<Vec<PluginSetting>>,
-    io: Mutex<RpcIo>,
+    stdin: Mutex<ChildStdin>,
+    waiting: Waiting,
+    /// Held during a request to an extension that takes one at a time.
+    turn: Mutex<()>,
+    /// Held during a download: progress lines don't say whose they are.
+    downloading: Mutex<()>,
     next_id: AtomicU64,
+    _process: Process,
+}
+
+/// Hands each line the extension writes to the request it answers.
+fn read_answers(stdout: impl BufRead, waiting: Waiting) {
+    for line in stdout.lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Ok(answer) = serde_json::from_str::<Value>(&line) else {
+            log::warn!("an extension wrote something other than JSON: {}", line.chars().take(200).collect::<String>());
+            continue;
+        };
+        let mut waiting = waiting.lock();
+        let Some(waiting) = waiting.as_mut() else { break };
+        match answer["id"].as_u64() {
+            // An answer nobody waits for any more is dropped.
+            Some(id) => {
+                if let Some(tx) = waiting.remove(&id) {
+                    let _ = tx.send(answer);
+                }
+            }
+            None => waiting.values().for_each(|tx| {
+                let _ = tx.send(answer.clone());
+            }),
+        }
+    }
+    *waiting.lock() = None;
+}
+
+/// Deletes the unpacked programs in `plugins/cache` that aren't in `used`:
+/// every update of an extension leaves its last one there.
+pub fn clear_old_programs(data_dir: &Path, used: &[PathBuf]) {
+    let Ok(files) = std::fs::read_dir(data_dir.join("plugins").join("cache")) else { return };
+    for path in files.flatten().map(|f| f.path()) {
+        let ours = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()));
+        if ours && !used.contains(&path) {
+            // One that another Anora runs can't be deleted; it goes next time.
+            let _ = std::fs::remove_file(&path);
+        }
+    }
 }
 
 fn prepare_plugin_binary(path: &Path, data_dir: &Path) -> Result<PathBuf> {
@@ -346,14 +411,21 @@ impl PluginRuntime {
             .with_context(|| format!("starting plugin {}", path.display()))?;
         let stdin = child.stdin.take().context("plugin stdin missing")?;
         let stdout = BufReader::new(child.stdout.take().context("plugin stdout missing")?);
-        let io = Mutex::new(RpcIo { child, stdin, stdout });
+        let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
+        let answers = waiting.clone();
+        std::thread::Builder::new().name("extension".into()).spawn(move || read_answers(stdout, answers))?;
 
         let mut rt = Self {
             path: path.to_path_buf(),
+            program: exec_path,
             manifest: PluginManifest::default(),
             settings: Mutex::default(),
-            io,
+            stdin: Mutex::new(stdin),
+            waiting,
+            turn: Mutex::default(),
+            downloading: Mutex::default(),
             next_id: AtomicU64::new(1),
+            _process: Process(child),
         };
         let manifest_val = rt.call("manifest", json!({}))?;
         let manifest: PluginManifest =
@@ -375,7 +447,11 @@ impl PluginRuntime {
         let providers: Vec<PluginProvider> =
             serde_json::from_value(providers_val).context("parsing plugin providers")?;
         if rt.manifest.has_settings {
-            *rt.settings.lock() = serde_json::from_value(rt.call("settings", json!({}))?).context("parsing plugin settings")?;
+            // Broken switches are no reason to go without the extension.
+            match rt.call("settings", json!({})).and_then(|v| Ok(serde_json::from_value(v)?)) {
+                Ok(settings) => *rt.settings.lock() = settings,
+                Err(e) => log::warn!("extension {}: its settings didn't load: {e:#}", rt.manifest.id),
+            }
         }
         Ok((Arc::new(rt), providers))
     }
@@ -385,31 +461,38 @@ impl PluginRuntime {
     }
 
     fn call_with_progress(&self, method: &str, params: Value, mut on_progress: impl FnMut(f32)) -> Result<Value> {
+        let _download = (method == "download").then(|| self.downloading.lock());
+        let _turn = (!self.manifest.concurrent).then(|| self.turn.lock());
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let req = json!({ "id": id, "method": method, "params": params });
-        let mut line = serde_json::to_string(&req)?;
+        let mut line = serde_json::to_string(&json!({ "id": id, "method": method, "params": params }))?;
         line.push('\n');
 
-        let mut io = self.io.lock();
-        io.stdin
-            .write_all(line.as_bytes())
-            .context("writing to plugin")?;
-        io.stdin.flush().context("flushing plugin stdin")?;
+        let (tx, rx) = channel();
+        let exited = || anyhow!("Plugin {} exited unexpectedly", self.path.display());
+        self.waiting.lock().as_mut().ok_or_else(exited)?.insert(id, tx);
+        {
+            let mut stdin = self.stdin.lock();
+            stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()).context("writing to plugin")?;
+        }
 
         loop {
-            let mut resp_line = String::new();
-            let n = io
-                .stdout
-                .read_line(&mut resp_line)
-                .context("reading plugin response")?;
-            if n == 0 {
-                bail!("Plugin {} exited unexpectedly", self.path.display());
-            }
-            let resp: Value = serde_json::from_str(resp_line.trim())
-                .with_context(|| format!("invalid JSON from plugin: {}", resp_line.trim()))?;
-            if resp.get("id").is_none() || resp.get("id") == Some(&Value::Null) {
-                if let Some(p) = resp.get("progress").and_then(|v| v.as_f64()) {
-                    on_progress((p as f32).clamp(0.0, 1.0));
+            let resp = match rx.recv_timeout(patience(method)) {
+                Ok(resp) => resp,
+                Err(RecvTimeoutError::Disconnected) => return Err(exited()),
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(waiting) = self.waiting.lock().as_mut() {
+                        waiting.remove(&id);
+                    }
+                    bail!("The extension isn't answering. If it keeps happening, turn it off and on in Settings › Extensions");
+                }
+            };
+            if resp["id"].is_null() {
+                if let Some(p) = resp["progress"].as_f64() {
+                    if method == "download" {
+                        on_progress((p as f32).clamp(0.0, 1.0));
+                    }
+                }
+                if resp["error"].is_null() {
                     continue;
                 }
             }
@@ -612,6 +695,31 @@ mod tests {
         std::fs::write(&script, "print()").unwrap();
         let err = PluginRuntime::spawn(&script, &dir, None).err().unwrap().to_string();
         assert!(err.contains(".anp"), "{err}");
+    }
+
+    #[test]
+    fn answers_reach_the_request_they_belong_to() {
+        let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
+        let ((tx1, one), (tx2, two)) = (channel(), channel());
+        waiting.lock().as_mut().unwrap().extend([(1, tx1), (2, tx2)]);
+        let written = "{\"progress\":0.5}\nnot json\n{\"id\":9,\"result\":\"late\"}\n{\"id\":2,\"result\":\"b\"}\n{\"id\":1,\"result\":\"a\"}\n";
+        read_answers(written.as_bytes(), waiting.clone());
+        let results = |rx: std::sync::mpsc::Receiver<Value>| rx.iter().filter_map(|v| v["result"].as_str().map(String::from)).collect::<Vec<_>>();
+        assert_eq!((results(one), results(two)), (vec!["a".to_string()], vec!["b".to_string()]));
+        // It exited: nobody is left waiting for an answer that can't come.
+        assert!(waiting.lock().is_none());
+    }
+
+    #[test]
+    fn only_unused_programs_are_cleared() {
+        let dir = std::env::temp_dir().join(format!("anora-programs-{}", std::process::id()));
+        let cache = dir.join("plugins").join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        let (used, old, other) = (cache.join(format!("{}.exe", "a1".repeat(16))), cache.join(format!("{}.exe", "b2".repeat(16))), cache.join("notes.txt"));
+        [&used, &old, &other].map(|p| std::fs::write(p, "x").unwrap());
+        clear_old_programs(&dir, &[used.clone()]);
+        assert_eq!([used, old, other].map(|p| p.exists()), [true, false, true]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

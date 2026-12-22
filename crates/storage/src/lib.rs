@@ -31,6 +31,10 @@ const LEGACY_KEYRING_SERVICES: [&str; 2] = ["app.sonora.desktop", "in.bitchord.d
 /// win; the older copies end up in `Anora/Sonora leftovers`, so no old
 /// folder is left behind. Anything in use stays put until the next start.
 fn app_dir_in(base: PathBuf) -> PathBuf {
+    // `ANORA_DEV_DATA`: a folder to keep everything in, so a test copy leaves the real library alone.
+    if let Some(dev) = std::env::var_os("ANORA_DEV_DATA") {
+        return PathBuf::from(dev).join(base.file_name().unwrap_or_default());
+    }
     let dir = base.join(APP_DIR);
     for (name, legacy) in LEGACY_APP_DIRS.iter().map(|n| (n, base.join(n))).filter(|(_, p)| p.is_dir()) {
         if !dir.exists() {

@@ -6,5 +6,5 @@ pub mod dsp;
 pub mod engine;
 pub mod source;
 
-pub use engine::{DecodedInfo, Dsp, Engine, Event, Snapshot, TrackSpec, Transition, decode_probe, output_devices};
+pub use engine::{DecodedInfo, Dsp, Engine, Event, Snapshot, TrackSpec, Transition, decode_probe, output_devices, output_for};
 pub use source::Media;

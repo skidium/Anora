@@ -330,7 +330,10 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
             |a, t, cx| a.toggle_favourite(t, cx),
         ));
     }
-    if is_yt {
+    let active = a.active_downloads.iter().any(|d| d.track.video_id == track.video_id);
+    if active {
+        m = m.item(item("Cancel Download", "x", track, |a, t, cx| a.cancel_download(&t.video_id, cx)));
+    } else if is_yt {
         m = m.item(if downloaded {
             item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx))
         } else {
@@ -339,7 +342,7 @@ pub fn track_menu(menu: PopupMenu, track: &Track, app: WeakEntity<Anora>, cx: &A
     } else if track.local_path.is_some() && downloaded {
         m = m.separator().item(item("Remove Download", "trash", track, |a, t, cx| a.remove_download(&t, cx)));
     }
-    if track.local_path.is_none() && !downloaded && !a.plugins.is_empty() {
+    if !active && track.local_path.is_none() && !downloaded && !a.plugins.is_empty() {
         m = m.item(item("Download with Plugin…", "download", track, |a, t, cx| {
             a.open_plugin_download(vec![t], cx)
         }));
@@ -670,6 +673,7 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
         })
         .when_some(download, |d, s| {
             d.child(match s {
+                DownloadState::Waiting => div().ty(ty::CALLOUT).text_color(p.secondary).child("Waiting").into_any_element(),
                 DownloadState::Running(f) => div().ty(ty::CALLOUT).text_color(p.secondary).child(format!("{:.0}%", f * 100.0)).into_any_element(),
                 DownloadState::Done => svg_icon("check", 12.0, p.secondary).into_any_element(),
                 DownloadState::Failed => svg_icon("circle-alert", 12.0, p.red).into_any_element(),

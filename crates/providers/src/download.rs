@@ -48,6 +48,65 @@ pub fn target_path(folder: &Path, meta: &DownloadMeta, ext: &str) -> PathBuf {
     dir.join(file)
 }
 
+/// googlevideo holds one long read to about playing speed; windows of 1 MiB
+/// come at full speed (as `audio::source` reads them).
+const WINDOW: u64 = 1 << 20;
+
+/// An HTTP file read window by window.
+pub struct Windows {
+    url: String,
+    at: u64,
+    pub total: Option<u64>,
+    body: Option<Box<dyn Read + Send>>,
+}
+
+impl Windows {
+    pub fn open(url: &str) -> Result<Self> {
+        let mut w = Self { url: url.to_string(), at: 0, total: None, body: None };
+        w.next_window()?;
+        Ok(w)
+    }
+
+    fn next_window(&mut self) -> Result<()> {
+        let range = format!("bytes={}-{}", self.at, self.at + WINDOW - 1);
+        let resp = http::agent().get(&self.url).set("Range", &range).call().map_err(http::describe)?;
+        if resp.status() == 206 {
+            self.total = resp.header("Content-Range").and_then(|r| r.rsplit('/').next()?.parse().ok()).or(self.total);
+        } else if self.at > 0 {
+            bail!("the server stopped sending parts of the file");
+        } else {
+            // No ranges there: this is the whole file.
+            self.total = resp.header("Content-Length").and_then(|v| v.parse().ok());
+        }
+        self.body = Some(Box::new(resp.into_reader()));
+        Ok(())
+    }
+}
+
+impl Read for Windows {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let Some(body) = self.body.as_mut() else {
+                if self.total.is_none_or(|t| self.at >= t) {
+                    return Ok(0);
+                }
+                let before = self.at;
+                self.next_window().map_err(std::io::Error::other)?;
+                let n = self.body.as_mut().map_or(Ok(0), |b| b.read(buf))?;
+                self.at = before + n as u64;
+                // An empty window would be asked for forever.
+                return Ok(n);
+            };
+            let n = body.read(buf)?;
+            if n > 0 {
+                self.at += n as u64;
+                return Ok(n);
+            }
+            self.body = None;
+        }
+    }
+}
+
 /// Copies `reader` to `path` through a `.part` file, reporting progress (bytes, total).
 pub fn save_stream(mut reader: impl Read, total: Option<u64>, path: &Path, mut progress: impl FnMut(u64, Option<u64>), cancelled: impl Fn() -> bool) -> Result<()> {
     if let Some(dir) = path.parent() {
@@ -177,6 +236,34 @@ mod tests {
         };
         let p = target_path(Path::new("/m"), &meta, "m4a");
         assert!(p.ends_with("Radiohead/OK Computer/05 Let Down.m4a"));
+    }
+
+    #[test]
+    fn windows_join_up_to_the_whole_file() {
+        use std::io::{BufRead, BufReader};
+        let file: Vec<u8> = (0..WINDOW as usize * 2 + 77).map(|i| (i % 251) as u8).collect();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song", server.local_addr().unwrap());
+        let served = file.clone();
+        std::thread::spawn(move || {
+            for conn in server.incoming().flatten() {
+                let mut asked = String::new();
+                for line in BufReader::new(&conn).lines().map_while(|l| l.ok()).take_while(|l| !l.is_empty()) {
+                    if let Some(r) = line.to_lowercase().strip_prefix("range: bytes=") {
+                        asked = r.to_string();
+                    }
+                }
+                let (from, to) = asked.split_once('-').unwrap();
+                let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap().min(served.len() - 1));
+                let head = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len(), to - from + 1);
+                let _ = (&conn).write_all(head.as_bytes()).and_then(|_| (&conn).write_all(&served[from..=to]));
+            }
+        });
+        let mut w = Windows::open(&url).unwrap();
+        assert_eq!(w.total, Some(file.len() as u64));
+        let mut got = Vec::new();
+        w.read_to_end(&mut got).unwrap();
+        assert!(got == file, "{} of {} bytes", got.len(), file.len());
     }
 
     #[test]

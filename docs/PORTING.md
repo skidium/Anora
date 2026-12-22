@@ -94,7 +94,7 @@ equalizer, skip silence, local library scanning, playback speed with pitch kept 
   (see `vendor/README.md`), so the lyrics glide and the gap dots breathe as smoothly as in Chrome.
   `Window::with_unsnapped_offset` and `views/glide.rs` move the lyric lines and words by fractions
   of a pixel (layout snaps every position to whole pixels), and every scrolling list eases a
-  mouse wheel's notch over ~180 ms. `ANORA_FPS=1` logs the full-screen player's frame rate; `ANORA_DEV_PLAYER=1` opens it at start (`=pill` only starts playback); `ANORA_SCROBBLE_DRY=1` logs scrobbles
+  mouse wheel's notch over ~180 ms. `ANORA_FPS=1` logs the full-screen player's frame rate; `ANORA_DEV_PLAYER=1` opens it at start (`=pill` only starts playback); `ANORA_DEV_DATA=<folder>` keeps library, settings and downloads there instead; `ANORA_DEV_OFFLINE=<file>` acts offline while that file exists; `ANORA_SCROBBLE_DRY=1` logs scrobbles
   instead of sending them. Logs also go to `anora.log` (beside the exe for a dev build).
 - Listen Together: needs BitChord's relay server; the settings page says it is not available in this build.
 

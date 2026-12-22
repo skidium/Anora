@@ -537,7 +537,8 @@ impl Anora {
                         return;
                     }
                 }
-                a.update_settings(cx, |s| s.playback.output_device = v)
+                a.update_settings(cx, |s| s.playback.output_device = v);
+                a.output_changed(cx);
             }, cx).into_any_element()),
         ]);
         vec![transitions, sound, other]

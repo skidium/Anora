@@ -64,6 +64,8 @@ pub enum Event {
     SpotifySignedOut,
     /// The login asked for with `request_session` arrived (perhaps unchanged).
     SessionRefreshed,
+    /// The same login with the browser's newer cookies, sent every so often.
+    CookiesRefreshed,
     Problem(String),
 }
 
@@ -192,6 +194,11 @@ pub fn paired() -> bool {
 /// Forgets every paired browser; each has to pair again.
 pub fn unpair() {
     Secrets.delete(KEY_PAIRING);
+}
+
+/// Whether the login asked for hasn't arrived yet.
+pub fn session_wanted() -> bool {
+    WANT_SESSION.load(Ordering::Relaxed)
 }
 
 /// Asks the paired browsers for their current login, as soon as they look in.
@@ -377,12 +384,16 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
                 return respond(&mut stream, 401, &json!({ "error": "not paired" }));
             }
             let mut result = json!({});
-            let wanted = WANT_SESSION.swap(false, Ordering::Relaxed);
+            let wanted = session_wanted();
             if let Some(yt) = body.get("youtube") {
                 result["youtube"] = apply_youtube(yt, tx);
-                if wanted && result["youtube"] == "ok" {
-                    let _ = tx.send(Event::SessionRefreshed);
+                if result["youtube"] == "ok" {
+                    let _ = tx.send(if wanted { Event::SessionRefreshed } else { Event::CookiesRefreshed });
                 }
+            }
+            // Cleared once the login is saved: whoever waits for it reads it then.
+            if wanted {
+                WANT_SESSION.store(false, Ordering::Relaxed);
             }
             if let Some(sp) = body.get("spotify") {
                 result["spotify"] = apply_spotify(sp, tx);

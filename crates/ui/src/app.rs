@@ -174,9 +174,18 @@ pub struct LoadedPlugin {
 
 #[derive(Clone, Debug)]
 pub enum DownloadState {
+    Waiting,
     Running(f32),
     Done,
     Failed,
+}
+
+/// A song waiting to download, or downloading.
+pub struct ActiveDownload {
+    pub track: Track,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    /// By an extension, which works through its own list and can't stop mid-song.
+    pub by_extension: bool,
 }
 
 /// Account state the sidebar and Settings › Account show.
@@ -252,6 +261,8 @@ pub struct Anora {
     pub lyrics: HashMap<String, LyricsState>,
     pub stats: Option<StreamStats>,
     pub load_seq: u64,
+    /// Set while the current song's stream is being found: whether it plays once it is.
+    pub resolving: Option<bool>,
     pub prepared_next: Option<String>,
     /// The song whose next one was got ready near its end (preloading off).
     pub late_prepared: Option<String>,
@@ -264,7 +275,15 @@ pub struct Anora {
     pub bridge: Option<auth::bridge::Bridge>,
     pub bridge_error: Option<String>,
     pub liked: HashSet<String>,
+    /// What the star was last set to, for each song liked or unliked on YouTube.
+    like_asked: HashMap<String, bool>,
     pub downloads: HashMap<String, DownloadState>,
+    /// The download queue, oldest first.
+    pub active_downloads: Vec<ActiveDownload>,
+    /// A failure of this queue was already told about; the rest only mark their rows.
+    pub download_failure_shown: bool,
+    /// Lyrics being saved for a list of files: (done, all, which run). None stops it.
+    pub lyrics_saving: Option<(usize, usize, Instant)>,
     pub scan_status: Option<String>,
     pub modules: Vec<ModuleEntry>,
     pub manifests: HashMap<String, Manifest>,
@@ -562,6 +581,7 @@ impl Anora {
             lyrics: HashMap::new(),
             stats: None,
             load_seq: 0,
+            resolving: None,
             prepared_next: None,
             late_prepared: None,
             stream_retry: None,
@@ -569,7 +589,11 @@ impl Anora {
             bridge: None,
             bridge_error: None,
             liked: HashSet::new(),
+            like_asked: HashMap::new(),
             downloads: HashMap::new(),
+            active_downloads: Vec::new(),
+            download_failure_shown: false,
+            lyrics_saving: None,
             scan_status: None,
             modules,
             manifests: HashMap::new(),
@@ -780,11 +804,16 @@ impl Anora {
         }
         app.ensure_page(cx);
         app.start_ticker(cx);
+        app.watch_output(cx);
         // Warm up the anonymous player visitor id and TLS pool off the UI thread
         // so the first song played doesn't wait ~0.7–1.1 s on `/visitor_id`.
         let yt = app.yt.clone();
         app.bg(cx, move || {
             let _ = yt.prewarm_player_visitor();
+        }, |_, _, _| {});
+        let db = app.db.clone();
+        app.bg(cx, move || {
+            let _ = db.cache_purge();
         }, |_, _, _| {});
         app.start_update_checks(cx);
         app.start_tray(window, cx);
@@ -1372,6 +1401,16 @@ impl Anora {
         cx.notify();
     }
 
+    /// Loads the page on screen again, showing what it has until then.
+    pub fn refresh_page(&mut self, cx: &mut Context<Self>) {
+        let key = page_key(self.route(), &self.scope);
+        let shown = self.pages.remove(&key);
+        self.ensure_page(cx);
+        if let Some(page) = shown {
+            self.pages.insert(key, page);
+        }
+    }
+
     /// Loads what the current route shows, unless it is cached.
     pub fn ensure_page(&mut self, cx: &mut Context<Self>) {
         let route = self.route().clone();
@@ -1800,20 +1839,7 @@ impl Anora {
         }
         cx.notify();
         if self.favourites_on_youtube(&video_id) {
-            let yt = self.yt.clone();
-            let id = video_id.clone();
-            return self.bg(cx, move || yt.set_liked(&id, liked), move |this, res, cx| {
-                if let Err(e) = res {
-                    // Put the star back the way YouTube still has it.
-                    if liked {
-                        this.liked.remove(&video_id);
-                    } else {
-                        this.liked.insert(video_id);
-                    }
-                    this.toast_error(format!("Couldn't update Liked Music on YouTube Music: {e:#}"));
-                    cx.notify();
-                }
-            });
+            return self.send_like(video_id, liked, cx);
         }
         if !liked {
             return;
@@ -1825,6 +1851,31 @@ impl Anora {
                 self.toast_error(format!("Couldn't add to Favourites: {e:#}"));
             }
         }
+    }
+
+    fn send_like(&mut self, video_id: String, liked: bool, cx: &mut Context<Self>) {
+        self.like_asked.insert(video_id.clone(), liked);
+        let yt = self.yt.clone();
+        let id = video_id.clone();
+        self.bg(cx, move || crate::services::with_fresh_login(&yt, || yt.set_liked(&id, liked)), move |this, res, cx| {
+            // Clicked again meanwhile: requests can finish out of order, so the
+            // star's latest state is sent once more.
+            let changed_since = this.like_asked.get(&video_id) != Some(&liked);
+            match res {
+                Ok(()) if changed_since => this.send_like(video_id, !liked, cx),
+                Err(e) if !changed_since => {
+                    // Put the star back the way YouTube still has it.
+                    if liked {
+                        this.liked.remove(&video_id);
+                    } else {
+                        this.liked.insert(video_id);
+                    }
+                    this.toast_error(format!("Couldn't update Liked Music on YouTube Music: {e:#}"));
+                    cx.notify();
+                }
+                _ => {}
+            }
+        });
     }
 
     /// True when favouriting `video_id` means liking it on YouTube Music.
@@ -1873,7 +1924,7 @@ impl Anora {
 
     pub fn add_to_playlist(&mut self, playlist_id: String, title: String, video_id: String, cx: &mut Context<Self>) {
         let yt = self.yt.clone();
-        self.bg(cx, move || yt.add_to_playlist(&playlist_id, &video_id), move |this, res, _| match res {
+        self.bg(cx, move || crate::services::with_fresh_login(&yt, || yt.add_to_playlist(&playlist_id, &video_id)), move |this, res, _| match res {
             Ok(()) => this.toast(format!("Added to {title}")),
             Err(e) => this.toast_error(format!("Couldn't add to {title}: {e:#}")),
         });

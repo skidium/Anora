@@ -672,11 +672,16 @@ fn pick_device(name: Option<&str>) -> Result<cpal::Device> {
     host.default_output_device().ok_or_else(|| anyhow!("no audio output device"))
 }
 
+/// The name of the device an engine asked for `name` would open now, or None with no output at all.
+pub fn output_for(name: Option<&str>) -> Option<String> {
+    pick_device(name).ok()?.name().ok()
+}
+
 pub fn output_devices() -> Vec<String> {
     cpal::default_host().output_devices().map(|ds| ds.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
 }
 
-fn build_stream<T>(device: &cpal::Device, config: &cpal::StreamConfig, mixer: Arc<Mutex<Mixer>>) -> Result<cpal::Stream>
+fn build_stream<T>(device: &cpal::Device, config: &cpal::StreamConfig, mixer: Arc<Mutex<Mixer>>, lost: Arc<AtomicBool>) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
@@ -695,7 +700,13 @@ where
                 }
             }
         },
-        |e| log::warn!("audio output: {e}"),
+        move |e| {
+            log::warn!("audio output: {e}");
+            // Windows ends the stream on any error; elsewhere some (an underrun) pass.
+            if cfg!(windows) || matches!(e, cpal::StreamError::DeviceNotAvailable) {
+                lost.store(true, Ordering::Release);
+            }
+        },
         None,
     )?;
     Ok(stream)
@@ -705,9 +716,19 @@ enum OutputCmd {
     Stop,
 }
 
-fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mutex<Mixer>>>>>, events: Sender<Event>) -> Result<(u32, String, Sender<OutputCmd>)> {
+struct Output {
+    rate: u32,
+    device: String,
+    cmd: Sender<OutputCmd>,
+    /// Set once the device stopped taking sound (unplugged, turned off).
+    lost: Arc<AtomicBool>,
+}
+
+fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mutex<Mixer>>>>>, events: Sender<Event>) -> Result<Output> {
     let (ready_tx, ready_rx) = crossbeam_channel::bounded::<Result<(u32, String)>>(1);
     let (cmd_tx, cmd_rx) = unbounded::<OutputCmd>();
+    let lost = Arc::new(AtomicBool::new(false));
+    let lost_tx = lost.clone();
     thread::Builder::new().name("audio-output".into()).spawn(move || {
         let setup = (|| -> Result<(cpal::Stream, u32, String)> {
             let device = pick_device(device_name.as_deref())?;
@@ -719,10 +740,10 @@ fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mu
             let mixer = Arc::new(Mutex::new(Mixer::new(rate, events.clone())));
             *mixer_slot.lock() = Some(mixer.clone());
             let stream = match format {
-                cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, mixer)?,
-                cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, mixer)?,
-                cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, mixer)?,
-                cpal::SampleFormat::I32 => build_stream::<i32>(&device, &config, mixer)?,
+                cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, mixer, lost_tx)?,
+                cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, mixer, lost_tx)?,
+                cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, mixer, lost_tx)?,
+                cpal::SampleFormat::I32 => build_stream::<i32>(&device, &config, mixer, lost_tx)?,
                 other => return Err(anyhow!("unsupported output format {other:?}")),
             };
             stream.play()?;
@@ -740,8 +761,8 @@ fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mu
             }
         }
     })?;
-    let (rate, name) = ready_rx.recv().map_err(|_| anyhow!("audio thread died"))??;
-    Ok((rate, name, cmd_tx))
+    let (rate, device) = ready_rx.recv().map_err(|_| anyhow!("audio thread died"))??;
+    Ok(Output { rate, device, cmd: cmd_tx, lost })
 }
 
 /// Decodes `media` from `start_sec` through a real deck, without an output
@@ -776,9 +797,7 @@ pub fn decode_probe(media: Media, start_sec: f64, seconds: f64) -> Result<(Decod
 
 pub struct Engine {
     mixer: Arc<Mutex<Option<Arc<Mutex<Mixer>>>>>,
-    output: Mutex<Option<Sender<OutputCmd>>>,
-    out_rate: Mutex<u32>,
-    device: Mutex<String>,
+    output: Mutex<Option<Output>>,
     dsp: Arc<Mutex<Dsp>>,
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
@@ -788,12 +807,10 @@ impl Engine {
     pub fn new(device: Option<String>) -> Result<Self> {
         let (events_tx, events_rx) = unbounded();
         let slot = Arc::new(Mutex::new(None));
-        let (rate, name, cmd) = start_output(device, slot.clone(), events_tx.clone())?;
+        let output = start_output(device, slot.clone(), events_tx.clone())?;
         Ok(Self {
             mixer: slot,
-            output: Mutex::new(Some(cmd)),
-            out_rate: Mutex::new(rate),
-            device: Mutex::new(name),
+            output: Mutex::new(Some(output)),
             dsp: Arc::new(Mutex::new(Dsp::default())),
             events_tx,
             events_rx,
@@ -808,7 +825,17 @@ impl Engine {
     }
 
     fn params(&self) -> DeckParams {
-        DeckParams { out_rate: *self.out_rate.lock(), dsp: self.dsp.clone(), events: self.events_tx.clone() }
+        DeckParams { out_rate: self.output_info().1, dsp: self.dsp.clone(), events: self.events_tx.clone() }
+    }
+
+    /// The device's name and rate. With none open, the rate only keeps decoding sane.
+    fn output_info(&self) -> (String, u32) {
+        self.output.lock().as_ref().map_or((String::new(), 48_000), |o| (o.device.clone(), o.rate))
+    }
+
+    /// The device sound goes to, or None when it stopped working.
+    pub fn working_device(&self) -> Option<String> {
+        self.output.lock().as_ref().filter(|o| !o.lost.load(Ordering::Acquire)).map(|o| o.device.clone())
     }
 
     pub fn events(&self) -> &Receiver<Event> {
@@ -949,19 +976,17 @@ impl Engine {
 
     /// Moves to another output device; the caller reloads the track at its position.
     pub fn set_device(&self, name: Option<String>) -> Result<()> {
-        if let Some(cmd) = self.output.lock().take() {
-            let _ = cmd.send(OutputCmd::Stop);
+        if let Some(old) = self.output.lock().take() {
+            let _ = old.cmd.send(OutputCmd::Stop);
         }
-        let (rate, dev, cmd) = start_output(name, self.mixer.clone(), self.events_tx.clone())?;
-        *self.out_rate.lock() = rate;
-        *self.device.lock() = dev;
-        *self.output.lock() = Some(cmd);
+        self.stop();
+        let output = start_output(name, self.mixer.clone(), self.events_tx.clone())?;
+        *self.output.lock() = Some(output);
         Ok(())
     }
 
     pub fn snapshot(&self) -> Snapshot {
-        let rate = *self.out_rate.lock();
-        let device = self.device.lock().clone();
+        let (device, rate) = self.output_info();
         self.with(|m| {
             let cur = m.current.as_ref();
             Snapshot {
@@ -985,8 +1010,8 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
-        if let Some(cmd) = self.output.lock().take() {
-            let _ = cmd.send(OutputCmd::Stop);
+        if let Some(output) = self.output.lock().take() {
+            let _ = output.cmd.send(OutputCmd::Stop);
         }
     }
 }
