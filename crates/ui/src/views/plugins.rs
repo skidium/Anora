@@ -3,6 +3,9 @@
 
 use std::rc::Rc;
 
+use gpui_kit::component::Icon;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -12,6 +15,7 @@ use state::ui::{Route, SettingsSection};
 
 use super::widgets::*;
 use crate::app::{Anora, PluginTab};
+use crate::assets::icon;
 use crate::theme::{TypeExt as _, mix, size, ty};
 
 impl Anora {
@@ -52,15 +56,25 @@ impl Anora {
             .collect();
 
         let has_playlists = pl.providers.iter().any(|pr| pr.enabled && pr.has_playlists);
+        let settings = pl.runtime.settings();
         let mut active_tab = self.plugin_tab;
+        if active_tab == PluginTab::Settings && settings.is_empty() {
+            active_tab = PluginTab::Providers;
+        }
         if active_tab == PluginTab::Playlists && !has_playlists {
             active_tab = PluginTab::Providers;
         }
-        let mut tabs = vec![(PluginTab::Providers, "Search".into())];
+        let mut tabs = vec![
+            (PluginTab::Providers, "Search".into()),
+            (PluginTab::ProvidersList, format!("Providers ({})", pl.providers.len()).into()),
+        ];
         if has_playlists {
             tabs.push((PluginTab::Playlists, "Playlists".into()));
         }
         tabs.push((PluginTab::Downloaded, format!("Downloaded ({})", dl_tracks.len()).into()));
+        if !settings.is_empty() {
+            tabs.push((PluginTab::Settings, "Settings".into()));
+        }
         let tab_pid = pid.clone();
         let tab_bar = segmented(
             "ext-tabs",
@@ -89,6 +103,137 @@ impl Anora {
                 .child(page_title(self, m.name.clone()))
                 .child(tab_bar)
                 .child(body)
+                .into_any_element();
+        }
+
+        if active_tab == PluginTab::Settings {
+            let rows: Vec<AnyElement> = settings
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let (plugin_id, id) = (pid.clone(), s.id);
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(p.shelf_bg)
+                        .border_1()
+                        .border_color(p.divider)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(s.label))
+                                .child(div().ty(ty::CALLOUT).text_color(p.secondary).child(s.description)),
+                        )
+                        .child(switch(
+                            ("ext-setting", i),
+                            s.enabled,
+                            self,
+                            move |a, on, cx| a.set_plugin_setting(plugin_id.clone(), id.clone(), on, cx),
+                            cx,
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .child(page_title(self, m.name.clone()))
+                .child(tab_bar)
+                .child(div().flex().flex_col().gap(px(8.0)).children(rows))
+                .into_any_element();
+        }
+
+        if active_tab == PluginTab::ProvidersList {
+            let provider_rows: Vec<AnyElement> = pl
+                .providers
+                .iter()
+                .enumerate()
+                .map(|(ri, pr)| {
+                    let mut caps = Vec::new();
+                    if pr.has_search {
+                        caps.push("Search");
+                    }
+                    if pr.has_download {
+                        caps.push("Download");
+                    }
+                    if pr.has_stream {
+                        caps.push("Play");
+                    }
+                    if pr.has_lyrics {
+                        caps.push("Lyrics");
+                    }
+                    if pr.has_playlists {
+                        caps.push("Playlists");
+                    }
+                    if !pr.actions.is_empty() {
+                        caps.push("Song menu");
+                    }
+                    let q_labels: Vec<String> = pr.quality_options.iter().map(|q| q.label.clone()).collect();
+                    let mut detail = format!("v{} · {}", pr.version, caps.join(" · "));
+                    if !q_labels.is_empty() {
+                        detail.push_str(&format!(" · Qualities: {}", q_labels.join(", ")));
+                    }
+                    if !pr.error_message.is_empty() {
+                        detail.push_str(&format!(" · Error: {}", pr.error_message));
+                    }
+                    let pl_id_sw = pid.clone();
+                    let pr_id_sw = pr.id.clone();
+                    div()
+                        .id(("ext-prov", ri))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(10.0))
+                        .bg(p.shelf_bg)
+                        .border_1()
+                        .border_color(p.divider)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(pr.label().to_string()))
+                                .child(div().ty(ty::CALLOUT).text_color(p.secondary).truncate().child(detail)),
+                        )
+                        .child(switch(
+                            ("ext-sw", ri),
+                            pr.enabled,
+                            self,
+                            move |a, on, cx| a.set_plugin_provider_enabled(pl_id_sw.clone(), pr_id_sw.clone(), on, cx),
+                            cx,
+                        ))
+                        .into_any_element()
+                })
+                .collect();
+
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(20.0))
+                .child(page_title(self, m.name.clone()))
+                .child(tab_bar)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .children(provider_rows),
+                )
                 .into_any_element();
         }
 
@@ -205,100 +350,141 @@ impl Anora {
             self.plugin_search_provider = Some(selected_provider.clone());
         }
 
-        let search_results = self.plugin_search_results.clone();
-        let result_tracks: Vec<Track> = match &search_results {
-            Some((pl_id, list)) if pl_id == &pid => {
-                list.iter().map(|t| self.plugin_track_to_track(pl_id, t)).collect()
-            }
-            _ => Vec::new(),
-        };
-        let result_section = if self.plugin_searching {
+        let result_section: AnyElement = if self.plugin_searching {
             loading(self)
-        } else if result_tracks.is_empty() {
+        } else if let Some((_, alb, tracks)) = self.plugin_album_open.clone().filter(|(id, _, _)| id == &pid) {
+            let list: Vec<Track> = tracks.iter().map(|t| self.plugin_track_to_track(&pid, t)).collect();
+            let list_dl = list.clone();
+            let ctx = RowContext {
+                id: "ext-album-tracks",
+                tracks: Rc::new(list),
+                source: Anora::source(&alb.name, SourceType::Album, None),
+                show_art: true,
+                show_album: false,
+                numbered: true,
+            };
             div()
-                .py(px(16.0))
-                .ty(ty::BODY)
-                .text_color(p.secondary)
-                .child("Pick a provider above and search. Clicking any track opens the download & quality picker.")
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(pill_button("ext-alb-back", Some("chevron-left"), "Back to Results", false, self, |a, _, cx| {
+                            a.plugin_album_open = None;
+                            cx.notify();
+                        }, cx))
+                        .child(div().ty(ty::TITLE_3_EMPHASIZED).text_color(p.primary).child(format!("{} — {} ({} tracks)", alb.name, alb.artists, tracks.len())))
+                        .when(!list_dl.is_empty(), |d| {
+                            d.child(pill_button("ext-alb-dl", Some("download"), "Download Release", true, self, move |a, _, cx| {
+                                a.open_plugin_download(list_dl.clone(), cx);
+                            }, cx))
+                        }),
+                )
+                .child(track_list(self, &ctx, cx))
                 .into_any_element()
         } else {
-            let ctx = RowContext {
-                id: "ext-tab-results",
-                tracks: Rc::new(result_tracks),
-                source: Anora::source(&m.name, SourceType::Search, None),
-                show_art: true,
-                show_album: true,
-                numbered: false,
+            let albums = self.plugin_album_results.clone().filter(|(id, _)| id == &pid).map(|(_, l)| l).unwrap_or_default();
+            let search_results = self.plugin_search_results.clone();
+            let result_tracks: Vec<Track> = match &search_results {
+                Some((pl_id, list)) if pl_id == &pid => list
+                    .iter()
+                    .map(|t| self.plugin_track_to_track(pl_id, t))
+                    .collect(),
+                _ => Vec::new(),
             };
-            track_list(self, &ctx, cx).into_any_element()
-        };
 
-        let provider_rows: Vec<AnyElement> = pl
-            .providers
-            .iter()
-            .enumerate()
-            .map(|(ri, pr)| {
-                let mut caps = Vec::new();
-                if pr.has_search {
-                    caps.push("Search");
-                }
-                if pr.has_download {
-                    caps.push("Download");
-                }
-                if pr.has_stream {
-                    caps.push("Play");
-                }
-                if pr.has_lyrics {
-                    caps.push("Lyrics");
-                }
-                if pr.has_playlists {
-                    caps.push("Playlists");
-                }
-                if !pr.actions.is_empty() {
-                    caps.push("Song menu");
-                }
-                let q_labels: Vec<String> = pr.quality_options.iter().map(|q| q.label.clone()).collect();
-                let mut detail = format!("v{} · {}", pr.version, caps.join(" · "));
-                if !q_labels.is_empty() {
-                    detail.push_str(&format!(" · Qualities: {}", q_labels.join(", ")));
-                }
-                if !pr.error_message.is_empty() {
-                    detail.push_str(&format!(" · Error: {}", pr.error_message));
-                }
-                let pl_id_sw = pid.clone();
-                let pr_id_sw = pr.id.clone();
+            if albums.is_empty() && result_tracks.is_empty() {
                 div()
-                    .id(("ext-prov", ri))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(10.0))
-                    .bg(p.shelf_bg)
-                    .border_1()
-                    .border_color(p.divider)
-                    .child(
+                    .py(px(16.0))
+                    .ty(ty::BODY)
+                    .text_color(p.secondary)
+                    .child("Pick a provider from the dropdown and search for songs, albums, EPs, or singles.")
+                    .into_any_element()
+            } else {
+                let mut sections: Vec<AnyElement> = Vec::new();
+                if !albums.is_empty() {
+                    let rows: Vec<AnyElement> = albums.into_iter().enumerate().map(|(i, alb)| {
+                        let badge = match alb.album_type.to_lowercase().as_str() {
+                            "single" => "Single",
+                            "ep" => "EP",
+                            "maxi_single" | "maxi-single" => "Maxi-Single",
+                            "compilation" => "Compilation",
+                            _ => "Album",
+                        };
+                        let mut sub = format!("{} · {}", alb.artists, badge);
+                        if alb.track_count > 0 {
+                            sub.push_str(&format!(" · {} tracks", alb.track_count));
+                        }
+                        if !alb.release_date.is_empty() {
+                            sub.push_str(&format!(" · {}", &alb.release_date[..alb.release_date.len().min(10)]));
+                        }
+                        let art_url = (!alb.cover_url.is_empty()).then(|| alb.cover_url.clone());
+                        let art_el = artwork(self, art_url.as_deref(), 44.0, size::R_ART_SMALL, false, cx);
+                        let pid_open = pid.clone();
+                        let alb_open = alb.clone();
+                        div()
+                            .id(("ext-alb", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(12.0))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.hover))
+                            .child(art_el)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).truncate().child(alb.name.clone()))
+                                    .child(div().ty(ty::CALLOUT).text_color(p.secondary).truncate().child(sub)),
+                            )
+                            .child(svg_icon("chevron-right", 14.0, p.secondary))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_plugin_album(pid_open.clone(), alb_open.clone(), cx);
+                            }))
+                            .into_any_element()
+                    }).collect();
+                    sections.push(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .min_w_0()
-                            .flex_1()
-                            .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child(pr.label().to_string()))
-                            .child(div().ty(ty::CALLOUT).text_color(p.secondary).truncate().child(detail)),
-                    )
-                    .child(switch(
-                        ("ext-sw", ri),
-                        pr.enabled,
-                        self,
-                        move |a, on, cx| a.set_plugin_provider_enabled(pl_id_sw.clone(), pr_id_sw.clone(), on, cx),
-                        cx,
-                    ))
-                    .into_any_element()
-            })
-            .collect();
+                            .gap(px(8.0))
+                            .child(section_title(self, "Albums, EPs & Singles"))
+                            .children(rows)
+                            .into_any_element(),
+                    );
+                }
+                if !result_tracks.is_empty() {
+                    let ctx = RowContext {
+                        id: "ext-tab-results",
+                        tracks: Rc::new(result_tracks),
+                        source: Anora::source(&m.name, SourceType::Search, None),
+                        show_art: true,
+                        show_album: true,
+                        numbered: false,
+                    };
+                    sections.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(section_title(self, "Songs"))
+                            .child(track_list(self, &ctx, cx))
+                            .into_any_element(),
+                    );
+                }
+                div().flex().flex_col().gap(px(20.0)).children(sections).into_any_element()
+            }
+        };
 
         div()
             .flex()
@@ -308,29 +494,49 @@ impl Anora {
             .child(tab_bar)
             .child(credit)
             .when(!search_providers.is_empty(), |d| {
+                let selected_label = search_providers
+                    .iter()
+                    .find(|(k, _)| k == &selected_provider)
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_else(|| "Select Provider".into());
+                let menu_providers = search_providers.clone();
+                let weak = cx.weak_entity();
                 d.child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(12.0))
                         .child(section_title(self, format!("Search with {}", m.name)))
-                        .child(segmented(
-                            "ext-search-provider",
-                            search_providers,
-                            &selected_provider,
-                            self,
-                            |a, pair, cx| {
-                                a.plugin_search_provider = Some(pair);
-                                cx.notify();
-                            },
-                            cx,
-                        ))
                         .child(
                             div()
                                 .flex()
                                 .flex_wrap()
                                 .items_center()
                                 .gap(px(8.0))
+                                .child(
+                                    Button::new("ext-provider-dropdown-btn")
+                                        .outline()
+                                        .label(selected_label)
+                                        .icon(Icon::empty().path(icon("chevron-down")))
+                                        .dropdown_menu(move |mut menu, _, _| {
+                                            for (pair, label) in &menu_providers {
+                                                let pair = pair.clone();
+                                                let w = weak.clone();
+                                                menu = menu.item(
+                                                    PopupMenuItem::new(label.clone())
+                                                        .icon(Icon::empty().path(icon("search")))
+                                                        .on_click(move |_, _, cx| {
+                                                            let pair = pair.clone();
+                                                            let _ = w.update(cx, |this, cx| {
+                                                                this.plugin_search_provider = Some(pair);
+                                                                cx.notify();
+                                                            });
+                                                        }),
+                                                );
+                                            }
+                                            menu
+                                        }),
+                                )
                                 .child(self.field("plugin_search", 320.0))
                                 .child(pill_button(
                                     "ext-search-go",
@@ -345,14 +551,6 @@ impl Anora {
                         .child(result_section),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(section_title(self, format!("Providers ({})", pl.providers.len())))
-                    .children(provider_rows),
-            )
             .into_any_element()
     }
 

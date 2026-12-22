@@ -86,6 +86,23 @@ pub fn bezier(x1: f32, y1: f32, x2: f32, y2: f32) -> impl Fn(f32) -> f32 + Clone
     }
 }
 
+/// A slide between 0 and 1: where it's headed, where it set off from, and when.
+pub type Slide = (bool, f32, std::time::Instant);
+
+/// Where `slide` is now on its way to `to`, over 0.3 s; a change of heart turns
+/// it around from wherever it has got to.
+pub fn slide(slide: &mut Slide, to: bool) -> f32 {
+    let at = |s: &Slide| {
+        let (el, end) = (s.2.elapsed().as_secs_f32() / 0.3, f32::from(u8::from(s.0)));
+        // Exactly there once done, so callers can tell it has stopped.
+        if el >= 1.0 { end } else { s.1 + (end - s.1) * ease_out_panel()(el) }
+    };
+    if slide.0 != to {
+        *slide = (to, at(slide), std::time::Instant::now());
+    }
+    at(slide)
+}
+
 pub fn ease() -> impl Fn(f32) -> f32 + Clone {
     bezier(0.25, 0.1, 0.25, 1.0)
 }
@@ -140,6 +157,17 @@ pub fn ms(n: u64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slide_turns_around_and_stops_exactly() {
+        let ago = |ms| std::time::Instant::now() - Duration::from_millis(ms);
+        let mut s: Slide = (true, 0.0, ago(100));
+        let mid = slide(&mut s, true);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert!((slide(&mut s, false) - mid).abs() < 0.1);
+        s.2 = ago(400);
+        assert_eq!(slide(&mut s, false), 0.0);
+    }
 
     #[::core::prelude::v1::test]
     fn curves_start_and_end_in_place() {

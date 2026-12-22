@@ -223,9 +223,9 @@ pub fn shelf_title(app: &Anora, id: impl Into<ElementId>, title: SharedString, o
 }
 
 /// The page width the shelves fill, for `render_part`.
-pub fn page_layout(window: &Window, panel_open: bool) -> (f32, f32, f32, f32) {
+pub fn page_layout(window: &Window, nav: f32, panel_open: bool) -> (f32, f32, f32, f32) {
     let vw = f32::from(window.viewport_size().width);
         let gutter = if vw > 1000.0 { size::GUTTER } else { size::GUTTER_NARROW };
-    let page = vw - size::NAV_WIDTH - if panel_open { size::SIDE_PANEL } else { 0.0 };
+    let page = vw - nav - if panel_open { size::SIDE_PANEL } else { 0.0 };
     (page - gutter * 2.0, gutter, vw, f32::from(window.viewport_size().height))
 }

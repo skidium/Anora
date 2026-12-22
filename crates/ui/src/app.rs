@@ -159,8 +159,10 @@ pub enum LyricsState {
 pub enum PluginTab {
     #[default]
     Providers,
+    ProvidersList,
     Playlists,
     Downloaded,
+    Settings,
 }
 
 #[derive(Clone)]
@@ -274,9 +276,13 @@ pub struct Anora {
     pub plugin_tracks: HashMap<String, (String, providers::plugins::PluginTrack)>,
     pub plugin_search_provider: Option<(String, String)>,
     pub plugin_search_results: Option<(String, Vec<providers::plugins::PluginTrack>)>,
+    pub plugin_search_releases: bool,
+    pub plugin_album_results: Option<(String, Vec<providers::plugins::PluginAlbum>)>,
+    pub plugin_album_open: Option<(String, providers::plugins::PluginAlbum, Vec<providers::plugins::PluginTrack>)>,
     pub plugin_searching: bool,
     pub plugin_dl_provider: Option<(String, String)>,
     pub plugin_dl_quality: Option<String>,
+    pub plugin_provider_menu: bool,
     pub plugin_tab: PluginTab,
     pub plugin_downloaded: Vec<Track>,
     /// An extension's playlists: (extension id, [(provider id, playlist)]).
@@ -332,7 +338,12 @@ pub struct Anora {
     /// Which side panel is showing and since when, for its slide-in.
     pub side_panel_shown: Option<(state::ui::SidePanel, Instant)>,
     /// The pill moving aside for the side panel: towards open?, from where (0..1), since when.
-    pub pill_aside: (bool, f32, Instant),
+    pub pill_aside: crate::motion::Slide,
+    /// The sidebar sliding between its icons and its full width, and in and out of the window.
+    pub nav_open: crate::motion::Slide,
+    pub nav_shown: crate::motion::Slide,
+    /// Both slides as of this frame.
+    pub nav_now: (f32, f32),
     /// An Up Next row being dragged, and the row it would land on.
     pub queue_drag: Option<usize>,
     pub queue_drop: Option<usize>,
@@ -508,6 +519,7 @@ impl Anora {
         let wrapped_seen: Option<i32> = db.session_get("wrapped_seen");
         let wrapped_story_done: Vec<String> = db.session_get("wrapped_story_done").unwrap_or_default();
         let wrapped_hidden: Option<i32> = db.session_get("wrapped_hidden");
+        let nav_open = !settings.appearance.sidebar_collapsed;
         let mut app = Self {
             focus: cx.focus_handle(),
             settings,
@@ -567,9 +579,13 @@ impl Anora {
             plugin_tracks: HashMap::new(),
             plugin_search_provider: None,
             plugin_search_results: None,
+            plugin_search_releases: false,
+            plugin_album_results: None,
+            plugin_album_open: None,
             plugin_searching: false,
             plugin_dl_provider: None,
             plugin_dl_quality: None,
+            plugin_provider_menu: false,
             plugin_tab: PluginTab::Providers,
             plugin_downloaded: Vec::new(),
             plugin_playlists: None,
@@ -612,6 +628,9 @@ impl Anora {
             album_discs: HashMap::new(),
             side_panel_shown: None,
             pill_aside: (false, 0.0, Instant::now()),
+            nav_open: (nav_open, f32::from(u8::from(nav_open)), Instant::now()),
+            nav_shown: (true, 1.0, Instant::now()),
+            nav_now: (1.0, 1.0),
             queue_drag: None,
             queue_drop: None,
             lyric_picked: HashMap::new(),
@@ -1178,12 +1197,31 @@ impl Anora {
         self.navigate(target, cx);
     }
 
+    /// An artist's page takes the whole window; its Back button leads out.
+    pub fn nav_hidden(&self) -> bool {
+        matches!(self.route(), Route::Artist { .. })
+    }
+
+    /// The sidebar's width as it slides, for what sits beside it.
+    pub fn nav_width_now(&self) -> f32 {
+        let (open, shown) = self.nav_now;
+        shown * (crate::theme::size::NAV_COLLAPSED + open * (crate::theme::size::NAV_WIDTH - crate::theme::size::NAV_COLLAPSED))
+    }
+
+    /// The sidebar's width once it has settled. Pages size their artwork by
+    /// this, so a slide doesn't decode it again for every frame.
+    pub fn nav_width(&self) -> f32 {
+        if self.nav_hidden() {
+            0.0
+        } else if self.settings.appearance.sidebar_collapsed { crate::theme::size::NAV_COLLAPSED } else { crate::theme::size::NAV_WIDTH }
+    }
+
     /// Where the search page's field starts, for the suggestions under it.
     pub fn search_field_left(&self, window: &Window) -> Pixels {
         let width = window.viewport_size().width;
         let panel = if self.side_panel.is_some() && self.full_screen.is_none() { px(crate::theme::size::SIDE_PANEL) } else { px(0.0) };
         let gutter = if width > px(1000.0) { crate::theme::size::GUTTER } else { crate::theme::size::GUTTER_NARROW };
-        let nav = px(crate::theme::size::NAV_WIDTH);
+        let nav = px(self.nav_width());
         let inner = (width - nav - panel - px(gutter * 2.0)).max(px(0.0));
         let field = inner.min(px(492.0));
         nav + px(gutter) + (inner - field) / 2.0
@@ -1411,7 +1449,30 @@ impl Anora {
                 }
                 LibrarySection::Downloads => self.bg(
                     cx,
-                    move || Ok(Page::Tracks { title: "Downloads".into(), tracks: db.downloads()?.iter().map(|t| t.to_track()).collect() }),
+                    move || {
+                        let mut rows = db.downloads()?;
+                        let covers = storage::covers_dir();
+                        for row in &mut rows {
+                            let missing = row
+                                .artwork
+                                .as_deref()
+                                .is_none_or(|p| !std::path::Path::new(p).is_file());
+                            if missing {
+                                if let Some(scanned) =
+                                    providers::local::read_file(std::path::Path::new(&row.path), &covers)
+                                {
+                                    if let Some(art) = scanned.artwork {
+                                        row.artwork = Some(art);
+                                        let _ = db.upsert_local(row);
+                                    }
+                                }
+                            }
+                        }
+                        Ok(Page::Tracks {
+                            title: "Downloads".into(),
+                            tracks: rows.iter().map(|t| t.to_track()).collect(),
+                        })
+                    },
                     finish,
                 ),
                 LibrarySection::History => self.bg(

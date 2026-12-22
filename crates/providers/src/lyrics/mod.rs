@@ -39,6 +39,7 @@ pub struct LyricsTrack {
     pub artist: String,
     pub duration_ms: u64,
     pub album: Option<String>,
+    pub local_path: Option<String>,
 }
 
 /// The lyrics a lookup settled on.
@@ -49,10 +50,19 @@ pub struct LyricsResult {
     pub lines: Vec<LyricLine>,
     pub word_synced: bool,
     pub synced: bool,
+    pub credits: Vec<String>,
 }
 
 impl LyricsResult {
-    fn of(source: &str, label: &str, parsed: Parsed) -> Self {
+    fn of(source: &str, label: &str, parsed: Parsed, local_path: Option<&str>) -> Self {
+        let mut credits = extract_ttml_credits(parsed.ttml.as_deref());
+        if let Some(path) = local_path {
+            for c in extract_local_credits(path) {
+                if !credits.iter().any(|existing| existing.eq_ignore_ascii_case(&c)) {
+                    credits.push(c);
+                }
+            }
+        }
         let lines = model::with_background_vocals(parsed.lines);
         Self {
             source: source.to_string(),
@@ -60,6 +70,7 @@ impl LyricsResult {
             word_synced: lines.iter().any(|l| !l.words.is_empty()),
             synced: lines.iter().any(|l| l.time_ms > 0 || !l.words.is_empty()),
             lines,
+            credits,
         }
     }
 
@@ -166,6 +177,7 @@ pub enum SourceState {
 
 fn fetch_from(source: &str, q: &LyricsQuery, docs: &Documents, bini_hit: Option<providers::BiniHit>, yt: &YouTube) -> Option<Parsed> {
     match source {
+        "local" => providers::local(q),
         "lrc-red" => providers::lrc_red(q, docs),
         "bini" => providers::bini(q, docs, bini_hit).map(|(parsed, isrc)| {
             remember(&q.video_id, isrc.as_deref());
@@ -201,7 +213,15 @@ pub fn lookup(
     if sequence.is_empty() {
         return None;
     }
-    let key = format!("{}|{}|{}|{}|{}|{prefer_syllables}", track.video_id, track.duration_ms, track.title, track.artist, sequence.join(","));
+    let key = format!(
+        "{}|{}|{}|{}|{}|{}|{prefer_syllables}",
+        track.video_id,
+        track.local_path.as_deref().unwrap_or(""),
+        track.duration_ms,
+        track.title,
+        track.artist,
+        sequence.join(",")
+    );
     if let Some((at, result)) = CACHE.lock().unwrap().get(&key) {
         if at.elapsed() < CACHE_TTL {
             return result.clone();
@@ -216,7 +236,20 @@ pub fn lookup(
         album: track.album.clone().filter(|a| !a.is_empty()),
         isrc: known_isrc(&track.video_id),
         spotify_id: track.video_id.strip_prefix("spotify:").filter(|id| !id.contains(':')).map(String::from),
+        local_path: track.local_path.clone(),
     };
+    let docs = Arc::new(Documents::default());
+    if sequence.first().map(String::as_str) == Some("local") && query.local_path.is_some() {
+        on_source("local", SourceState::Pending);
+        let found = providers::local(&query)
+            .filter(|p| p.lines.iter().any(|l| !l.text.trim().is_empty()) && !model::is_instrumental_notice(&p.lines))
+            .map(|p| LyricsResult::of("local", state_label("local"), p, query.local_path.as_deref()));
+        on_source("local", if found.is_some() { SourceState::Found } else { SourceState::Missing });
+        if let Some(winner) = found {
+            CACHE.lock().unwrap().insert(key, (Instant::now(), Some(winner.clone())));
+            return Some(winner);
+        }
+    }
     let mut bini_hit = None;
     if query.isrc.is_none() && sequence.iter().any(|s| s == "bini") {
         let (tx, rx) = mpsc::channel();
@@ -233,7 +266,6 @@ pub fn lookup(
         }
     }
 
-    let docs = Arc::new(Documents::default());
     let on_source = Arc::new(on_source);
     let start = |source: &str| -> mpsc::Receiver<Option<LyricsResult>> {
         let (tx, rx) = mpsc::channel();
@@ -244,7 +276,7 @@ pub fn lookup(
             // An instrumental's notice is no lyrics, from whichever source relays it.
             let result = parsed
                 .filter(|p| p.lines.iter().any(|l| !l.text.trim().is_empty()) && !model::is_instrumental_notice(&p.lines))
-                .map(|p| LyricsResult::of(&source, state_label(&source), p));
+                .map(|p| LyricsResult::of(&source, state_label(&source), p, q.local_path.as_deref()));
             on_source(&source, if result.is_some() { SourceState::Found } else { SourceState::Missing });
             let _ = tx.send(result);
         });
@@ -260,7 +292,7 @@ pub fn lookup(
         }
         let rx = job.unwrap_or_else(|| start(&source));
         let Ok(Some(found)) = rx.recv() else { continue };
-        if found.word_synced || (found.synced && !prefer_syllables) {
+        if source == "local" || found.word_synced || (found.synced && !prefer_syllables) {
             winner = Some(found);
             break;
         }
@@ -275,8 +307,53 @@ pub fn lookup(
     winner
 }
 
+fn extract_ttml_credits(ttml: Option<&str>) -> Vec<String> {
+    let Some(xml) = ttml else { return Vec::new() };
+    let Ok(doc) = roxmltree::Document::parse(xml) else { return Vec::new() };
+    let mut out = Vec::new();
+    for node in doc.descendants() {
+        if node.tag_name().name().eq_ignore_ascii_case("songwriter") {
+            if let Some(text) = node.text().map(str::trim).filter(|s| !s.is_empty()) {
+                if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(text)) {
+                    out.push(text.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_local_credits(path_str: &str) -> Vec<String> {
+    use lofty::file::TaggedFileExt as _;
+    use lofty::tag::ItemKey;
+
+    let path = std::path::Path::new(path_str);
+    let Ok(tagged) = lofty::read_from_path(path) else { return Vec::new() };
+    let mut out = Vec::new();
+    for tag in tagged.primary_tag().into_iter().chain(tagged.tags()) {
+        let mut keys = vec![ItemKey::Composer, ItemKey::Lyricist, ItemKey::Writer];
+        for name in ["COMPOSER", "LYRICIST", "WRITER"] {
+            if let Some(k) = ItemKey::from_key(tag.tag_type(), name) {
+                keys.push(k);
+            }
+        }
+        for key in keys {
+            for val in tag.get_strings(key) {
+                for part in val.split([',', ';', '/']) {
+                    let trimmed = part.trim();
+                    if !trimmed.is_empty() && !out.iter().any(|e: &String| e.eq_ignore_ascii_case(trimmed)) {
+                        out.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn state_label(id: &str) -> &'static str {
     match id {
+        "local" => "Local Lyrics",
         "lrc-red" => "lrc.red",
         "bini" => "BiniLyrics",
         "zarz" => "Zarz Apple Music",
@@ -390,7 +467,7 @@ mod tests {
 
     #[test]
     fn writes_enhanced_lrc() {
-        let r = LyricsResult::of("x", "X", Parsed { lines: parse_lrc("[00:01.00]<00:01.00>Let <00:01.50>down<00:02.00>"), ttml: None });
+        let r = LyricsResult::of("x", "X", Parsed { lines: parse_lrc("[00:01.00]<00:01.00>Let <00:01.50>down<00:02.00>"), ttml: None }, None);
         assert_eq!(r.to_lrc(), "[00:01.00]<00:01.00>Let <00:01.50>down<00:02.00>");
     }
 }

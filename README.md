@@ -71,6 +71,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 #### Lyrics
 - **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
+- **Lyrics saved with your files**: embedded in the file or in an `.lrc` beside it, they come first.
 - **Word and syllable timing** with a soft wipe, background vocals and duet sides.
 - **Letter-by-letter mode**: long words rise one letter at a time.
 - **Pick the source** per song from the lyrics panel.
@@ -96,6 +97,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
 - **Updates itself** on Windows when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
 - **Sign in from your browser**: the Anora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
+- **Collapsible sidebar**: slide it down to a strip of icons, or back.
 - **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
 
     </td>

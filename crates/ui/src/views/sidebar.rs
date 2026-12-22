@@ -9,16 +9,44 @@ use state::ui::{LibrarySection, Route, SettingsSection};
 
 use super::widgets::*;
 use crate::app::Anora;
-use crate::theme::{TypeExt as _, mix, ty};
+use crate::theme::{TypeExt as _, mix, size, ty};
 
 /// `item`: h-9, mb-0.5, px-2.5, py-1, rounded 11px, gap-2.5, body-reduced.
 const ROW_H: f32 = 36.0;
 const ROW_RADIUS: f32 = 11.0;
 
 impl Anora {
-    pub fn render_sidebar(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let (open, shown) = self.nav_now;
+        // Between its icons and its full width one fades out, then the other in; hiding, the whole thing slides out to the left.
+        let layer = |id: &'static str, opacity: f32, nav: AnyElement| div().id(id).absolute().inset_0().overflow_hidden().opacity(opacity).child(nav);
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(p.glass)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(self.nav_width_now() / shown.max(0.001)))
+                    .when(open < 0.5, |d| d.child(layer("nav-slim", 1.0 - 2.0 * open, self.nav_contents(true, cx))))
+                    .when(open >= 0.5, |d| d.child(layer("nav-full", 2.0 * open - 1.0, self.nav_contents(false, cx)))),
+            )
+            // after:shadow-[inset_-1px_0_0_var(--glassMaterialInnerStroke)]
+            .child(div().absolute().top_0().bottom_0().right_0().w(px(1.0)).bg(p.glass_stroke))
+            .into_any_element()
+    }
+
+    /// The sidebar's contents, in full or, `slim`, as icons only: their names
+    /// in tooltips, without the playlists (they all share one icon).
+    fn nav_contents(&mut self, slim: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let route = self.route().clone();
+        let tip = |text: SharedString| move |window: &mut Window, cx: &mut App| gpui_kit::component::tooltip::Tooltip::new(text.clone()).build(window, cx);
         // aria-current: color-mix(systemPrimary 10%, transparent).
         let current_bg = mix(p.primary, 0.10);
 
@@ -31,7 +59,7 @@ impl Anora {
                 .gap(px(10.0))
                 .h(px(ROW_H))
                 .mb(px(2.0))
-                .px(px(10.0))
+                .px(px(if slim { 8.0 } else { 10.0 }))
                 .py(px(4.0))
                 .rounded(px(ROW_RADIUS))
                 .cursor_pointer()
@@ -40,7 +68,7 @@ impl Anora {
                 .when(selected, |d| d.bg(current_bg))
                 .when(!selected, |d| d.hover(move |d| d.bg(p.quinary)))
                 .child(div().size(px(24.0)).flex_none().flex().items_center().justify_center().child(glyph))
-                .child(div().min_w_0().truncate().child(label))
+                .map(|d| if slim { d.tooltip(tip(label.into())) } else { d.child(div().min_w_0().truncate().child(label)) })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let search = matches!(target, Route::Search { .. });
                     this.navigate(target.clone(), cx);
@@ -54,7 +82,7 @@ impl Anora {
         let nav_glyph = |name: &str, selected: bool| svg_icon(name, 24.0, if selected { p.key } else { p.primary }).into_any_element();
         // A playlist's glyph: Lucide ListMusic at 17px.
         let list_glyph = |selected: bool| svg_icon("list-music", 17.0, if selected { p.key } else { p.primary }).into_any_element();
-        let header = |text: &str| div().mt(px(16.0)).px(px(8.0)).py(px(4.0)).ty(ty::CALLOUT_EMPHASIZED).text_color(p.secondary).child(text.to_string());
+        let header = |text: &str| if slim { div().my(px(8.0)).mx(px(8.0)).h(px(1.0)).flex_none().bg(p.divider) } else { div().mt(px(16.0)).px(px(8.0)).py(px(4.0)).ty(ty::CALLOUT_EMPHASIZED).text_color(p.secondary).child(text.to_string()) };
 
         let mut items: Vec<AnyElement> = Vec::new();
         for (icon_name, label, target) in [
@@ -94,7 +122,8 @@ impl Anora {
             let target = Route::Library { section: LibrarySection::Playlists };
             let selected = route.same_section(&target);
             items.push(row("lib-playlists".into(), nav_glyph("nav-all-playlists", selected), LibrarySection::Playlists.title().into(), selected, target, cx));
-            for (i, (id, title)) in self.sidebar_playlists(cx).into_iter().enumerate() {
+            let playlists = if slim { Vec::new() } else { self.sidebar_playlists(cx) };
+            for (i, (id, title)) in playlists.into_iter().enumerate() {
                 let target = Route::Playlist { id };
                 let selected = route == target;
                 items.push(row(format!("pl-{i}").into(), list_glyph(selected), title, selected, target, cx));
@@ -102,32 +131,34 @@ impl Anora {
         }
 
         // Playlists kept on this computer, signed in or not.
-        items.push(header("Anora Playlists").into_any_element());
-        for pl in self.anora_playlists.clone() {
-            let target = Route::AnoraPlaylist { id: pl.id };
-            let selected = route == target;
-            items.push(row(format!("anora-{}", pl.id).into(), list_glyph(selected), pl.name, selected, target, cx));
+        if !slim {
+            items.push(header("Anora Playlists").into_any_element());
+            for pl in self.anora_playlists.clone() {
+                let target = Route::AnoraPlaylist { id: pl.id };
+                let selected = route == target;
+                items.push(row(format!("anora-{}", pl.id).into(), list_glyph(selected), pl.name, selected, target, cx));
+            }
+            items.push(
+                div()
+                    .id("anora-new")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(10.0))
+                    .h(px(ROW_H))
+                    .mb(px(2.0))
+                    .px(px(10.0))
+                    .rounded(px(ROW_RADIUS))
+                    .cursor_pointer()
+                    .ty(ty::BODY_REDUCED)
+                    .text_color(p.secondary)
+                    .hover(move |d| d.bg(p.quinary))
+                    .child(div().size(px(24.0)).flex_none().flex().items_center().justify_center().child(svg_icon("plus", 17.0, p.secondary)))
+                    .child("New Playlist")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_anora_playlist_name(None, None, cx)))
+                    .into_any_element(),
+            );
         }
-        items.push(
-            div()
-                .id("anora-new")
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(10.0))
-                .h(px(ROW_H))
-                .mb(px(2.0))
-                .px(px(10.0))
-                .rounded(px(ROW_RADIUS))
-                .cursor_pointer()
-                .ty(ty::BODY_REDUCED)
-                .text_color(p.secondary)
-                .hover(move |d| d.bg(p.quinary))
-                .child(div().size(px(24.0)).flex_none().flex().items_center().justify_center().child(svg_icon("plus", 17.0, p.secondary)))
-                .child("New Playlist")
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_anora_playlist_name(None, None, cx)))
-                .into_any_element(),
-        );
 
         // Desktop only: music on this computer.
         items.push(header("This Computer").into_any_element());
@@ -152,7 +183,8 @@ impl Anora {
             items.push(header("Spotify").into_any_element());
             let selected = route == Route::Spotify;
             items.push(row("nav-spotify".into(), nav_glyph("nav-all-playlists", selected), "All Spotify Playlists".into(), selected, Route::Spotify, cx));
-            for (i, (id, title)) in self.sidebar_spotify_playlists(cx).into_iter().enumerate() {
+            let playlists = if slim { Vec::new() } else { self.sidebar_spotify_playlists(cx) };
+            for (i, (id, title)) in playlists.into_iter().enumerate() {
                 let target = Route::SpotifyPlaylist { id };
                 let selected = route == target;
                 items.push(row(format!("sp-{i}").into(), list_glyph(selected), title, selected, target, cx));
@@ -180,7 +212,7 @@ impl Anora {
                     .text_color(p.primary)
                     .hover(move |d| d.bg(p.quinary))
                     .child(avatar)
-                    .child(div().min_w_0().flex_1().truncate().child(a.name.clone()))
+                    .map(|d| if slim { d.justify_center().tooltip(tip(a.name.clone().into())) } else { d.child(div().min_w_0().flex_1().truncate().child(a.name.clone())) })
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Account }, cx)))
                     .into_any_element()
             }
@@ -201,7 +233,7 @@ impl Anora {
                 .text_color(p.primary)
                 .hover(move |d| d.bg(p.quinary))
                 .child(img(crate::assets::web_icon("brand-google")).size(px(18.0)).flex_none())
-                .child("Connect YouTube Music")
+                .map(|d| if slim { d.tooltip(tip("Connect YouTube Music".into())) } else { d.child("Connect YouTube Music") })
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Account }, cx)))
                 .into_any_element(),
         };
@@ -211,19 +243,16 @@ impl Anora {
             .top_0()
             .bottom_0()
             .left_0()
-            .w(px(crate::theme::size::NAV_WIDTH))
+            .w(px(if slim { size::NAV_COLLAPSED } else { size::NAV_WIDTH }))
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(p.glass)
-            // after:shadow-[inset_-1px_0_0_var(--glassMaterialInnerStroke)]
-            .child(div().absolute().top_0().bottom_0().right_0().w(px(1.0)).bg(p.glass_stroke))
             .child(
                 div()
                     .id("logo")
                     .mt(px(4.0))
-                    .h(px(60.0))
-                    .px(px(18.0))
+                    .when(!slim, |d| d.h(px(60.0)).px(px(18.0)))
+                    .when(slim, |d| d.flex_col().gap(px(8.0)).pt(px(20.0)).pb(px(12.0)))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -235,11 +264,11 @@ impl Anora {
                             .gap(px(8.0))
                             .cursor_pointer()
                             .child(img(crate::assets::logo()).size(px(20.0)).flex_none())
-                            .child(div().ty(ty::LOGO).text_color(p.primary).child("Anora"))
+                            .when(!slim, |d| d.child(div().ty(ty::LOGO).text_color(p.primary).child("Anora")))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::Home, cx))),
                     )
                     // Back and forward, like mouse 4 and 5; dimmed when there's nowhere to go.
-                    .child(div().flex().items_center().gap(px(2.0)).ml(px(14.0)).children([
+                    .child(div().flex().items_center().gap(px(2.0)).map(|d| if slim { d.flex_col() } else { d.ml(px(14.0)) }).children([
                         ("nav-back", "chevron-left", self.history.can_go_back(), true),
                         ("nav-forward", "chevron-right", self.history.can_go_forward(), false),
                     ].map(|(id, glyph, enabled, back)| {
@@ -256,7 +285,23 @@ impl Anora {
                                     if back { this.go_back(cx) } else { this.go_forward(cx) }
                                 }))
                             })
-                    }))),
+                    })).child(
+                        div()
+                            .id("nav-collapse")
+                            .size(px(26.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.quinary))
+                            .child(svg_icon("panel-left", 16.0, p.primary))
+                            .tooltip(tip(if slim { "Expand sidebar" } else { "Collapse sidebar" }.into()))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.update_settings(cx, |s| s.appearance.sidebar_collapsed = !slim);
+                                cx.notify();
+                            })),
+                    )),
             )
             .child(div().id("nav-scroll").flex().flex_col().flex_1().min_h_0().overflow_y_scroll().px(px(12.0)).py(px(4.0)).children(items))
             .child(
@@ -271,10 +316,11 @@ impl Anora {
                     .child(
                         div()
                             .flex()
+                            .when(slim, |d| d.flex_col())
                             .items_center()
                             .justify_between()
                             .gap(px(8.0))
-                            .child(div().min_w_0().flex_1().child(account_button))
+                            .child(div().min_w_0().map(|d| if slim { d.w_full() } else { d.flex_1() }).child(account_button))
                             // Private session: nothing goes to Last.fm, ListenBrainz or Discord while on.
                             .child({
                                 let on = self.private_session;

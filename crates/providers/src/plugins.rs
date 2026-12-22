@@ -61,6 +61,22 @@ pub struct PluginManifest {
     /// Player events sent to `event` (see `EVENTS`); empty, none.
     #[serde(default, deserialize_with = "de_null_vec")]
     pub events: Vec<String>,
+    /// Keeps switches of its own (`settings`, `set_setting`).
+    #[serde(default, deserialize_with = "de_null_bool")]
+    pub has_settings: bool,
+}
+
+/// One of an extension's own switches. The extension stores it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSetting {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub label: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub description: String,
+    #[serde(default, deserialize_with = "de_null_bool")]
+    pub enabled: bool,
 }
 
 /// The player events an extension can ask for in its manifest's `events`.
@@ -73,6 +89,27 @@ pub struct PluginAction {
     pub id: String,
     #[serde(default, deserialize_with = "de_null_str")]
     pub label: String,
+}
+
+/// An album, EP, single, or maxi-single returned by `search_albums`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAlbum {
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub id: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub artists: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub album_type: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub cover_url: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub release_date: String,
+    #[serde(default, deserialize_with = "de_null_i64")]
+    pub track_count: i64,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub provider_id: String,
 }
 
 /// One of a provider's playlists (`playlists`).
@@ -140,6 +177,9 @@ pub struct PluginProvider {
     /// Lists playlists (`playlists`, `playlist_tracks`) Anora can import.
     #[serde(default)]
     pub has_playlists: bool,
+    /// Searches and opens albums, EPs, singles, and maxi-singles (`search_albums`, `album_tracks`).
+    #[serde(default)]
+    pub has_albums: bool,
     /// Commands added to the song menu (`action`).
     #[serde(default, deserialize_with = "de_null_vec")]
     pub actions: Vec<PluginAction>,
@@ -167,6 +207,8 @@ pub struct PluginTrack {
     pub artists: String,
     #[serde(default, deserialize_with = "de_null_str")]
     pub album_name: String,
+    #[serde(default, deserialize_with = "de_null_str")]
+    pub album_type: String,
     #[serde(default, deserialize_with = "de_null_str")]
     pub album_artist: String,
     #[serde(default, deserialize_with = "de_null_i64")]
@@ -252,6 +294,7 @@ impl Drop for RpcIo {
 pub struct PluginRuntime {
     pub path: PathBuf,
     pub manifest: PluginManifest,
+    settings: Mutex<Vec<PluginSetting>>,
     io: Mutex<RpcIo>,
     next_id: AtomicU64,
 }
@@ -308,6 +351,7 @@ impl PluginRuntime {
         let mut rt = Self {
             path: path.to_path_buf(),
             manifest: PluginManifest::default(),
+            settings: Mutex::default(),
             io,
             next_id: AtomicU64::new(1),
         };
@@ -330,10 +374,17 @@ impl PluginRuntime {
         )?;
         let providers: Vec<PluginProvider> =
             serde_json::from_value(providers_val).context("parsing plugin providers")?;
+        if rt.manifest.has_settings {
+            *rt.settings.lock() = serde_json::from_value(rt.call("settings", json!({}))?).context("parsing plugin settings")?;
+        }
         Ok((Arc::new(rt), providers))
     }
 
     fn call(&self, method: &str, params: Value) -> Result<Value> {
+        self.call_with_progress(method, params, |_| {})
+    }
+
+    fn call_with_progress(&self, method: &str, params: Value, mut on_progress: impl FnMut(f32)) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = json!({ "id": id, "method": method, "params": params });
         let mut line = serde_json::to_string(&req)?;
@@ -345,32 +396,40 @@ impl PluginRuntime {
             .context("writing to plugin")?;
         io.stdin.flush().context("flushing plugin stdin")?;
 
-        let mut resp_line = String::new();
-        let n = io
-            .stdout
-            .read_line(&mut resp_line)
-            .context("reading plugin response")?;
-        if n == 0 {
-            bail!("Plugin {} exited unexpectedly", self.path.display());
-        }
-        let resp: Value = serde_json::from_str(resp_line.trim())
-            .with_context(|| format!("invalid JSON from plugin: {}", resp_line.trim()))?;
-        if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
-            let code = err["code"].as_str().unwrap_or("");
-            if code == "verification_required" {
-                return Err(anyhow::Error::new(VerificationRequired {
-                    plugin_id: self.manifest.id.clone(),
-                    provider_id: err["provider_id"].as_str().unwrap_or("").to_string(),
-                    auth_url: err["auth_url"].as_str().unwrap_or("").to_string(),
-                }));
+        loop {
+            let mut resp_line = String::new();
+            let n = io
+                .stdout
+                .read_line(&mut resp_line)
+                .context("reading plugin response")?;
+            if n == 0 {
+                bail!("Plugin {} exited unexpectedly", self.path.display());
             }
-            let msg = err["message"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .unwrap_or("plugin call failed");
-            bail!("{msg}");
+            let resp: Value = serde_json::from_str(resp_line.trim())
+                .with_context(|| format!("invalid JSON from plugin: {}", resp_line.trim()))?;
+            if resp.get("id").is_none() || resp.get("id") == Some(&Value::Null) {
+                if let Some(p) = resp.get("progress").and_then(|v| v.as_f64()) {
+                    on_progress((p as f32).clamp(0.0, 1.0));
+                    continue;
+                }
+            }
+            if let Some(err) = resp.get("error").filter(|e| !e.is_null()) {
+                let code = err["code"].as_str().unwrap_or("");
+                if code == "verification_required" {
+                    return Err(anyhow::Error::new(VerificationRequired {
+                        plugin_id: self.manifest.id.clone(),
+                        provider_id: err["provider_id"].as_str().unwrap_or("").to_string(),
+                        auth_url: err["auth_url"].as_str().unwrap_or("").to_string(),
+                    }));
+                }
+                let msg = err["message"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("plugin call failed");
+                bail!("{msg}");
+            }
+            return Ok(resp.get("result").cloned().unwrap_or(Value::Null));
         }
-        Ok(resp.get("result").cloned().unwrap_or(Value::Null))
     }
 
     pub fn list_providers(&self) -> Result<Vec<PluginProvider>> {
@@ -384,6 +443,17 @@ impl PluginRuntime {
             json!({ "provider_id": provider_id, "enabled": enabled }),
         )?;
         Ok(serde_json::from_value(val)?)
+    }
+
+    /// The extension's own switches, as it last gave them.
+    pub fn settings(&self) -> Vec<PluginSetting> {
+        self.settings.lock().clone()
+    }
+
+    pub fn set_setting(&self, id: &str, enabled: bool) -> Result<()> {
+        let val = self.call("set_setting", json!({ "id": id, "enabled": enabled }))?;
+        *self.settings.lock() = serde_json::from_value(val)?;
+        Ok(())
     }
 
     pub fn search(&self, provider_id: &str, query: &str, limit: isize) -> Result<Vec<PluginTrack>> {
@@ -401,7 +471,11 @@ impl PluginRuntime {
     }
 
     pub fn download(&self, req: &PluginDownloadRequest) -> Result<PluginDownloadOutcome> {
-        let val = self.call(
+        self.download_with_progress(req, |_| {})
+    }
+
+    pub fn download_with_progress(&self, req: &PluginDownloadRequest, on_progress: impl FnMut(f32)) -> Result<PluginDownloadOutcome> {
+        let val = self.call_with_progress(
             "download",
             json!({
                 "provider_id": req.provider_id,
@@ -425,6 +499,7 @@ impl PluginRuntime {
                     "extra": req.extra,
                 }
             }),
+            on_progress,
         )?;
         let file_path = val["file_path"]
             .as_str()
@@ -433,6 +508,34 @@ impl PluginRuntime {
         Ok(PluginDownloadOutcome {
             file_path: PathBuf::from(file_path),
         })
+    }
+
+    pub fn search_albums(&self, provider_id: &str, query: &str, limit: isize) -> Result<Vec<PluginAlbum>> {
+        let val = self.call(
+            "search_albums",
+            json!({ "provider_id": provider_id, "query": query, "limit": limit }),
+        )?;
+        let mut albums: Vec<PluginAlbum> = serde_json::from_value(val)?;
+        for a in &mut albums {
+            if a.provider_id.is_empty() {
+                a.provider_id = provider_id.to_string();
+            }
+        }
+        Ok(albums)
+    }
+
+    pub fn album_tracks(&self, provider_id: &str, album_id: &str) -> Result<Vec<PluginTrack>> {
+        let val = self.call(
+            "album_tracks",
+            json!({ "provider_id": provider_id, "album_id": album_id }),
+        )?;
+        let mut tracks: Vec<PluginTrack> = serde_json::from_value(val)?;
+        for t in &mut tracks {
+            if t.provider_id.is_empty() {
+                t.provider_id = provider_id.to_string();
+            }
+        }
+        Ok(tracks)
     }
 
     /// Where to play `track` from without downloading it: a link, or a file
@@ -519,5 +622,6 @@ mod tests {
         assert!(!old.has_playlists && old.actions.is_empty());
         let m: PluginManifest = serde_json::from_str(r#"{"id":"m","events":["track_started"]}"#).unwrap();
         assert_eq!(m.events, ["track_started"]);
+        assert!(!m.has_settings);
     }
 }

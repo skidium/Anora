@@ -236,6 +236,8 @@ impl Palette {
 /// Sizes from tokens.css (`--web-navigation-width` etc.).
 pub mod size {
     pub const NAV_WIDTH: f32 = 260.0;
+    /// The sidebar collapsed to its icons.
+    pub const NAV_COLLAPSED: f32 = 64.0;
     pub const GUTTER: f32 = 40.0;
     pub const GUTTER_NARROW: f32 = 25.0;
     pub const PILL_HEIGHT: f32 = 56.0;

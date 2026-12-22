@@ -58,12 +58,22 @@ impl Render for Anora {
         // Under a settled full-screen player the page and sidebar are hidden: skip them.
         let covered = self.full_screen.is_some() && self.fs.closing.is_none() && !self.full_screen_moving() && !self.full_screen_pulled();
         let page_right = if panel_open { size::SIDE_PANEL } else { 0.0 };
+        let (open, hidden) = (!self.settings.appearance.sidebar_collapsed, self.nav_hidden());
+        if self.settings.appearance.reduce_motion {
+            self.nav_open = (open, f32::from(u8::from(open)), std::time::Instant::now());
+            self.nav_shown = (!hidden, f32::from(u8::from(!hidden)), std::time::Instant::now());
+        }
+        self.nav_now = (crate::motion::slide(&mut self.nav_open, open), crate::motion::slide(&mut self.nav_shown, !hidden));
+        let nav = self.nav_width_now();
+        if nav != self.nav_width() {
+            window.request_animation_frame();
+        }
         let page_style = {
             let mut s = StyleRefinement::default();
-            s = s.absolute().top_0().bottom_0().left(px(size::NAV_WIDTH)).right(px(page_right));
+            s = s.absolute().top_0().bottom_0().left(px(nav)).right(px(page_right));
             s
         };
-        let sidebar_style = StyleRefinement::default().absolute().top_0().bottom_0().left_0().w(px(size::NAV_WIDTH));
+        let sidebar_style = StyleRefinement::default().absolute().top_0().bottom_0().left_0().w(px(nav));
 
         div()
             .id("anora")
@@ -109,7 +119,7 @@ impl Render for Anora {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_back(cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, _: &MouseDownEvent, _, cx| this.go_forward(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_drag(cx)))
-            .when(!covered, |d| d.child(page_host.cached(page_style)).child(sidebar_host.cached(sidebar_style)))
+            .when(!covered, |d| d.child(page_host.cached(page_style)).when(nav > 0.0, |d| d.child(sidebar_host.cached(sidebar_style))))
             // Closing, the pill is already in place under the shrinking player
             // (which covers it to the end), so nothing blinks as it hands over.
             .when(self.full_screen.is_none() || self.fs.closing.is_some(), |d| d.child(pill_host))
@@ -134,7 +144,7 @@ impl Anora {
         let panel_open = self.side_panel.is_some() && self.full_screen.is_none();
         match part {
             hosts::Part::Page => {
-                self.page_layout = shelf::page_layout(window, panel_open);
+                self.page_layout = shelf::page_layout(window, self.nav_width(), panel_open);
                 let gutter = self.page_layout.1;
                 self.page_frames = false;
                 self.page_tint = None;
@@ -159,9 +169,36 @@ impl Anora {
                             .child(div().px(px(gutter)).pb(px(size::PILL_HEIGHT + size::PLAYER_BOTTOM + 40.0)).child(page)),
                     )
                     .children(bar)
+                    // Over the page rather than in it, so it stays put while the artist scrolls.
+                    .when(self.nav_hidden(), |d| {
+                        d.child(
+                            div()
+                                .id("artist-back")
+                                .absolute()
+                                // Clear of the window's drag strip.
+                                .top(px(title_bar::DRAG_HEIGHT + 4.0))
+                                .left(px(gutter))
+                                .size(px(36.0))
+                                .rounded_full()
+                                // Dark glass: the white chevron shows on any artist's colours.
+                                .bg(hsla(0.0, 0.0, 0.0, 0.45))
+                                .border_1()
+                                .border_color(hsla(0.0, 0.0, 1.0, 0.25))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .occlude()
+                                .cursor_pointer()
+                                .hover(|s| s.bg(hsla(0.0, 0.0, 0.0, 0.65)))
+                                .child(svg().path(crate::assets::icon("chevron-left")).size(px(20.0)).text_color(gpui_kit::white()))
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    if this.history.can_go_back() { this.go_back(cx) } else { this.navigate(Route::Home, cx) }
+                                })),
+                        )
+                    })
                     .into_any_element()
             }
-            hosts::Part::Sidebar => self.render_sidebar(window, cx),
+            hosts::Part::Sidebar => self.render_sidebar(cx),
             hosts::Part::Pill => {
                 // While a knob is held it follows the pointer every frame. Playing,
                 // the tick redraws it whenever the seek line or the time would

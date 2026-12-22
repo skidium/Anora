@@ -822,7 +822,7 @@ impl Anora {
                     .into_any_element(),
             ),
             row(self, "Quality", "", segmented("dl-quality", vec![(DownloadQuality::Standard, "Standard".into()), (DownloadQuality::High, "High".into())], &d.quality, self, |a, v, cx| a.update_settings(cx, |s| s.downloads.quality = v), cx).into_any_element()),
-            row(self, "Embed Artwork", "", switch("dl-art", d.embed_artwork, self, |a, on, cx| a.update_settings(cx, |s| s.downloads.embed_artwork = on), cx)),
+            row(self, "Embed Artwork", "Extensions with switches of their own ignore this and Embed Lyrics", switch("dl-art", d.embed_artwork, self, |a, on, cx| a.update_settings(cx, |s| s.downloads.embed_artwork = on), cx)),
             row(self, "Embed Lyrics", "Synced lyrics are written as LRC", switch("dl-lyrics", d.embed_lyrics, self, |a, on, cx| a.update_settings(cx, |s| s.downloads.embed_lyrics = on), cx)),
         ])]
     }

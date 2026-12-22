@@ -288,7 +288,8 @@ pub struct LyricsSource {
 }
 
 /// The providers in default priority.
-pub const LYRICS_SOURCES: [LyricsSource; 16] = [
+pub const LYRICS_SOURCES: [LyricsSource; 17] = [
+    LyricsSource { id: "local", label: "Local Lyrics", detail: "Embedded lyrics from the local audio file or sidecar .lrc", word_synced: true },
     LyricsSource { id: "lrc-red", label: "lrc.red", detail: "Apple timings by recording, syllable by syllable", word_synced: true },
     LyricsSource { id: "bini", label: "BiniLyrics", detail: "The same Apple timings, matched on the recording itself", word_synced: true },
     LyricsSource { id: "zarz", label: "Zarz Apple Music", detail: "Apple Music's own lyrics, syllable by syllable, found by song", word_synced: true },
@@ -554,6 +555,8 @@ pub struct AppearanceSettings {
     pub reduce_motion: bool,
     /// The window's zoom in percent (Ctrl +/−/0); 0 in older files means 100.
     pub zoom_percent: u32,
+    /// The sidebar is a slim strip of icons.
+    pub sidebar_collapsed: bool,
 }
 
 /// Browser zoom steps, in percent.
@@ -686,7 +689,7 @@ mod lyric_source_tests {
         assert_eq!(ordered_sources(&["lrclib".into(), "youtube".into()]), all);
         let mine = ordered_sources(&["lrclib".into(), "lrc-red".into(), "gone".into()]);
         // As the web: a missing source slots in right after the nearest one declared before it.
-        assert_eq!(&mine[..4], ["lrclib", "genius", "lrc-red", "bini"]);
+        assert_eq!(&mine[..5], ["local", "lrclib", "genius", "lrc-red", "bini"]);
         assert_eq!(mine.len(), LYRICS_SOURCES.len());
     }
 }

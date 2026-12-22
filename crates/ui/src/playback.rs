@@ -641,6 +641,7 @@ impl Anora {
             artist: track.artist_line(),
             duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
             album: track.album.as_ref().map(|a| a.name.clone()),
+            local_path: track.local_path.clone().or_else(|| self.db.downloaded_path(&track.video_id)),
         };
         self.bg(
             cx,
@@ -659,6 +660,7 @@ impl Anora {
                             lines,
                             word_synced: false,
                             synced: true,
+                            credits: Vec::new(),
                         })
                     })
                 }))

@@ -20,7 +20,7 @@ fn main() -> anyhow::Result<()> {
     }
     let radio = yt.radio(&song.id)?;
     println!("radio: {} tracks, first {:?}", radio.len(), radio.get(1).map(|t| &t.title));
-    let q = providers::lyrics::LyricsTrack { title: song.title.clone(), artist: model::join_artists(&song.artists), album: song.album.as_ref().map(|a| a.name.clone()), duration_ms: song.duration_sec.unwrap_or(0) as u64 * 1000, video_id: song.id.clone() };
+    let q = providers::lyrics::LyricsTrack { title: song.title.clone(), artist: model::join_artists(&song.artists), album: song.album.as_ref().map(|a| a.name.clone()), local_path: None, duration_ms: song.duration_sec.unwrap_or(0) as u64 * 1000, video_id: song.id.clone() };
     let sources: Vec<String> = state_sources();
     match providers::lyrics::lookup(yt.clone(), &q, &sources, false, |s, st| println!("  {s}: {st:?}")) {
         Some(r) => println!("lyrics: {} lines from {} (word-synced: {}, synced: {})", r.lines.len(), r.label, r.word_synced, r.synced),

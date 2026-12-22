@@ -80,7 +80,10 @@ pub fn read_file(path: &Path, artwork_dir: &Path) -> Option<ScannedFile> {
     let source_id = get(&|t| t.comment().map(|s| s.to_string())).and_then(|c| c.strip_prefix("ANORA_SOURCE=").or_else(|| c.strip_prefix("SONORA_SOURCE=")).or_else(|| c.strip_prefix("BITCHORD_SOURCE=")).map(String::from));
 
     let album_key = album.as_deref().map(|a| (album_artist.as_deref().unwrap_or(&artist), a));
-    let artwork = tag.and_then(|t| t.pictures().first()).and_then(|pic| cover_file(pic.data(), album_key, artwork_dir));
+    let artwork = tag
+        .and_then(|t| t.pictures().first())
+        .or_else(|| tagged.tags().iter().find_map(|t| t.pictures().first()))
+        .and_then(|pic| cover_file(pic.data(), album_key, artwork_dir));
 
     Some(ScannedFile {
         path: path.to_string_lossy().into_owned(),

@@ -185,16 +185,8 @@ impl Anora {
 
         // The web moves the pill aside with the panel, on the panel's own curve:
         // from 1280px wide it slides left by half the panel, narrower it's squeezed.
-        let (was_open, from, since) = self.pill_aside;
-        if was_open != panel_open {
-            let el = (since.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0);
-            let now = from + (if was_open { 1.0 } else { 0.0 } - from) * crate::motion::ease_out_panel()(el);
-            self.pill_aside = (panel_open, now, std::time::Instant::now());
-        }
-        let (target, from, since) = self.pill_aside;
-        let el = (since.elapsed().as_secs_f32() / 0.3).clamp(0.0, 1.0);
-        let aside = from + (if target { 1.0 } else { 0.0 } - from) * crate::motion::ease_out_panel()(el);
-        if el < 1.0 {
+        let aside = crate::motion::slide(&mut self.pill_aside, panel_open);
+        if self.pill_aside.2.elapsed().as_secs_f32() < 0.3 {
             window.request_animation_frame();
         }
         let wide = window.viewport_size().width >= px(1280.0);
@@ -203,7 +195,7 @@ impl Anora {
         div()
             .absolute()
             .bottom(px(size::PLAYER_BOTTOM))
-            .left(px(size::NAV_WIDTH - shift))
+            .left(px(self.nav_width_now() - shift))
             .right(px(shift + squeeze))
             .flex()
             .justify_center()

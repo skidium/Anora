@@ -21,10 +21,12 @@ searches, plays and downloads.
 
 | Method | Params | Result |
 |---|---|---|
-| `manifest` | none | `{id, name, version, author, description, badge?, cta_label?, cta_url?, config_label?, config_hint?, default_config_dir?, events?}` |
+| `manifest` | none | `{id, name, version, author, description, badge?, cta_label?, cta_url?, config_label?, config_hint?, default_config_dir?, events?, has_settings?}` |
 | `init` | `{data_dir, config_dir}` | the providers list |
 | `list_providers` | none | the providers list |
 | `set_provider_enabled` | `{provider_id, enabled}` | the providers list |
+| `settings` | none | the settings list |
+| `set_setting` | `{id, enabled}` | the settings list |
 | `search` | `{provider_id, query, limit}` | a list of tracks |
 | `stream` | `{provider_id, track}` | `{url}` (http or https) or `{file_path}` |
 | `download` | `{provider_id, quality, output_dir, embed_metadata, embed_lyrics, track}` | `{file_path}` |
@@ -43,6 +45,11 @@ description, kind}]}`. Anora only calls what a provider says it has.
 A track is `{id, name, artists, album_name, album_artist, duration_ms,
 cover_url, release_date, track_number, isrc, provider_id, explicit, extra}`.
 `extra` is yours: Anora gives it back unchanged in `stream` and `download`.
+
+`has_settings` in the manifest says the extension keeps switches of its own:
+a list of `{id, label, description, enabled}`, which the extension stores and
+Anora shows on its page's Settings tab. Such an extension decides for itself
+what to embed in downloads: `embed_metadata` and `embed_lyrics` are then false.
 
 An Anora song (in `action` and `event`) is `{video_id, title, artist, album,
 duration_ms, file_path}`.

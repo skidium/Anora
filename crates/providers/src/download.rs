@@ -107,7 +107,10 @@ pub fn tag_file(path: &Path, meta: &DownloadMeta) -> Result<()> {
     }
     tag.set_comment(format!("ANORA_SOURCE={}", meta.video_id));
     if let Some(lyrics) = &meta.lyrics {
-        tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+        // MP3s have only the second kind.
+        if !tag.insert_text(ItemKey::Lyrics, lyrics.clone()) {
+            tag.insert_text(ItemKey::UnsyncLyrics, lyrics.clone());
+        }
     }
     if let Some(url) = &meta.artwork_url {
         if let Ok(bytes) = http::get_bytes(url, 8 * 1024 * 1024) {
@@ -117,6 +120,39 @@ pub fn tag_file(path: &Path, meta: &DownloadMeta) -> Result<()> {
         }
     }
     tag.save_to_path(path, WriteOptions::default()).context("writing tags")?;
+    Ok(())
+}
+
+/// Embeds cover art into `path` if it does not already have a picture.
+pub fn embed_cover(path: &Path, cover_url: &str) -> Result<()> {
+    let mut tagged = lofty::read_from_path(path).context("reading audio file")?;
+    let tag_type = tagged.primary_tag_type();
+    if tagged.primary_tag().is_none() {
+        tagged.insert_tag(Tag::new(tag_type));
+    }
+    let tag = tagged.primary_tag_mut().context("no tag")?;
+    if !tag.pictures().is_empty() {
+        return Ok(());
+    }
+    let bytes = http::get_bytes(cover_url, 8 * 1024 * 1024)?;
+    let (bytes, mime) = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        (bytes, MimeType::Png)
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        (bytes, MimeType::Jpeg)
+    } else if let Ok(img) = image::load_from_memory(&bytes) {
+        let mut buf = Vec::new();
+        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+        enc.encode_image(&img.to_rgb8()).context("encoding cover jpeg")?;
+        (buf, MimeType::Jpeg)
+    } else {
+        (bytes, MimeType::Jpeg)
+    };
+    let picture = Picture::unchecked(bytes)
+        .pic_type(PictureType::CoverFront)
+        .mime_type(mime)
+        .build();
+    tag.push_picture(picture);
+    tag.save_to_path(path, WriteOptions::default()).context("saving cover")?;
     Ok(())
 }
 

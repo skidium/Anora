@@ -17,7 +17,6 @@ use state::ui::Route;
 use super::shelf::{shelf_row, shelf_title};
 use super::widgets::*;
 use crate::app::Anora;
-use crate::assets::icon;
 use crate::theme::{Palette, TypeExt as _, hex, ty};
 
 /// The web's fallback hero shape when the photograph is too tall for a banner.
@@ -294,26 +293,6 @@ impl Anora {
             .child(div().absolute().top_0().bottom_0().left(relative(0.08)).w(relative(0.10)).bg(fade(0.48, 0.0)))
             .child(div().absolute().left_0().right_0().top(relative(0.45)).h(relative(0.35)).bg(fade_down(0.0, 0.7)))
             .child(div().absolute().left_0().right_0().top(relative(0.80)).bottom_0().bg(fade_down(0.7, 1.0)))
-            .child(
-                // The back chevron: frosted glass over the photograph.
-                div()
-                    .id("artist-back")
-                    .absolute()
-                    .top(px(16.0))
-                    .left(px(gutter))
-                    .size(px(36.0))
-                    .rounded_full()
-                    .bg(hsla(0.0, 0.0, 1.0, 0.10))
-                    .border_1()
-                    .border_color(hsla(0.0, 0.0, 1.0, 0.25))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(hsla(0.0, 0.0, 1.0, 0.20)))
-                    .child(svg().path(icon("chevron-left")).size(px(20.0)).text_color(gpui_kit::white()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))),
-            )
             .child(
                 div()
                     .absolute()

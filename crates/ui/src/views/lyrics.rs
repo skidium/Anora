@@ -362,8 +362,15 @@ impl Anora {
                 view.user_released = None;
             }
         }
+        let active_top = top_of(active);
+        let last_top = tops.last().copied().unwrap_or(active_top);
+        let min_offset = (active_top - last_top).min(0.0);
+        let max_offset = active_top.max(0.0);
+        view.user_offset = view.user_offset.clamp(min_offset, max_offset);
+        view.user_pending.0 = (view.user_offset + view.user_pending.0).clamp(min_offset, max_offset) - view.user_offset;
+
         let scrolling = now - view.wheel_at < 2500.0;
-        let column_top = viewport * m.anchor - top_of(active) + view.user_offset;
+        let column_top = viewport * m.anchor - active_top + view.user_offset;
         let since = now - view.changed_at;
         let fade = ease(((since) / 700.0).clamp(0.0, 1.0) as f32);
         let previous = view.previous;
@@ -492,7 +499,12 @@ impl Anora {
         // its new place as the lines slide.
         let footer_travel = travels.last().copied().unwrap_or(0.0);
         travels.push(footer_travel);
-        let footer = div().px(px(10.0)).pt(px(20.0)).pb(px(viewport * 0.5)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).opacity(0.8).child(format!("Lyrics from {}", r.label));
+        let footer_text = if r.credits.is_empty() {
+            String::new()
+        } else {
+            format!("Written by {}", r.credits.join(", "))
+        };
+        let footer = div().px(px(10.0)).pt(px(20.0)).pb(px(viewport * 0.5)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).opacity(0.8).child(footer_text);
         let tops_sink = self.lyric_view.tops.clone();
         let viewport_sink = self.lyric_view.tops.clone();
         let inline = m.inline;
@@ -951,7 +963,10 @@ fn render_unsynced(r: &LyricsResult, m: Metrics, inks: Inks) -> AnyElement {
         .line_height(relative(1.2))
         .text_color(inks.primary)
         .children(r.lines.iter().map(|l| div().px(px(10.0)).mb(px(m.spacing)).opacity(if inks.flat { 1.0 } else { 0.8 }).child(if l.text.is_empty() { " ".to_string() } else { l.text.clone() })))
-        .child(div().px(px(10.0)).pt(px(20.0)).pb(px(200.0)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).child(format!("Lyrics from {}", r.label)))
+        .when(!r.credits.is_empty(), |d| {
+            d.child(div().px(px(10.0)).pt(px(20.0)).pb(px(200.0)).text_size(px(m.size * 0.5)).font_weight(FontWeight::NORMAL).text_color(inks.line).child(format!("Written by {}", r.credits.join(", "))))
+        })
+        .when(r.credits.is_empty(), |d| d.pb(px(200.0)))
         .into_any_element()
 }
 

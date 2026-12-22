@@ -922,6 +922,7 @@ impl Anora {
                         artist: track.artist_line(),
                         duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
                         album: track.album.as_ref().map(|a| a.name.clone()),
+                        local_path: track.local_path.clone(),
                     };
                     providers::lyrics::lookup(yt.clone(), &q, &lyric_sources, prefer_syllables, |_, _| {}).map(|r| r.to_lrc())
                 } else {
@@ -1187,6 +1188,22 @@ impl Anora {
         );
     }
 
+    pub fn set_plugin_setting(&mut self, plugin_id: String, id: String, enabled: bool, cx: &mut Context<Self>) {
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
+            return;
+        };
+        self.bg(
+            cx,
+            move || rt.set_setting(&id, enabled),
+            |this, res, cx| {
+                if let Err(e) = res {
+                    this.toast_error(format!("{e:#}"));
+                }
+                cx.notify();
+            },
+        );
+    }
+
     pub fn search_plugin(&mut self, cx: &mut Context<Self>) {
         let query = self.field_value("plugin_search", cx);
         if query.is_empty() {
@@ -1196,19 +1213,33 @@ impl Anora {
             self.toast_error("No enabled plugin search provider selected");
             return;
         };
-        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else {
+        let Some(pl) = self.plugins.iter().find(|p| p.manifest.id == plugin_id) else {
             self.toast_error("Plugin is not loaded");
             return;
         };
+        let rt = pl.runtime.clone();
+        let has_albums = pl.providers.iter().any(|pr| pr.id == provider_id && pr.enabled && pr.has_albums);
         self.plugin_searching = true;
+        self.plugin_album_open = None;
         cx.notify();
         self.bg(
             cx,
-            move || rt.search(&provider_id, &query, 25),
+            move || -> Result<(Vec<providers::plugins::PluginTrack>, Vec<providers::plugins::PluginAlbum>)> {
+                let tracks = rt.search(&provider_id, &query, 25)?;
+                let albums = if has_albums {
+                    rt.search_albums(&provider_id, &query, 15).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                Ok((tracks, albums))
+            },
             move |this, res, cx| {
                 this.plugin_searching = false;
                 match res {
-                    Ok(tracks) => this.plugin_search_results = Some((plugin_id, tracks)),
+                    Ok((tracks, albums)) => {
+                        this.plugin_search_results = Some((plugin_id.clone(), tracks));
+                        this.plugin_album_results = Some((plugin_id, albums));
+                    }
                     Err(e) => {
                         if let Some(v) = e.downcast_ref::<providers::plugins::VerificationRequired>() {
                             if !v.auth_url.is_empty() {
@@ -1229,6 +1260,29 @@ impl Anora {
                 cx.notify();
             },
         );
+    }
+
+    pub fn open_plugin_album(&mut self, plugin_id: String, album: providers::plugins::PluginAlbum, cx: &mut Context<Self>) {
+        let Some(rt) = self.plugins.iter().find(|p| p.manifest.id == plugin_id).map(|p| p.runtime.clone()) else { return };
+        self.plugin_searching = true;
+        let prov = album.provider_id.clone();
+        let aid = album.id.clone();
+        self.bg(cx, move || rt.album_tracks(&prov, &aid), move |this, res, cx| {
+            this.plugin_searching = false;
+            match res {
+                Ok(tracks) if tracks.is_empty() => {
+                    this.toast_error("No tracks found in this release");
+                }
+                Ok(tracks) if tracks.len() == 1 => {
+                    let tr = this.plugin_track_to_track(&plugin_id, &tracks[0]);
+                    this.open_plugin_download(vec![tr], cx);
+                }
+                Ok(tracks) => this.plugin_album_open = Some((plugin_id, album, tracks)),
+                Err(e) => this.toast_error(format!("Couldn't open release: {e:#}")),
+            }
+            cx.notify();
+        });
+        cx.notify();
     }
 
     /// The extension to play an extension song from directly, when its provider streams.
@@ -1468,8 +1522,10 @@ impl Anora {
             .clone()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(storage::default_download_dir);
-        let embed_metadata = self.settings.downloads.embed_artwork;
-        let embed_lyrics = self.settings.downloads.embed_lyrics;
+        // An extension with switches of its own embeds what they say; Anora adds nothing.
+        let own_settings = rt.manifest.has_settings;
+        let embed_metadata = !own_settings && self.settings.downloads.embed_artwork;
+        let embed_lyrics = !own_settings && self.settings.downloads.embed_lyrics;
         let yt = self.yt.clone();
         let db = self.db.clone();
         let lyric_sources = self.settings.lyrics.enabled_sources();
@@ -1482,7 +1538,7 @@ impl Anora {
                 continue;
             }
             let id = track.video_id.clone();
-            self.downloads.insert(id.clone(), DownloadState::Running(0.25));
+            self.downloads.insert(id.clone(), DownloadState::Running(0.0));
             let meta = self.plugin_tracks.get(&id).map(|(_, m)| m.clone());
             let (source_provider, raw_track_id, isrc, album_artist, release_date, extra) =
                 if let Some(m) = meta {
@@ -1530,6 +1586,35 @@ impl Anora {
         self.toast(format!("Downloading {count} {} via {provider_id}…", if count == 1 { "track" } else { "tracks" }));
         cx.notify();
 
+        let active_progress = Arc::new(parking_lot::Mutex::new(None::<(String, f32)>));
+        let ap_poll = active_progress.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                let snap = ap_poll.lock().clone();
+                let Some((cur_id, v)) = snap else {
+                    if Arc::strong_count(&ap_poll) == 1 {
+                        break;
+                    }
+                    continue;
+                };
+                let keep = this
+                    .update(cx, |this, cx| match this.downloads.get_mut(&cur_id) {
+                        Some(DownloadState::Running(p)) => {
+                            *p = v;
+                            cx.notify();
+                            true
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or(false);
+                if !keep && Arc::strong_count(&ap_poll) == 1 {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         self.bg(
             cx,
             move || -> Vec<(String, Result<()>)> {
@@ -1548,43 +1633,58 @@ impl Anora {
 
                 let mut results = Vec::with_capacity(jobs.len());
                 for (id, req) in jobs {
+                    *active_progress.lock() = Some((id.clone(), 0.02));
                     let res = (|| -> Result<()> {
-                        let outcome = rt.download(&req)?;
-                        let main_artist = main_artist_only(&req.artist);
-                        let lyrics = {
-                            let q = providers::lyrics::LyricsTrack {
+                        let outcome = rt.download_with_progress(&req, |p| {
+                            *active_progress.lock() = Some((id.clone(), p));
+                        })?;
+                        let mut file = providers::local::read_file(
+                            &outcome.file_path,
+                            &storage::covers_dir(),
+                        );
+                        // If the plugin didn't already embed tags/lyrics, fall back to Anora's tagger.
+                        let needs_tags = file
+                            .as_ref()
+                            .is_none_or(|f| f.title.is_empty() || f.artist == "Unknown Artist");
+                        if needs_tags {
+                            let main_artist = main_artist_only(&req.artist);
+                            let lyrics = if embed_lyrics {
+                                let q = providers::lyrics::LyricsTrack {
+                                    video_id: id.clone(),
+                                    title: req.title.clone(),
+                                    artist: main_artist.clone(),
+                                    duration_ms: req.duration_ms.max(0) as u64,
+                                    album: (!req.album.is_empty()).then(|| req.album.clone()),
+                                    local_path: None,
+                                };
+                                providers::lyrics::lookup(yt.clone(), &q, &lyric_sources, true, |_, _| {})
+                                    .map(|r| r.to_lrc())
+                            } else {
+                                None
+                            };
+                            let year = req.release_date.get(..4).and_then(|y| y.parse::<u32>().ok());
+                            let meta = providers::download::DownloadMeta {
                                 video_id: id.clone(),
                                 title: req.title.clone(),
                                 artist: main_artist.clone(),
-                                duration_ms: req.duration_ms.max(0) as u64,
                                 album: (!req.album.is_empty()).then(|| req.album.clone()),
+                                album_artist: Some(main_artist),
+                                track_no: (req.track_number > 0).then(|| req.track_number as u32),
+                                year,
+                                artwork_url: (embed_metadata && !req.cover_url.is_empty()).then(|| req.cover_url.clone()),
+                                lyrics,
                             };
-                            providers::lyrics::lookup(yt.clone(), &q, &lyric_sources, true, |_, _| {})
-                                .map(|r| r.to_lrc())
-                        };
-                        if let Some(lrc) = &lyrics {
-                            let _ = std::fs::write(outcome.file_path.with_extension("lrc"), lrc);
+                            if let Err(e) = providers::download::tag_file(&outcome.file_path, &meta) {
+                                log::warn!("Plugin tag_file failed: {e:#}");
+                            }
+                            file = providers::local::read_file(&outcome.file_path, &storage::covers_dir());
+                        } else if embed_metadata && !req.cover_url.is_empty() && file.as_ref().is_none_or(|f| f.artwork.is_none()) {
+                            if let Err(e) = providers::download::embed_cover(&outcome.file_path, &req.cover_url) {
+                                log::warn!("Plugin embed_cover failed: {e:#}");
+                            }
+                            file = providers::local::read_file(&outcome.file_path, &storage::covers_dir());
                         }
-                        let year = req.release_date.get(..4).and_then(|y| y.parse::<u32>().ok());
-                        let meta = providers::download::DownloadMeta {
-                            video_id: id.clone(),
-                            title: req.title.clone(),
-                            artist: main_artist.clone(),
-                            album: (!req.album.is_empty()).then(|| req.album.clone()),
-                            album_artist: Some(main_artist),
-                            track_no: (req.track_number > 0).then(|| req.track_number as u32),
-                            year,
-                            artwork_url: (!req.cover_url.is_empty()).then(|| req.cover_url.clone()),
-                            lyrics,
-                        };
-                        if let Err(e) = providers::download::tag_file(&outcome.file_path, &meta) {
-                            log::warn!("Plugin tag_file failed: {e:#}");
-                        }
-                        let file = providers::local::read_file(
-                            &outcome.file_path,
-                            &storage::covers_dir(),
-                        )
-                        .context("reading downloaded file")?;
+                        let file = file.context("reading downloaded file")?;
                         db.upsert_local(&local_row(providers::local::ScannedFile {
                             source_id: Some(id.clone()),
                             ..file
@@ -1593,15 +1693,19 @@ impl Anora {
                     })();
                     results.push((id, res));
                 }
+                *active_progress.lock() = None;
                 results
             },
             move |this, results, cx| {
+                providers::lyrics::forget();
                 let mut ok_count = 0usize;
                 let mut last_err = None;
                 let mut verify_req: Option<providers::plugins::VerificationRequired> = None;
                 for (id, res) in results {
                     match res {
                         Ok(()) => {
+                            // Lyrics looked up before may not be the ones now in the file.
+                            this.lyrics.retain(|k, _| !k.starts_with(&id));
                             this.downloads.insert(id, DownloadState::Done);
                             ok_count += 1;
                         }

@@ -11,7 +11,7 @@ impl SharedGet for Plain {
 fn main() {
     let songs = [("Blinding Lights", "The Weeknd", 200_040u64, Some("0VjIjW4GlUZAMYd2vXMi3b")), ("Lemon", "Kenshi Yonezu", 255_500, None)];
     for (title, artist, ms, spotify) in songs {
-        let q = LyricsQuery { video_id: String::new(), title: title.into(), artist: artist.into(), duration_ms: ms, album: None, isrc: None, spotify_id: spotify.map(String::from) };
+        let q = LyricsQuery { video_id: String::new(), title: title.into(), artist: artist.into(), duration_ms: ms, album: None, local_path: None, isrc: None, spotify_id: spotify.map(String::from) };
         println!("== {title} — {artist}");
         let show = |name: &str, r: Option<providers::lyrics::Parsed>| match r {
             Some(parsed) => {

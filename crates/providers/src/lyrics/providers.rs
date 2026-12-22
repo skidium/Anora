@@ -27,6 +27,8 @@ pub struct LyricsQuery {
     pub isrc: Option<String>,
     /// The Spotify track id, for a track played from Spotify.
     pub spotify_id: Option<String>,
+    /// Local file path, when playing a track from disk.
+    pub local_path: Option<String>,
 }
 
 impl LyricsQuery {
@@ -165,6 +167,77 @@ pub fn best_lrc_red_hit(hits: &[LrcRedHit], title: &str, artist: &str, duration_
         .collect();
     passing.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
     passing.first().map(|h| (*h).clone())
+}
+
+pub fn local(q: &LyricsQuery) -> Option<Parsed> {
+    use lofty::file::TaggedFileExt as _;
+    use lofty::tag::ItemKey;
+
+    let path_str = q.local_path.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let path = std::path::Path::new(path_str);
+    if !path.is_file() {
+        return None;
+    }
+
+    let mut raw: Option<String> = None;
+    if let Ok(tagged) = lofty::read_from_path(path) {
+        let tags = tagged.primary_tag().into_iter().chain(tagged.tags());
+        'outer: for tag in tags {
+            let mut keys = vec![ItemKey::Lyrics, ItemKey::UnsyncLyrics];
+            for name in ["UNSYNCEDLYRICS", "LYRICS"] {
+                if let Some(k) = ItemKey::from_key(tag.tag_type(), name) {
+                    keys.push(k);
+                }
+            }
+            for key in keys {
+                for text in tag.get_strings(key) {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        raw = Some(trimmed.to_string());
+                        break 'outer;
+                    }
+                }
+            }
+        }
+    }
+
+    if raw.is_none() {
+        let sidecar = path.with_extension("lrc");
+        if sidecar.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&sidecar) {
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    raw = Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+
+    let raw = raw?;
+    if raw.trim_start().starts_with('<') && raw.contains("<tt") {
+        let lines = parse_ttml(&raw);
+        if !lines.is_empty() {
+            return Some(Parsed { lines, ttml: Some(raw) });
+        }
+    }
+
+    let enhanced = parse_enhanced_lrc(&raw);
+    if !enhanced.is_empty() {
+        return Parsed::of(enhanced);
+    }
+
+    let lrc = parse_lrc(&raw);
+    if !lrc.is_empty() {
+        return Parsed::of(lrc);
+    }
+
+    let plain: Vec<LyricLine> = raw
+        .lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(|l| LyricLine::new(0, l))
+        .collect();
+    Parsed::of(plain)
 }
 
 pub fn lrc_red(q: &LyricsQuery, get: &dyn SharedGet) -> Option<Parsed> {
@@ -1164,12 +1237,31 @@ mod new_source_tests {
 
     #[test]
     fn candidates_match_title_artist_and_length() {
-        let q = LyricsQuery { video_id: String::new(), title: "Blinding Lights".into(), artist: "The Weeknd".into(), duration_ms: 200_040, album: None, isrc: None, spotify_id: None };
+        let q = LyricsQuery { video_id: String::new(), title: "Blinding Lights".into(), artist: "The Weeknd".into(), duration_ms: 200_040, ..Default::default() };
         let c = vec![
             ("Blinding Lights (Instrumental)".to_string(), "The Weeknd".to_string(), Some(202_104)),
             ("Blinding Lights".to_string(), "Someone Else".to_string(), Some(200_045)),
             ("Blinding Lights".to_string(), "The Weeknd".to_string(), Some(200_045)),
         ];
         assert_eq!(best_candidate(&c, &q), Some(2));
+    }
+
+    #[test]
+    fn local_reads_sidecar_lrc_when_present() {
+        let dir = std::env::temp_dir().join("anora_local_lyrics_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let audio = dir.join("song.flac");
+        let lrc = dir.join("song.lrc");
+        std::fs::write(&audio, b"").unwrap();
+        std::fs::write(&lrc, "[00:01.00]Hello local\n[00:02.50]World").unwrap();
+        let q = LyricsQuery {
+            local_path: Some(audio.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let parsed = local(&q).expect("local lyrics should parse sidecar .lrc");
+        assert_eq!(parsed.lines.len(), 2);
+        assert_eq!(parsed.lines[0].text, "Hello local");
+        assert_eq!(parsed.lines[0].time_ms, 1000);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
