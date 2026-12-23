@@ -1,0 +1,43 @@
+# Only the .ipa, on an Intel Mac: Apple silicon ones, which ios.yml needs for
+# its simulator tests, often have a long queue.
+name: iOS app file
+
+on:
+  push:
+    branches: [ios]
+    paths: ["ios/**", "crates/**", "!crates/ui/**", "Cargo.lock", ".github/workflows/ios-ipa.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+
+jobs:
+  ipa:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: brew install xcodegen && cd ios && xcodegen
+      - run: cargo build --release -p mobile --target aarch64-apple-ios
+      - run: >
+          xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
+          -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Anora.app Payload/
+          zip -qry Anora-iOS-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
