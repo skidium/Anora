@@ -36,6 +36,52 @@ final class AnoraUITests: XCTestCase {
         shot("5 Library")
     }
 
+    /// A misspelt icon is an empty space, and nothing else reports it.
+    func testIcons() {
+        for name in ["airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
+                     "plus.circle.fill", "minus.circle.fill", "badge.plus.radiowaves.right", "music.microphone", "square.stack", "music.note.square.stack.fill",
+                     "text.line.first.and.arrowtriangle.forward", "text.line.last.and.arrowtriangle.forward"] {
+            XCTAssertNotNil(UIImage(systemName: name), "No icon is called \(name)")
+        }
+    }
+
+    func testArtist() {
+        app.tabBars.buttons["Search"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Ken Carson\n")
+        XCTAssert(element("result-artist").waitForExistence(timeout: 30), "Search found no artist")
+        element("result-artist").tap()
+        let loaded = element("play-all").waitForExistence(timeout: 30)
+        sleep(4)
+        shot("12 Artist")
+        XCTAssert(loaded, "The artist didn't load")
+        app.swipeUp()
+        sleep(1)
+        shot("13 Artist, further down")
+        for _ in 0..<5 { app.swipeUp() }
+        sleep(1)
+        shot("14 Artist, end")
+    }
+
+    func testArtistFromMenu() {
+        app.tabBars.buttons["Search"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Radiohead Karma Police\n")
+        XCTAssert(element("track").waitForExistence(timeout: 30), "Search found nothing")
+        app.buttons["More"].firstMatch.tap()
+        sleep(1)
+        shot("15 Song menu")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Go to Artist'")).firstMatch.tap()
+        let loaded = element("play-all").waitForExistence(timeout: 30)
+        sleep(2)
+        shot("16 Artist from the menu")
+        XCTAssert(loaded, "The artist didn't load from the menu")
+    }
+
     func testSearchAndPlay() {
         app.tabBars.buttons["Search"].tap()
         XCTAssert(element("category").waitForExistence(timeout: 30), "The categories didn't load")
@@ -61,8 +107,12 @@ final class AnoraUITests: XCTestCase {
         sleep(2)
         shot("9 Now Playing")
         app.buttons["Lyrics"].firstMatch.tap()
-        sleep(20)
+        sleep(4)
         shot("10 Lyrics")
+        sleep(16)
+        shot("10 Lyrics later")
+        // While a song plays the controls have left by now; a tap brings them back.
+        if !app.buttons["Queue"].exists { element("lyrics").tap() }
         app.buttons["Queue"].firstMatch.tap()
         sleep(2)
         shot("11 Queue")

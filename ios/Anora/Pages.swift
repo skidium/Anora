@@ -457,11 +457,10 @@ struct PlayButtons: View {
 
     private func button(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label(title, systemImage: icon).font(.headline).frame(maxWidth: .infinity, minHeight: 32)
+            Label(title, systemImage: icon).font(.headline).foregroundStyle(.accent).frame(maxWidth: .infinity, minHeight: 48)
+                .background(.quaternary.opacity(0.7), in: .capsule)
         }
-        .buttonStyle(.bordered)
-        .buttonBorderShape(.capsule)
-        .tint(.accent)
+        .buttonStyle(.plain)
         .accessibilityIdentifier("\(title.lowercased())-all")
     }
 }
@@ -479,7 +478,7 @@ struct ListView: View {
             let source = QueueSource(title: page.header.title, kind: album ? "album" : "playlist", id: page.id)
             ScrollView {
                 VStack(spacing: 4) {
-                    Artwork(url: page.header.thumbnail, size: 250, radius: 12)
+                    Artwork(url: page.header.thumbnail, size: 258, radius: 10)
                         .shadow(color: .black.opacity(0.25), radius: 18, y: 10)
                         .padding(.bottom, 14)
                     Text(page.header.title).font(.title2.bold()).multilineTextAlignment(.center)
@@ -535,11 +534,12 @@ struct ListView: View {
 /// Two lines of text that open up when tapped.
 struct Expandable: View {
     var text: String
+    var lines = 2
     @State private var open = false
 
     var body: some View {
         Button { withAnimation { open.toggle() } } label: {
-            Text(text).font(.footnote).foregroundStyle(.secondary).lineLimit(open ? nil : 2).multilineTextAlignment(.leading)
+            Text(text).font(.footnote).foregroundStyle(.secondary).lineLimit(open ? nil : lines).multilineTextAlignment(.leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.plain)
@@ -553,51 +553,121 @@ struct ArtistView: View {
 
     var body: some View {
         Loading { try await Core.page(Command(cmd: "artist", id: id)) as ArtistPage } content: { page in
-            let source = QueueSource(title: page.name, kind: "artist", id: page.id)
+            let shelves = page.shelves.music
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    Picture(url: page.heroImage, pixels: 1200)
-                        .aspectRatio(1, contentMode: .fit)
-                        .overlay(alignment: .bottom) {
-                            HStack {
-                                Text(page.name).font(.largeTitle.bold()).foregroundStyle(.white).shadow(radius: 6).lineLimit(2)
-                                Spacer()
-                                Button("Play", systemImage: "play.fill") { player.play(page.topSongs, source: source, shuffle: false) }
-                                    .labelStyle(.iconOnly)
-                                    .font(.title3)
-                                    .foregroundStyle(.white)
-                                    .frame(width: 46, height: 46)
-                                    .background(.accent, in: .circle)
-                                    .accessibilityIdentifier("play-all")
-                            }
-                            .padding(20)
-                            .background(.linearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .top, endPoint: .bottom))
-                        }
-                        .backgroundExtensionEffect()
+                LazyVStack(alignment: .leading, spacing: 28) {
+                    hero(page)
+                    if let latest = latest(shelves) { Latest(item: latest) }
                     if !page.topSongs.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            ShelfTitle(title: "Top Songs")
+                            ShelfTitle(title: "Top Songs", route: page.topSongsSeeAll.map { Route.playlist($0.browseId) })
                             SongPages(title: page.name, tracks: page.topSongs)
                         }
                     }
-                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
-                    if let about = page.description, !about.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ShelfTitle(title: "About")
-                            Expandable(text: about).padding(.horizontal, 20)
+                    ForEach(Array(shelves.enumerated()), id: \.offset) { if $1.layout != "circle" { ShelfView(shelf: $1) } }
+                    VStack(alignment: .leading, spacing: 28) {
+                        if let about = page.description, !about.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ShelfTitle(title: "About \(page.name)")
+                                Expandable(text: about, lines: 3).padding(.horizontal, 20)
+                            }
+                        }
+                        ForEach(Array(shelves.enumerated()), id: \.offset) { _, shelf in
+                            if shelf.layout == "circle" { ShelfView(shelf: Shelf(title: "Similar Artists", layout: "circle", items: shelf.items, seeAll: shelf.seeAll)) }
+                        }
+                    }
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground))
+                }
+            }
+            .ignoresSafeArea(edges: page.heroImage == nil ? [] : .top)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let saved = library.has(page.id)
+                    let toggle = {
+                        library.toggle(MusicItem(kind: "artist", id: page.id, title: page.name, subtitle: "Artist", artists: [], thumbnail: page.heroImage, wide: false, explicit: false))
+                    }
+                    Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star", action: toggle)
+                    Menu("More", systemImage: "ellipsis") {
+                        ControlGroup {
+                            Button(saved ? "Undo" : "Favourite", systemImage: saved ? "star.slash.fill" : "star.fill", action: toggle)
+                            if let link = URL(string: "https://music.youtube.com/channel/\(page.id)") {
+                                ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up.fill") }
+                            }
+                        }
+                        if let song = page.topSongs.first {
+                            Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(song) }
                         }
                     }
                 }
-                .padding(.bottom, 20)
             }
-            .ignoresSafeArea(edges: .top)
-            .toolbar {
-                let saved = library.has(page.id)
-                Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star") {
-                    library.toggle(MusicItem(kind: "artist", id: page.id, title: page.name, subtitle: "Artist", artists: [], thumbnail: page.heroImage, wide: false, explicit: false))
-                }
-            }
+            .tint(.primary)
         }
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// The picture reaches the top of the screen and stretches when pulled down.
+    @ViewBuilder private func hero(_ page: ArtistPage) -> some View {
+        let name = HStack {
+            Text(page.name).font(.largeTitle.bold()).lineLimit(2).minimumScaleFactor(0.7)
+            Spacer()
+            Button { player.play(page.topSongs, source: QueueSource(title: page.name, kind: "artist", id: page.id), shuffle: false) } label: {
+                Image(systemName: "play.fill").font(.title3).foregroundStyle(.white).frame(width: 44, height: 44).background(.accent, in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Play")
+            .accessibilityIdentifier("play-all")
+        }
+        .padding(.horizontal, 20)
+        if page.heroImage == nil {
+            name
+        } else {
+            Picture(url: page.heroImage, pixels: 1200)
+                .aspectRatio(1, contentMode: .fit)
+                .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
+                .visualEffect { picture, place in
+                    let pulled = max(0, place.frame(in: .scrollView).minY)
+                    return picture.scaleEffect(1 + pulled / max(1, place.size.height), anchor: .bottom)
+                }
+                .overlay(alignment: .bottom) { name.foregroundStyle(.white).padding(.bottom, 16) }
+        }
+    }
+
+    /// The newest of the first album and the first single; YouTube lists each newest first.
+    private func latest(_ shelves: [Shelf]) -> MusicItem? {
+        shelves.filter { $0.layout == "square" }.compactMap(\.items.first).filter { $0.kind == "album" }
+            .max { ($0.subtitle.suffix(4)) < ($1.subtitle.suffix(4)) }
+    }
+}
+
+/// The newest release, on a row of its own.
+private struct Latest: View {
+    var item: MusicItem
+    @Environment(Library.self) private var library
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 14) {
+            if let route = item.route {
+                NavigationLink(value: route) { Artwork(url: item.thumbnail, size: 98, radius: 8) }.buttonStyle(.plain).accessibilityLabel(item.title)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("LATEST RELEASE").font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text(item.title).font(.callout)
+                    if item.explicit { ExplicitBadge() }
+                }
+                Text(item.subtitle).font(.footnote).foregroundStyle(.secondary)
+                let saved = library.has(item.id)
+                Button { library.toggle(item) } label: {
+                    Image(systemName: saved ? "checkmark" : "plus").font(.footnote.bold()).foregroundStyle(.accent).frame(width: 30, height: 30).background(.quaternary, in: .circle)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 4)
+                .accessibilityLabel(saved ? "Remove from Library" : "Add to Library")
+            }
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 20)
     }
 }

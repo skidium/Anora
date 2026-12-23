@@ -2,6 +2,7 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 
+/// Sizes and timings here are measured from recordings of Apple Music on iOS 26.
 struct NowPlayingView: View {
     private enum Panel { case none, lyrics, queue }
 
@@ -9,186 +10,383 @@ struct NowPlayingView: View {
     @Environment(Library.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var panel = Panel.none
-    @Namespace private var cover
+    /// Under the lyrics the controls leave after a while.
+    @State private var controls = true
+    @State private var touched = Date.now
+    private let margin: CGFloat = 32
 
     var body: some View {
         VStack(spacing: 0) {
             Button { dismiss() } label: {
-                Capsule().fill(.white.opacity(0.4)).frame(width: 38, height: 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(.rect)
+                Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(.rect)
             }
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
-
-            if panel == .none {
-                Spacer(minLength: 0)
-                Artwork(url: player.track?.thumbnail, size: 340, radius: 12)
-                    .matchedGeometryEffect(id: "cover", in: cover)
-                    .shadow(color: .black.opacity(0.35), radius: 24, y: 14)
-                    // The cover steps back while the music is paused.
-                    .scaleEffect(player.playing ? 1 : 0.78)
-                    .animation(.spring(duration: 0.45, bounce: 0.3), value: player.playing)
-                Spacer(minLength: 0)
-                title(large: true).padding(.bottom, 18)
-            } else {
-                HStack(spacing: 12) {
-                    Button { show(.none) } label: {
-                        Artwork(url: player.track?.thumbnail, size: 64, radius: 8).matchedGeometryEffect(id: "cover", in: cover)
-                    }
-                    .accessibilityLabel("Show artwork")
-                    title(large: false)
+            GeometryReader { stage($0.size) }
+            if controls || panel != .lyrics {
+                VStack(spacing: 0) {
+                    Scrubber()
+                    transport.padding(.top, 24)
+                    VolumeRow().padding(.top, 30)
+                    bottom.padding(.top, 8)
                 }
-                .padding(.vertical, 10)
-                Group {
-                    if panel == .lyrics { LyricsView() } else { QueueView() }
-                }
-                .frame(maxHeight: .infinity)
-                .padding(.horizontal, -28)
-                .transition(.opacity)
+                .padding(.horizontal, margin)
+                .padding(.top, 16)
+                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touched = .distantFuture }.onEnded { _ in touched = .now })
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-
-            Scrubber()
-            transport.padding(.vertical, 22)
-            HStack(spacing: 12) {
-                Image(systemName: "speaker.fill")
-                VolumeSlider().frame(height: 24)
-                Image(systemName: "speaker.wave.3.fill")
-            }
-            .font(.caption)
-            .foregroundStyle(.white.opacity(0.6))
-            bottom.padding(.top, 22)
         }
-        .padding(.horizontal, 28)
-        .padding(.bottom, 10)
         .buttonStyle(.plain)
         .foregroundStyle(.white)
         .background { Backdrop(url: player.track?.thumbnail) }
         .environment(\.colorScheme, .dark)
     }
 
+    // MARK: Cover, title and panels
+
+    /// Everything above the controls. The cover is one view that flies between its two places.
+    private func stage(_ size: CGSize) -> some View {
+        let compact = panel != .none
+        let big = max(100, min(size.width - 48, size.height - 72))
+        let side = compact ? 72 : big * (player.playing ? 1 : 0.73)
+        return ZStack {
+            Group {
+                switch panel {
+                case .none: EmptyView()
+                case .lyrics: LyricsView(controls: $controls, touched: $touched).id(player.track?.videoId)
+                case .queue: QueueView()
+                }
+            }
+            .padding(.top, 86)
+            .transition(.opacity)
+
+            if compact {
+                title(large: false)
+                    .frame(height: 72)
+                    .padding(.leading, margin + 84)
+                    .padding(.trailing, margin)
+                    .padding(.top, 6)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity)
+            } else {
+                title(large: true)
+                    .padding(.horizontal, margin)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .transition(.offset(y: -160).combined(with: .opacity))
+            }
+
+            Button { if compact { show(.none) } } label: {
+                Picture(url: player.track?.thumbnail, pixels: 1200)
+                    .frame(width: side, height: side)
+                    .clipShape(.rect(cornerRadius: compact ? 6 : 10, style: .continuous))
+                    .shadow(color: .black.opacity(compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12)
+            }
+            .allowsHitTesting(compact)
+            .accessibilityHidden(!compact)
+            .accessibilityLabel("Show artwork")
+            .position(x: compact ? margin + 36 : size.width / 2, y: compact ? 42 : (size.height - 60) / 2)
+            // The cover steps back while the music is paused.
+            .animation(.spring(duration: 0.5, bounce: 0.3), value: player.playing)
+        }
+    }
+
     private func show(_ new: Panel) {
-        withAnimation(.spring(duration: 0.4)) { panel = panel == new ? .none : new }
+        touched = .now
+        withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
+            controls = true
+            panel = panel == new ? .none : new
+        }
     }
 
     private func title(large: Bool) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(player.track?.title ?? "Not Playing").font(large ? .title3.bold() : .headline)
-                Text(player.track?.artistLine ?? "").font(large ? .title3 : .subheadline).opacity(0.65)
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: large ? 1 : 0) {
+                Marquee {
+                    HStack(spacing: 6) {
+                        Text(player.track?.title ?? "Not Playing").font(large ? .title3.weight(.semibold) : .callout.weight(.semibold))
+                        if player.track?.explicit == true { ExplicitBadge() }
+                    }
+                }
+                Marquee { Text(player.track?.artistLine ?? "").font(large ? .title3 : .subheadline).opacity(0.6) }
             }
-            .lineLimit(1)
-            Spacer(minLength: 0)
+            .modifier(SongSwipe())
             if let track = player.track {
                 let saved = library.has(track)
-                Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star") { library.toggle(track) }
-                    .modifier(RoundGlass())
-                Menu { TrackMenu(track: track) } label: { Label("More", systemImage: "ellipsis").modifier(RoundGlass()) }
+                Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star") {
+                    withAnimation { library.toggle(track) }
+                }
+                .contentTransition(.symbolEffect(.replace))
+                .modifier(RoundButton())
+                Menu { TrackMenu(track: track) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }
             }
         }
     }
 
+    // MARK: Buttons
+
     private var transport: some View {
-        HStack {
-            Spacer()
-            Button("Back", systemImage: "backward.fill", action: player.back).font(.system(size: 32))
-            Spacer()
+        HStack(spacing: 35) {
+            SkipButton(name: "Back", size: 23, back: true, action: player.back)
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
-                .font(.system(size: 46))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 64, height: 54)
+                .font(.system(size: 44))
+                .contentTransition(.symbolEffect(.replace.downUp))
                 .accessibilityIdentifier("play-pause")
-            Spacer()
-            Button("Next", systemImage: "forward.fill", action: player.next).font(.system(size: 32))
-            Spacer()
+            SkipButton(name: "Next", size: 23, action: player.next)
         }
         .labelStyle(.iconOnly)
+        .buttonStyle(TransportStyle())
     }
 
     private var bottom: some View {
-        HStack {
-            Spacer()
-            toggle("Lyrics", "quote.bubble", .lyrics)
-            Spacer()
-            RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
-            Spacer()
+        HStack(alignment: .top, spacing: 0) {
+            toggle("Lyrics", "quote.bubble", .lyrics).frame(maxWidth: .infinity)
+            VStack(spacing: 0) {
+                Image(systemName: player.output?.icon ?? "airplay.audio")
+                    .font(.system(size: 20))
+                    .frame(width: 44, height: 40)
+                    // The system's own button does the work, unseen.
+                    .overlay { RoutePicker() }
+                Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1)
+            }
+            .opacity(0.65)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("AirPlay")
             toggle("Queue", "list.bullet", .queue)
-            Spacer()
+                .overlay(alignment: .topTrailing) {
+                    if panel != .queue, let mode = player.state.shuffle ? "shuffle" : player.state.repeat == "one" ? "repeat.1" : player.state.repeat == "all" ? "repeat" : nil {
+                        Image(systemName: mode).font(.system(size: 9, weight: .bold)).padding(4).background(.white.opacity(0.2), in: .circle)
+                    }
+                }
+                .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, -4)
     }
 
+    /// Lit up, the icon is cut out of a pale disc.
     private func toggle(_ name: String, _ icon: String, _ which: Panel) -> some View {
-        Button { show(which) } label: {
-            Image(systemName: icon)
-                .font(.title3)
-                .frame(width: 44, height: 44)
-                .background(.white.opacity(panel == which ? 0.25 : 0), in: .circle)
-                .contentShape(.circle)
+        let on = panel == which
+        return Button { show(which) } label: {
+            ZStack {
+                Circle().frame(width: 34, height: 34).opacity(on ? 1 : 0)
+                Image(systemName: icon).font(.system(size: 19)).scaleEffect(on ? 0.85 : 1).blendMode(on ? .destinationOut : .normal)
+            }
+            .compositingGroup()
+            .opacity(0.65)
+            .frame(width: 44, height: 40)
+            .contentShape(.rect)
         }
         .accessibilityLabel(name)
-        .accessibilityAddTraits(panel == which ? .isSelected : [])
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
-private struct RoundGlass: ViewModifier {
+private struct RoundButton: ViewModifier {
     func body(content: Content) -> some View {
-        content.labelStyle(.iconOnly).font(.body.weight(.semibold)).frame(width: 34, height: 34).glassEffect(.regular.interactive(), in: .circle)
+        content.labelStyle(.iconOnly).font(.system(size: 16, weight: .semibold)).frame(width: 32, height: 32).background(.white.opacity(0.12), in: .circle)
     }
 }
 
-/// The cover, blown up and blurred until only its colours are left.
-private struct Backdrop: View {
-    var url: String?
+/// A disc appears under the finger and the icon shrinks into it.
+private struct TransportStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.75 : 1)
+            .frame(width: 72, height: 72)
+            .background(.white.opacity(configuration.isPressed ? 0.14 : 0), in: .circle)
+            .contentShape(.circle)
+            .animation(.spring(duration: 0.3, bounce: 0.35), value: configuration.isPressed)
+    }
+}
+
+/// The two arrows run on: one shrinks away ahead while a new one grows in behind.
+struct SkipButton: View {
+    var name: String
+    var size: CGFloat
+    var back = false
+    var action: @MainActor () -> Void
+    @State private var taps = 0
 
     var body: some View {
-        Picture(url: url, pixels: 120)
-            .scaleEffect(1.8)
-            .blur(radius: 70, opaque: true)
-            .saturation(1.4)
-            .overlay(.black.opacity(0.35))
-            .animation(.easeInOut(duration: 0.8), value: url)
-            .ignoresSafeArea()
+        let step = size * 0.86
+        Button {
+            taps += 1
+            action()
+        } label: {
+            Color.clear
+                .frame(width: step * 2, height: size)
+                .keyframeAnimator(initialValue: 0.0, trigger: taps) { base, moved in
+                    base.overlay {
+                        ForEach(-1..<2, id: \.self) { i in
+                            Image(systemName: "play.fill")
+                                .resizable()
+                                .frame(width: step, height: size)
+                                .scaleEffect(i < 0 ? moved : i > 0 ? 1 - moved : 1, anchor: i < 0 ? .leading : .trailing)
+                                .offset(x: (i < 0 ? -0.5 : i > 0 ? 0.5 : moved - 0.5) * step)
+                        }
+                    }
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        MoveKeyframe(0.0)
+                        SpringKeyframe(1.0, duration: 0.4, spring: .init(duration: 0.35, bounce: 0.2))
+                    }
+                }
+                .scaleEffect(x: back ? -1 : 1)
+                .contentShape(.rect)
+        }
+        .accessibilityLabel(name)
+    }
+}
+
+/// A line that doesn't fit glides past, over and over.
+struct Marquee<Content: View>: View {
+    @ViewBuilder var content: Content
+    @State private var space: CGFloat = 0
+    @State private var width: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var still
+    private let gap: CGFloat = 44
+
+    var body: some View {
+        let long = width > space + 1 && space > 0
+        content
+            .lineLimit(1)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { space = $0 }
+            .overlay(alignment: .leading) {
+                HStack(spacing: gap) {
+                    content.fixedSize().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                    if long { content.fixedSize().accessibilityHidden(true) }
+                }
+                .keyframeAnimator(initialValue: CGFloat(0), repeating: long && !still) { line, x in
+                    line.offset(x: x)
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        LinearKeyframe(CGFloat(0), duration: 3)
+                        LinearKeyframe(-(width + gap), duration: max(1, (width + gap) / 32))
+                    }
+                }
+                .id(long ? width : 0)
+            }
+            .mask {
+                LinearGradient(stops: [.init(color: .black, location: long ? 0.88 : 1), .init(color: long ? .clear : .black, location: 1)], startPoint: .leading, endPoint: .trailing)
+            }
+    }
+}
+
+/// Swiping a song's name skips, and the next name slides in behind it.
+struct SongSwipe: ViewModifier {
+    @Environment(Player.self) private var player
+    @State private var pulled: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        ZStack {
+            content
+                .id(player.track?.videoId)
+                .transition(.push(from: player.forward ? .trailing : .leading))
+        }
+        .animation(.spring(duration: 0.4), value: player.track?.videoId)
+        .offset(x: pulled)
+        .clipped()
+        .contentShape(.rect)
+        .highPriorityGesture(DragGesture(minimumDistance: 15).onChanged { drag in
+            if abs(drag.translation.width) > abs(drag.translation.height) { pulled = drag.translation.width }
+        }.onEnded { drag in
+            let far = drag.predictedEndTranslation.width
+            if pulled != 0, far < -120 { player.next() } else if pulled != 0, far > 120 { player.back() }
+            withAnimation(.spring(duration: 0.35)) { pulled = 0 }
+        })
+    }
+}
+
+/// The cover's colours, blurred and slowly turning.
+private struct Backdrop: View {
+    var url: String?
+    @State private var turning = false
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        GeometryReader { screen in
+            // Blurred small and scaled up, which costs a fraction of blurring the screen.
+            let side = hypot(screen.size.width, screen.size.height) / 6
+            ZStack { Picture(url: url, pixels: 120).id(url).transition(.opacity) }
+                .frame(width: side, height: side)
+                .animation(.easeInOut(duration: 0.8), value: url)
+                .rotationEffect(.degrees(turning ? 360 : 0))
+                .animation(.linear(duration: 80).repeatForever(autoreverses: false), value: turning)
+                .blur(radius: 14)
+                .scaleEffect(6.6)
+                .position(x: screen.size.width / 2, y: screen.size.height / 2)
+        }
+        .saturation(1.3)
+        .overlay(LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+        .background(.black)
+        .clipped()
+        .ignoresSafeArea()
+        .onAppear { turning = !still }
+    }
+}
+
+// MARK: - Position and volume
+
+/// The one bar behind both sliders. It swells while held, and moves from
+/// where it was: touching it alone doesn't jump.
+private struct Bar: View {
+    /// 0 to 1.
+    var value: Double
+    @Binding var held: Double?
+    var moved: @MainActor (Double) -> Void = { _ in }
+    var released: @MainActor (Double) -> Void = { _ in }
+    @State private var start = 0.0
+    @State private var width: CGFloat = 1
+    /// Also turns false when the system takes the touch away.
+    @GestureState private var touching = false
+
+    var body: some View {
+        let full = min(1, max(0, held ?? value))
+        Capsule()
+            .fill(.white.opacity(0.22))
+            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(held == nil ? 0.62 : 1)).frame(width: width * full) }
+            .clipShape(.capsule)
+            .frame(height: held == nil ? 7 : 14)
+            .scaleEffect(x: held == nil ? 1 : 1.03)
+            .animation(.spring(duration: 0.3, bounce: 0.2), value: held == nil)
+            .frame(height: 30)
+            .contentShape(.rect)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
+            .gesture(DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }.onChanged { drag in
+                if held == nil { start = value }
+                let new = min(1, max(0, start + drag.translation.width / width))
+                held = new
+                if drag.translation.width != 0 { moved(new) }
+            })
+            .onChange(of: touching) {
+                guard !touching, let last = held else { return }
+                if abs(last - start) > 0.0001 { released(last) }
+                held = nil
+            }
     }
 }
 
 private struct Scrubber: View {
     @Environment(Player.self) private var player
-    @State private var dragged: Double?
-    /// Where the song was when the drag began.
-    @State private var start = 0.0
-    @State private var width: CGFloat = 1
+    @State private var held: Double?
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.2)) { context in
             let duration = max(player.duration, 1)
-            let position = dragged ?? player.position(at: context.date)
-            VStack(spacing: 7) {
-                Capsule()
-                    .fill(.white.opacity(0.25))
-                    .overlay(alignment: .leading) {
-                        Rectangle().fill(.white.opacity(dragged == nil ? 0.7 : 1)).frame(width: width * min(1, position / duration))
-                    }
-                    .clipShape(.capsule)
-                    .frame(height: dragged == nil ? 7 : 13)
-                    .frame(height: 22)
-                    .contentShape(.rect)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
-                    .gesture(DragGesture(minimumDistance: 1).onChanged { drag in
-                        // Moves from where it was, as Apple's does: touching the bar alone doesn't jump.
-                        if dragged == nil { start = player.position() }
-                        dragged = min(max(0, start + drag.translation.width / width * duration), duration)
-                    }.onEnded { _ in
-                        if let dragged { player.seek(to: dragged) }
-                        dragged = nil
-                    })
+            let position = held.map { $0 * duration } ?? player.position(at: context.date)
+            VStack(spacing: 0) {
+                Bar(value: position / duration, held: $held, released: { player.seek(to: $0 * duration) })
                 HStack {
                     Text(time(position))
                     Spacer()
-                    Text("-" + time(max(0, player.duration - position)))
+                    Text("\u{2212}" + time(max(0, player.duration - position)))
                 }
-                .font(.caption.weight(.medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
-                .opacity(0.6)
+                .opacity(held == nil ? 0.45 : 0.9)
             }
-            .animation(.spring(duration: 0.25), value: dragged == nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Position")
             .accessibilityValue("\(time(position)) of \(time(player.duration))")
@@ -201,22 +399,61 @@ private struct Scrubber: View {
     }
 }
 
-/// The phone's own volume: apps may only change it through this control.
-private struct VolumeSlider: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView {
-        let view = MPVolumeView()
-        view.tintColor = UIColor(white: 1, alpha: 0.7)
-        return view
+/// The phone's volume. Apps may only change it through the system's own
+/// slider, so that one sits unseen behind ours and is moved along.
+@MainActor @Observable
+private final class Volume {
+    static let shared = Volume()
+    private(set) var level = Double(AVAudioSession.sharedInstance().outputVolume)
+    @ObservationIgnored let system = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 200, height: 30))
+    @ObservationIgnored private var watch: NSKeyValueObservation?
+
+    private init() {
+        watch = AVAudioSession.sharedInstance().observe(\.outputVolume, options: .new) { _, change in
+            guard let new = change.newValue else { return }
+            Task { @MainActor in Volume.shared.level = Double(new) }
+        }
     }
 
+    func set(_ new: Double) {
+        level = new
+        guard let slider = system.subviews.lazy.compactMap({ $0 as? UISlider }).first else { return }
+        slider.setValue(Float(new), animated: false)
+        slider.sendActions(for: .valueChanged)
+    }
+}
+
+private struct VolumeRow: View {
+    @State private var held: Double?
+    private let volume = Volume.shared
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "speaker.fill")
+            Bar(value: volume.level, held: $held, moved: volume.set)
+            Image(systemName: "speaker.wave.3.fill")
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.white.opacity(held == nil ? 0.62 : 1))
+        .background { SystemVolume().frame(width: 200, height: 30).opacity(0.011).allowsHitTesting(false).accessibilityHidden(true) }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Volume")
+        .accessibilityIdentifier("volume")
+        .accessibilityValue(volume.level.formatted(.percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { volume.set(min(1, max(0, volume.level + ($0 == .increment ? 0.0625 : -0.0625)))) }
+    }
+}
+
+private struct SystemVolume: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView { Volume.shared.system }
     func updateUIView(_ view: MPVolumeView, context: Context) {}
 }
 
 private struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.tintColor = .white
-        view.activeTintColor = .white
+        view.tintColor = .clear
+        view.activeTintColor = .clear
         return view
     }
 
@@ -226,145 +463,255 @@ private struct RoutePicker: UIViewRepresentable {
 // MARK: - Lyrics
 
 struct LyricsView: View {
+    @Binding var controls: Bool
+    @Binding var touched: Date
     @Environment(Player.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var current: Int?
     /// While the listener scrolls, the lyrics hold still and lose their blur.
-    @State private var browsingUntil = Date.distantPast
+    @State private var browsing = false
+    @State private var dragging = false
+    @State private var scroll = ScrollPosition(edge: .top)
+    @State private var glide = Glide()
+    @State private var places = Places()
+    /// How far from the top the sung line rests.
+    private let rest: CGFloat = 60
+
+    /// Where things are; nothing has to redraw when it changes.
+    private final class Places {
+        var tops: [Int: CGFloat] = [:]
+        var offset: CGFloat = 0
+        var browsingUntil = Date.distantPast
+    }
 
     var body: some View {
         if let lyrics = player.lyrics {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 26) {
-                        ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
-                            Button { player.seek(to: line.start / 1000) } label: { LineView(line: line, active: !lyrics.synced || i == current) }
-                                .buttonStyle(.plain)
-                                .disabled(!lyrics.synced)
-                                .blur(radius: blur(i, lyrics))
-                                .id(i)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
+                        let active = !lyrics.synced || i == current
+                        Button {
+                            player.seek(to: line.start / 1000)
+                            places.browsingUntil = .distantPast
+                            reveal()
+                        } label: {
+                            LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
+                                     active: active, passed: i < current ?? 0, dim: browsing ? 0.5 : 0.28)
                         }
-                        Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5)
+                        .buttonStyle(.plain)
+                        .disabled(!lyrics.synced)
+                        .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(abs(i - (current ?? 0))) * 0.8))
+                        .modifier(Trailing(line: i, glide: glide))
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("lyrics")).minY } action: { places.tops[i] = $0 }
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.vertical, 40)
+                    Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5)
                 }
-                .scrollIndicators(.hidden)
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.08), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
-                .onScrollPhaseChange { _, phase in if phase == .interacting { browsingUntil = .now + 4 } }
-                .task(id: player.track?.videoId) {
-                    guard lyrics.synced else { return }
-                    while !Task.isCancelled {
-                        let now = player.position() * 1000
-                        let new = lyrics.lines.lastIndex { $0.start <= now }
-                        if new != current {
-                            withAnimation(.spring(duration: 0.5)) {
-                                current = new
-                                if browsingUntil < .now { scroll.scrollTo(new ?? 0, anchor: UnitPoint(x: 0, y: 0.25)) }
-                            }
-                        }
-                        try? await Task.sleep(for: .milliseconds(50))
-                    }
-                }
+                .padding(.horizontal, 32)
+                .padding(.top, rest)
+                // Room for the last line to reach its place.
+                .padding(.bottom, lyrics.synced ? 460 : 60)
+                .coordinateSpace(.named("lyrics"))
+                .contentShape(.rect)
+                .onTapGesture(perform: reveal)
             }
+            .scrollPosition($scroll)
+            .scrollIndicators(.hidden)
+            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1), .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
+                                 startPoint: .top, endPoint: .bottom))
+            .onScrollPhaseChange { _, phase in
+                dragging = phase == .interacting
+                guard dragging else { return }
+                places.browsingUntil = .now + 4
+                withAnimation(.easeOut(duration: 0.3)) { browsing = true }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { old, new in
+                places.offset = new
+                // Reading on puts the controls away, going back brings them.
+                guard dragging, abs(new - old) > 3 else { return }
+                if new < old { reveal() } else if controls, !voiceOver { withAnimation(.spring(duration: 0.4)) { controls = false } }
+            }
+            .task { if lyrics.synced { await follow(lyrics) } }
             .accessibilityIdentifier("lyrics")
         } else if player.lyricsLoading {
-            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Nobody has written down this song's words yet."))
         }
     }
 
-    private func blur(_ i: Int, _ lyrics: Lyrics) -> CGFloat {
-        guard lyrics.synced, browsingUntil < .now else { return 0 }
-        return min(4, CGFloat(abs(i - (current ?? 0))) * 0.9)
+    private func reveal() {
+        touched = .now
+        if !controls { withAnimation(.spring(duration: 0.4)) { controls = true } }
+    }
+
+    private func follow(_ lyrics: Lyrics) async {
+        while !Task.isCancelled {
+            let now = player.position() * 1000
+            let new = lyrics.lines.lastIndex { $0.start <= now }
+            let changed = new != current
+            if changed { withAnimation(.easeInOut(duration: 0.35)) { current = new } }
+            if browsing, !dragging, places.browsingUntil < .now {
+                withAnimation(.easeOut(duration: 0.3)) { browsing = false }
+                bring(new ?? 0)
+            } else if changed, !browsing {
+                bring(new ?? 0)
+            }
+            if controls, player.playing, !voiceOver, touched + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Scrolls at once, but every line starts from where it was and follows a little after the one above.
+    private func bring(_ line: Int) {
+        guard let top = places.tops[line] else { return }
+        let target = max(0, top - rest)
+        let distance = target - places.offset
+        guard abs(distance) > 1 else { return }
+        if still || abs(distance) > 1000 {
+            withAnimation(.spring(duration: 0.5)) { scroll.scrollTo(y: target) }
+        } else {
+            glide = Glide(count: glide.count + 1, distance: distance, line: line)
+            scroll.scrollTo(y: target)
+        }
+    }
+}
+
+private struct Glide: Equatable {
+    var count = 0
+    var distance: CGFloat = 0
+    /// The line being brought up.
+    var line = 0
+}
+
+private struct Trailing: ViewModifier {
+    var line: Int
+    var glide: Glide
+
+    func body(content: Content) -> some View {
+        let delay = Double(min(9, max(0, line - glide.line))) * 0.05
+        content.keyframeAnimator(initialValue: 0.0, trigger: glide.count) { row, y in
+            row.offset(y: y)
+        } keyframes: { _ in
+            KeyframeTrack {
+                MoveKeyframe(Double(glide.distance))
+                LinearKeyframe(Double(glide.distance), duration: max(0.001, delay))
+                SpringKeyframe(0.0, duration: 0.7, spring: .init(duration: 0.55, bounce: 0.12))
+            }
+        }
     }
 }
 
 private struct LineView: View {
     var line: LyricLine
+    /// When the next line starts.
+    var until: Double
     var active: Bool
+    var passed: Bool
+    var dim: Double
     @Environment(Player.self) private var player
 
     var body: some View {
-        VStack(alignment: line.trailing ? .trailing : .leading, spacing: 6) {
+        TimelineView(.animation(paused: !active)) { context in
+            // The words are one text whatever is being sung, so they can't move or wrap differently.
+            let now = active ? player.position(at: context.date) * 1000 : passed ? .infinity : -.infinity
             if line.text.isEmpty {
-                Image(systemName: "ellipsis").symbolEffect(.variableColor.iterative, isActive: active).accessibilityLabel("Instrumental")
-            } else if active, !line.words.isEmpty {
-                TimelineView(.animation) { context in
-                    let now = player.position(at: context.date) * 1000
-                    FlowLayout(spacing: 8, trailing: line.trailing) {
-                        ForEach(Array(line.words.enumerated()), id: \.offset) { WordView(word: $1, now: now) }
-                    }
-                }
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(line.text)
+                dots(now)
             } else {
-                Text(line.text)
+                VStack(alignment: line.trailing ? .trailing : .leading, spacing: 4) {
+                    words.textRenderer(Singing(now: now, lit: active ? 1 : 0, dim: dim))
+                    if let background = line.background { Text(background).font(.title3.bold()).opacity(active ? 0.7 : dim) }
+                }
             }
-            if let background = line.background { Text(background).font(.title3.bold()).opacity(0.7) }
         }
-        .font(.system(size: 32, weight: .bold))
+        .font(.system(size: 34, weight: .bold))
         .multilineTextAlignment(line.trailing ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: line.trailing ? .trailing : .leading)
-        .opacity(active ? 1 : 0.35)
+        // Leaves the other singer's side free.
+        .padding(line.trailing ? .leading : .trailing, 24)
+        .scaleEffect(active ? 1 : 0.98, anchor: line.trailing ? .trailing : .leading)
         .contentShape(.rect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text.isEmpty ? "Instrumental" : line.text)
     }
-}
 
-/// One word, filling from left to right while it's sung.
-private struct WordView: View {
-    var word: LyricWord
-    var now: Double
-
-    var body: some View {
-        let sung = min(1, max(0, (now - word.start) / max(1, word.end - word.start)))
-        let text = Text(word.text.trimmingCharacters(in: .whitespaces))
-        text.opacity(0.35)
-            .overlay {
-                text.mask {
-                    // A soft edge a fifth of the word wide.
-                    LinearGradient(stops: [.init(color: .black, location: sung * 1.2 - 0.2), .init(color: .clear, location: sung * 1.2)], startPoint: .leading, endPoint: .trailing)
-                }
-            }
-            .offset(y: sung > 0 ? -2 : 0)
-            .animation(.easeOut(duration: 0.3), value: sung > 0)
-    }
-}
-
-/// Words side by side, wrapped like text.
-private struct FlowLayout: Layout {
-    var spacing: CGFloat
-    var trailing: Bool
-
-    private func rows(_ width: CGFloat, _ views: Subviews) -> [(range: Range<Int>, size: CGSize)] {
-        var rows: [(range: Range<Int>, size: CGSize)] = []
-        for i in views.indices {
-            let size = views[i].sizeThatFits(ProposedViewSize(width: width, height: nil))
-            if let last = rows.last, last.size.width + spacing + size.width <= width {
-                rows[rows.count - 1] = (last.range.lowerBound..<i + 1, CGSize(width: last.size.width + spacing + size.width, height: max(last.size.height, size.height)))
-            } else {
-                rows.append((i..<i + 1, size))
+    /// Three dots light up one after another until the singing starts.
+    private func dots(_ now: Double) -> some View {
+        let done = min(1, max(0, (now - line.start) / max(1, until - line.start)))
+        let breath = active ? 1 + 0.08 * sin(now / 1000 * .pi / 1.6) : 0.6
+        return HStack(spacing: 10) {
+            ForEach(0..<3, id: \.self) { i in
+                Circle().frame(width: 13, height: 13).opacity(0.25 + 0.75 * min(1, max(0, done * 3 - Double(i))))
             }
         }
-        return rows
+        .scaleEffect(breath, anchor: .leading)
+        .frame(height: 40)
+        .opacity(active ? 1 : 0)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let rows = rows(proposal.width ?? .infinity, subviews)
-        return CGSize(width: proposal.width ?? rows.map(\.size.width).max() ?? 0, height: rows.map(\.size.height).reduce(0, +))
+    /// The line cut at its words, each piece knowing when it's sung.
+    private var words: Text {
+        var rest = line.text[...]
+        var out = Text(verbatim: "")
+        for (i, word) in line.words.enumerated() {
+            guard let found = rest.range(of: word.text.trimmingCharacters(in: .whitespaces)) else { continue }
+            var end = i + 1 < line.words.count ? found.upperBound : rest.endIndex
+            // Spaces and commas go with the word before them.
+            if i + 1 < line.words.count, let next = rest.range(of: line.words[i + 1].text.trimmingCharacters(in: .whitespaces), range: found.upperBound..<rest.endIndex) { end = next.lowerBound }
+            out = out + Text(verbatim: String(rest[..<end])).customAttribute(WordTime(start: word.start, end: word.end))
+            rest = rest[end...]
+        }
+        return rest.isEmpty ? out : out + Text(verbatim: String(rest))
+    }
+}
+
+private struct WordTime: TextAttribute {
+    var start: Double
+    var end: Double
+}
+
+/// Draws a lyric line with its words filling from left to right as they are sung.
+private struct Singing: TextRenderer {
+    /// In milliseconds.
+    var now: Double
+    /// 1 on the line being sung, 0 on the others.
+    var lit: Double
+    var dim: Double
+
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(lit, dim) }
+        set { (lit, dim) = (newValue.first, newValue.second) }
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var y = bounds.minY
-        for row in rows(bounds.width, subviews) {
-            var x = trailing ? bounds.maxX - row.size.width : bounds.minX
-            for i in row.range {
-                let size = subviews[i].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-                x += size.width + spacing
+    var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                let word = run[WordTime.self]
+                let length = word.map { max(1, $0.end - $0.start) } ?? 1
+                let sung = word.map { min(1, max(0, (now - $0.start) / length)) } ?? 1
+                var under = context
+                // Sung words sit a touch higher.
+                if word != nil { under.translateBy(x: 0, y: -2 * min(1, sung * 3) * lit) }
+                var over = under
+                under.opacity = dim
+                under.draw(run)
+                guard sung > 0, lit > 0 else { continue }
+                over.opacity = lit
+                // A long held word glows.
+                if length > 1200, sung < 1 { over.addFilter(.shadow(color: .white.opacity(0.6 * sin(sung * .pi)), radius: 8)) }
+                if sung < 1 {
+                    let box = run.typographicBounds.rect
+                    let soft = min(36, box.width * 0.5)
+                    let edge = box.minX + (box.width + soft) * sung
+                    over.clipToLayer { mask in
+                        mask.fill(Path(box.insetBy(dx: -12, dy: -12)),
+                                  with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: edge - soft, y: 0), endPoint: CGPoint(x: edge, y: 0)))
+                    }
+                }
+                over.draw(run)
             }
-            y += row.size.height
         }
     }
 }
@@ -381,34 +728,38 @@ struct QueueView: View {
                 mode("Repeat", player.state.repeat == "one" ? "repeat.1" : "repeat", player.state.repeat != "off", player.cycleRepeat)
                 mode("AutoPlay", "infinity", player.state.autoplay, player.toggleAutoplay)
             }
-            .padding(.horizontal, 28)
+            .padding(.horizontal, 32)
+            ScrollViewReader { scroll in
             List {
                 if !player.history.isEmpty {
                     Section {
                         ForEach(player.history.suffix(20)) { row($0) }
                     } header: {
-                        Text("History").font(.headline).foregroundStyle(.white).textCase(nil).padding(.leading, 12)
+                        Text("History").font(.headline).foregroundStyle(.white).textCase(nil).padding(.leading, 16)
                     }
                     .listRowBackground(Color.clear)
                 }
                 Section {
+                    VStack(alignment: .leading) {
+                        Text("Continue Playing").font(.headline)
+                        if let from = player.upcoming.first?.source?.title { Text("From \(from)").font(.footnote).opacity(0.65) }
+                    }
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 32, bottom: 4, trailing: 32))
+                    .id("next")
                     ForEach(player.upcoming) { row($0, movable: true) }
                         .onMove { from, to in if let first = from.first { player.move(first, to: to) } }
                         .onDelete { $0.map { player.upcoming[$0] }.forEach(player.remove) }
-                } header: {
-                    VStack(alignment: .leading) {
-                        Text("Continue Playing").font(.headline).foregroundStyle(.white)
-                        if let from = player.upcoming.first?.source?.title { Text("From \(from)").font(.footnote) }
-                    }
-                    .textCase(nil)
-                    .padding(.leading, 12)
                 }
                 .listRowBackground(Color.clear)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .defaultScrollAnchor(.top)
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            // What played before waits above, a pull away.
+            .onAppear { scroll.scrollTo("next", anchor: .top) }
             .accessibilityIdentifier("queue")
+            }
         }
     }
 
@@ -427,9 +778,12 @@ struct QueueView: View {
     private func row(_ entry: QueueEntry, movable: Bool = false) -> some View {
         Button { player.jump(to: entry) } label: {
             HStack(spacing: 12) {
-                Artwork(url: entry.track.thumbnail, size: 46, radius: 6)
+                Artwork(url: entry.track.thumbnail, size: 48, radius: 5)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(entry.track.title)
+                    HStack(spacing: 5) {
+                        Text(entry.track.title)
+                        if entry.track.explicit { ExplicitBadge() }
+                    }
                     Text(entry.track.artistLine).font(.footnote).opacity(0.65)
                 }
                 .lineLimit(1)
@@ -438,7 +792,7 @@ struct QueueView: View {
             }
             .contentShape(.rect)
         }
-        .listRowSeparatorTint(.white.opacity(0.15))
-        .listRowInsets(EdgeInsets(top: 6, leading: 28, bottom: 6, trailing: 28))
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 5, leading: 32, bottom: 5, trailing: 32))
     }
 }

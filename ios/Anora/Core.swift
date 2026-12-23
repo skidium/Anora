@@ -172,6 +172,7 @@ struct ArtistPage: Codable {
     var description: String?
     var heroImage: String?
     var topSongs: [Track]
+    var topSongsSeeAll: BrowseLink?
     var shelves: [Shelf]
 }
 

@@ -6,11 +6,20 @@ import SwiftUI
 /// Control Center, headphones and interruptions.
 @MainActor @Observable
 final class Player {
+    struct Output {
+        var name: String
+        var icon: String
+    }
+
     private(set) var state = PlayerState()
     private(set) var queue: [QueueEntry] = []
     private(set) var queueIndex = -1
     private(set) var lyrics: Lyrics?
     private(set) var lyricsLoading = false
+    /// The Bluetooth or AirPlay device playing, if not the phone itself.
+    private(set) var output: Output?
+    /// Which way the last skip went, for the name to slide along.
+    private(set) var forward = true
     /// Shown once as an alert.
     var problem: String?
 
@@ -90,8 +99,14 @@ final class Player {
     }
 
     func toggle() { playing ? pause() : resume() }
-    func next() { begin(Command(cmd: "next")) }
-    func back() { begin(Command(cmd: "back")) }
+    func next() {
+        forward = true
+        begin(Command(cmd: "next"))
+    }
+    func back() {
+        forward = false
+        begin(Command(cmd: "back"))
+    }
     func jump(to entry: QueueEntry) { edit(entry) { Command(cmd: "jump", index: $0) } }
     func remove(_ entry: QueueEntry) { edit(entry) { Command(cmd: "remove", index: $0) } }
 
@@ -243,7 +258,20 @@ final class Player {
         center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             // Headphones pulled out: stop, as every player does.
             let unplugged = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
-            Task { @MainActor in if unplugged, let self, self.playing { self.pause() } }
+            Task { @MainActor in
+                self?.readOutput()
+                if unplugged, let self, self.playing { self.pause() }
+            }
+        }
+        readOutput()
+    }
+
+    private func readOutput() {
+        let port = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        switch port?.portType {
+        case .airPlay: output = Output(name: port?.portName ?? "", icon: "airplay.audio")
+        case .bluetoothA2DP, .bluetoothLE, .bluetoothHFP: output = Output(name: port?.portName ?? "", icon: "headphones")
+        default: output = nil
         }
     }
 

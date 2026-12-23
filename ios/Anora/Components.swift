@@ -12,7 +12,8 @@ enum ImageLoader {
         let size = [60, 120, 226, 544, 1200].first { CGFloat($0) >= pixels } ?? 1200
         var base = url
         if let cut = url.lastIndex(of: "="), !url[cut...].contains("/") { base = String(url[..<cut]) }
-        return "\(base)=w\(size)-h\(size)-l90-rj"
+        // "p" crops to a square; without it an artist's wide picture comes back low.
+        return "\(base)=w\(size)-h\(size)\(size == 1200 ? "-p" : "")-l90-rj"
     }
 
     static func cached(_ url: String, pixels: CGFloat) -> UIImage? {
@@ -118,20 +119,27 @@ struct TrackMenu: View {
 
     var body: some View {
         let saved = library.has(track)
-        Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "minus.circle" : "plus") { library.toggle(track) }
-        Divider()
+        ControlGroup {
+            Button(saved ? "Remove" : "Add", systemImage: saved ? "minus.circle.fill" : "plus.circle.fill") { library.toggle(track) }
+            if let link = URL(string: "https://music.youtube.com/watch?v=\(track.videoId)") {
+                ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up.fill") }
+            }
+        }
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue([track], next: true) }
         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
         Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
         Divider()
-        if let link = URL(string: "https://music.youtube.com/watch?v=\(track.videoId)") {
-            ShareLink("Share Song", item: link)
-        }
         if let id = track.album?.id {
-            Button("Go to Album", systemImage: "square.stack") { router.open(.album(id)) }
+            Button { router.open(.album(id)) } label: {
+                Label("Go to Album", systemImage: "square.stack")
+                if let name = track.album?.name { Text(name) }
+            }
         }
         if let artist = track.artists.first {
-            Button("Go to Artist", systemImage: "music.microphone") { router.open(.artist(artist.id ?? "name:\(artist.name)")) }
+            Button { router.open(.artist(artist.id ?? "name:\(artist.name)")) } label: {
+                Label("Go to Artist", systemImage: "music.microphone")
+                Text(track.artistLine)
+            }
         }
     }
 }

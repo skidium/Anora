@@ -122,13 +122,12 @@ struct MiniPlayer: View {
                 HStack(spacing: 10) {
                     Artwork(url: player.track?.thumbnail, size: 32, radius: 6)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(player.track?.title ?? "Not Playing").font(.subheadline.weight(.medium))
-                        if placement != .inline, let track = player.track, !track.artistLine.isEmpty {
-                            Text(track.artistLine).font(.caption).foregroundStyle(.secondary)
-                        }
+                        Text(player.track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
+                        if let track = player.track, !track.artistLine.isEmpty { Text(track.artistLine).font(.caption) }
                     }
                     .lineLimit(1)
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .modifier(SongSwipe())
                 }
                 .contentShape(.rect)
             }
@@ -138,7 +137,7 @@ struct MiniPlayer: View {
                 .font(.title3)
                 .contentTransition(.symbolEffect(.replace))
             if placement != .inline {
-                Button("Next", systemImage: "forward.fill", action: player.next).font(.title3)
+                SkipButton(name: "Next", size: 15, action: player.next)
             }
         }
         .labelStyle(.iconOnly)
