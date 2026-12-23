@@ -25,6 +25,10 @@ pub fn describe(err: ureq::Error) -> anyhow::Error {
     match err {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
+            // Google's "Sorry…" page: it's the connection it refuses, not the request.
+            if body.contains("automated queries") {
+                return anyhow::anyhow!("HTTP {code}: Google is refusing requests from this internet connection for now. Try again later or on another connection.");
+            }
             let snippet: String = body.chars().take(300).collect();
             anyhow::anyhow!("HTTP {code}: {snippet}")
         }

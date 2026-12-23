@@ -269,6 +269,8 @@ struct LyricLine: Codable, Hashable {
     var words: [LyricWord]
     var background: Adlib?
     var trailing: Bool
+    /// The first line still lit while this one is sung: itself, unless singers overlap.
+    var litFrom: Int
 }
 
 struct Lyrics: Codable {

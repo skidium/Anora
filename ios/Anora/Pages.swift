@@ -206,8 +206,8 @@ struct SearchView: View {
                 results = nil
                 return
             }
-            // Wait for a pause in the typing.
-            try? await Task.sleep(for: .milliseconds(350))
+            // Wait for a pause in the typing: Google blocks connections that search too often.
+            try? await Task.sleep(for: .milliseconds(700))
             guard !Task.isCancelled else { return }
             do {
                 let new: SearchResults = try await Core.page(Command(cmd: "search", q: q))

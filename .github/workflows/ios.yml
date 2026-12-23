@@ -61,6 +61,9 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: film, path: film.mp4 }
+      # The test run only names what failed, not why.
+      - if: failure()
+        run: xcrun xcresulttool get test-results summary --path result.xcresult
       - if: always()
         run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots
       - if: always()

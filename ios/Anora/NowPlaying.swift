@@ -719,7 +719,7 @@ struct LyricsView: View {
 
     /// Where things are; nothing has to redraw when it changes.
     private final class Places {
-        /// Of the lines without their adlibs, which only the sung line shows.
+        /// Of the lines without their adlibs, which only the lit lines show.
         var heights: [Int: CGFloat] = [:]
         var offset: CGFloat = 0
         /// Where the last glide ends, unless the listener has scrolled since.
@@ -731,19 +731,20 @@ struct LyricsView: View {
         if let lyrics {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    let first = Self.first(current, lyrics)
                     ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
-                        let active = !lyrics.synced || i == current
+                        let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
                         Button {
                             player.seek(to: line.start / 1000)
                             places.browsingUntil = .distantPast
                             reveal()
                         } label: {
                             LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
-                                     active: active, passed: i < current ?? 0, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
+                                     active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
-                        .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(abs(i - (current ?? 0))) * 0.8))
+                        .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
                         .modifier(Trailing(line: i, glides: glides))
                     }
                     if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
@@ -828,6 +829,9 @@ struct LyricsView: View {
         }
     }
 
+    /// The first line lit, which is where the page rests.
+    private static func first(_ line: Int?, _ lyrics: Lyrics) -> Int { line.map { lyrics.lines[$0].litFrom } ?? 0 }
+
     private static func line(at time: Double, in starts: [Double]) -> Int? { starts.lastIndex { $0 <= time } }
 
     private func follow(_ lyrics: Lyrics) async {
@@ -856,7 +860,7 @@ struct LyricsView: View {
 
     /// False while the lines before it aren't laid out yet.
     private func bring(_ new: Int?, of lyrics: Lyrics, jump: Bool) -> Bool {
-        let line = new ?? 0
+        let line = Self.first(new, lyrics)
         // Counted up rather than measured: during a glide the lines are still on their way.
         var target: CGFloat? = line < built ? 0 : nil
         for i in 0..<line where !lyrics.lines[i].text.isEmpty { target = places.heights[i].flatMap { height in target.map { $0 + height } } }
@@ -947,8 +951,8 @@ private struct LineView: View {
                     Self.text(line.text, line.words).textRenderer(singing)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
                     if let adlib = line.background {
-                        // There only while its line is sung.
-                        Self.text(adlib.text, adlib.words).textRenderer(singing)
+                        // There only while its line is lit, and without its brackets.
+                        Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
@@ -983,6 +987,8 @@ private struct LineView: View {
         .frame(height: active ? 14 + Self.gap : 0, alignment: .top)
         .opacity(active ? 1 : 0)
     }
+
+    private static func bare(_ text: String) -> String { text.filter { !"()（）".contains($0) } }
 
     /// The line cut at its words, each piece knowing when it's sung.
     private static func text(_ line: String, _ words: [LyricWord]) -> Text {

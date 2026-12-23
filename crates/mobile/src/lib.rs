@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::{Context, Result};
 use model::{SearchResults, Track};
-use providers::lyrics::{Alignment, LyricLine, LyricsTrack};
+use providers::lyrics::{Alignment, LyricLine, LyricsTrack, line_end_ms};
 use providers::youtube::{SearchFilter, YouTube};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,7 +80,23 @@ fn words_json(l: &LyricLine) -> Vec<Value> {
     l.words.iter().map(|w| json!({ "start": w.start_ms, "end": w.end_ms, "text": w.text })).collect()
 }
 
-fn line_json(l: &LyricLine) -> Value {
+/// For each line, the first one still lit with it: Apple Music holds the page
+/// while singers overlap, until a line starts that the first no longer runs into.
+fn lit_from(lines: &[LyricLine]) -> Vec<usize> {
+    let mut first = 0;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            // Timings that touch by a hair are no overlap, and three lines still fit the screen.
+            let sung = |j: &usize| !lines[*j].is_gap() && line_end_ms(&lines[*j]).is_some_and(|end| end > line.time_ms + 100);
+            first = if line.is_gap() { i } else { (first.max(i.saturating_sub(2))..i).find(sung).unwrap_or(i) };
+            first
+        })
+        .collect()
+}
+
+fn line_json(l: &LyricLine, lit_from: usize) -> Value {
     json!({
         "start": l.time_ms,
         "end": l.has_known_end().then(|| l.end_ms()),
@@ -88,6 +104,7 @@ fn line_json(l: &LyricLine) -> Value {
         "words": words_json(l),
         "background": l.background.as_ref().map(|b| json!({ "text": b.text, "words": words_json(b) })),
         "trailing": l.alignment == Alignment::End,
+        "lit_from": lit_from,
     })
 }
 
@@ -102,7 +119,7 @@ fn lyrics(core: &Core, track: &Track) -> Value {
     };
     let settings = state::settings::Settings::default().lyrics;
     let found = providers::lyrics::lookup(core.yt.clone(), &q, &settings.enabled_sources(), settings.prefer_syllables, |_, _| {});
-    found.map_or(Value::Null, |r| json!({ "label": r.label, "synced": r.synced, "lines": r.lines.iter().map(line_json).collect::<Vec<_>>() }))
+    found.map_or(Value::Null, |r| json!({ "label": r.label, "synced": r.synced, "lines": r.lines.iter().zip(lit_from(&r.lines)).map(|(l, first)| line_json(l, first)).collect::<Vec<_>>() }))
 }
 
 fn run(core: &Arc<Core>, request: &str) -> Result<Value> {
@@ -191,7 +208,15 @@ mod tests {
         use providers::lyrics::LyricWord;
         let adlib = LyricLine::new(900, "(oh)").with_words(vec![LyricWord::new(900, 1200, "(oh)")]);
         let line = LyricLine { background: Some(Box::new(adlib)), ..LyricLine::new(100, "hey").with_words(vec![LyricWord::new(100, 800, "hey")]) };
-        assert_eq!(line_json(&line)["background"], json!({ "text": "(oh)", "words": [{ "start": 900, "end": 1200, "text": "(oh)" }] }));
+        assert_eq!(line_json(&line, 0)["background"], json!({ "text": "(oh)", "words": [{ "start": 900, "end": 1200, "text": "(oh)" }] }));
+    }
+
+    #[test]
+    fn overlapping_lines_stay_lit_together() {
+        let line = |start, end| LyricLine { sung_until_ms: Some(end), ..LyricLine::new(start, "la") };
+        // The second overlaps the first, the third only the second, the fifth touches the fourth.
+        let lines = [line(0, 2000), line(1500, 4000), line(3500, 5000), line(6000, 7050), line(7000, 8000), LyricLine::new(7500, ""), line(9000, 9500)];
+        assert_eq!(lit_from(&lines), [0, 0, 1, 3, 4, 5, 6]);
     }
 
     #[test]
