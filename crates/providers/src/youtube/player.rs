@@ -225,27 +225,25 @@ impl YouTube {
         if let Some(s) = self.cached_stream(video_id) {
             return Ok(s);
         }
-        let s = self.resolve_with(video_id, &CLIENTS)?;
+        let s = self.resolve_with(video_id)?;
         self.store_stream(video_id, &s);
         Ok(s)
     }
 
-    /// Bypasses the stream cache and tries clients starting at `skip_clients`
-    /// (used after googlevideo refused a URL with 401/403).
-    pub fn resolve_stream_fresh(&self, video_id: &str, skip_clients: usize) -> Result<ResolvedStream> {
+    /// Bypasses the stream cache (used after googlevideo refused a URL with
+    /// 401/403, with a renewed visitor id). VISIONOS stays first: ANDROID_VR's
+    /// URLs were refused past the song's start every time (2026-12-23).
+    pub fn resolve_stream_fresh(&self, video_id: &str) -> Result<ResolvedStream> {
         self.invalidate_stream(video_id);
-        let skip = skip_clients.min(CLIENTS.len() - 1);
-        let s = self.resolve_with(video_id, &CLIENTS[skip..])?;
-        self.store_stream(video_id, &s);
-        Ok(s)
+        self.resolve_stream(video_id)
     }
 
     /// Walks the clients until one answers with a playable audio URL.
-    fn resolve_with(&self, video_id: &str, clients: &[PlayerClient]) -> Result<ResolvedStream> {
+    fn resolve_with(&self, video_id: &str) -> Result<ResolvedStream> {
         let visitor = self.player_visitor()?;
         let mut last = String::from("No YouTube client would play this track");
         let mut permanent: Option<(String, bool)> = None;
-        for client in clients {
+        for client in &CLIENTS {
             let resp = match self.player_request(client, video_id, &visitor) {
                 Ok(r) => r,
                 Err(e) => {

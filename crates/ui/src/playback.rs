@@ -146,7 +146,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
         if stream_retry == 0 {
             yt.resolve_stream(id)
         } else {
-            yt.resolve_stream_fresh(id, (stream_retry - 1) as usize)
+            yt.resolve_stream_fresh(id)
         }
     };
     // Known audio songs (`video == Some(false)`) skip the `/next` round-trip
@@ -471,9 +471,8 @@ impl Anora {
     }
 
     fn on_unplayable(&mut self, message: String, play: bool, cx: &mut Context<Self>) {
-        // YouTube refusing a stream is about this session's visitor id or
-        // player client, not the song: retry with a fresh visitor id, then
-        // with the fallback client (ANDROID_VR), before giving up.
+        // YouTube refusing a stream is about this session's visitor id,
+        // not the song: retry twice with a fresh one before giving up.
         if message.contains("status 403") || message.contains("status 401") {
             if let Some(entry) = self.player.current().cloned() {
                 let attempts = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map(|(_, n)| *n).unwrap_or(0);

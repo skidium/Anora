@@ -320,7 +320,7 @@ impl Core {
     fn resolve(&self, track: &Track, attempt: usize) -> Result<(Option<Track>, TrackSpec)> {
         let song = if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
         let id = &song.as_ref().unwrap_or(track).video_id;
-        let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id, attempt - 1)? };
+        let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id)? };
         let spec = TrackSpec {
             key: String::new(),
             media: Media::Http { url: r.url, length: r.content_length },
