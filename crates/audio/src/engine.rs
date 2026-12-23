@@ -738,6 +738,7 @@ where
 }
 
 enum OutputCmd {
+    Run(bool),
     Stop,
 }
 
@@ -782,7 +783,12 @@ fn start_output(device_name: Option<String>, mixer_slot: Arc<Mutex<Option<Arc<Mu
             Ok((stream, rate, name)) => {
                 let _ = ready_tx.send(Ok((rate, name)));
                 // The stream lives as long as this thread.
-                let _ = cmd_rx.recv();
+                while let Ok(OutputCmd::Run(on)) = cmd_rx.recv() {
+                    let done = if on { stream.play().map_err(anyhow::Error::from) } else { stream.pause().map_err(anyhow::Error::from) };
+                    if let Err(e) = done {
+                        log::warn!("audio output, running {on}: {e}");
+                    }
+                }
                 drop(stream);
             }
             Err(e) => {
@@ -956,6 +962,14 @@ impl Engine {
 
     pub fn pause(&self) {
         self.with(|m| m.playing = false);
+    }
+
+    /// Lets the device rest while nothing plays. iOS takes an app whose output
+    /// runs for a playing one, silent or not.
+    pub fn run_output(&self, on: bool) {
+        if let Some(o) = self.output.lock().as_ref() {
+            let _ = o.cmd.send(OutputCmd::Run(on));
+        }
     }
 
     pub fn stop(&self) {

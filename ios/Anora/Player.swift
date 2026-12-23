@@ -22,6 +22,8 @@ final class Player {
     private(set) var output: Output?
     /// Which way the last skip went, for the name to slide along.
     private(set) var forward = true
+    /// When the song last changed.
+    @ObservationIgnored private(set) var changedAt = Date.distantPast
     /// Shown once as an alert.
     var problem: String?
 
@@ -31,7 +33,7 @@ final class Player {
     @ObservationIgnored private var outputLost = false
     @ObservationIgnored private var shownPosition = 0.0
     @ObservationIgnored private var artwork: (url: String, image: MPMediaItemArtwork)?
-    @ObservationIgnored var onSong: (Track) -> Void = { _ in }
+    @ObservationIgnored weak var library: Library?
 
     /// The play button follows the finger, not the network.
     var playing: Bool { state.wantPlay && state.status != "error" }
@@ -96,6 +98,8 @@ final class Player {
         sampled = position()
         state.wantPlay = false
         state.status = "paused"
+        // `refresh` sees no change after this, and the lock screen would go on counting.
+        showNowPlaying()
         send(Command(cmd: "pause"))
     }
 
@@ -164,6 +168,11 @@ final class Player {
         sampled = new.position
         sampledAt = .now
         new.position = 0
+        let changed = new.entryId != old.entryId || new.track?.videoId != old.track?.videoId
+        if changed {
+            changedAt = .now
+            if let track = new.track { loadLyrics(track) }
+        }
         if new.track != track { track = new.track }
         if new != old { state = new }
         if let error = new.error, error != old.error { problem = error }
@@ -178,12 +187,11 @@ final class Player {
                 }
             }
         }
-        if new.entryId != old.entryId || new.track?.videoId != old.track?.videoId, let track = new.track {
-            loadLyrics(track)
+        if changed, let track = new.track {
             Task {
                 // Home redraws for this, so not while the new name slides in.
                 try? await Task.sleep(for: .seconds(1))
-                onSong(track)
+                library?.played(track)
             }
         }
         let jumped = abs(sampled - shownPosition) > 2
@@ -196,7 +204,7 @@ final class Player {
         lyricsLoading = true
         Task {
             let found: Lyrics? = try? await Core.call(Command(cmd: "lyrics", track: track))
-            guard self.track?.videoId == track.videoId else { return }
+            guard state.track?.videoId == track.videoId else { return }
             lyrics = found
             lyricsLoading = false
         }
@@ -204,7 +212,11 @@ final class Player {
 
     // MARK: The system
 
+    /// The lock screen's star.
+    func showStar() { MPRemoteCommandCenter.shared().likeCommand.isActive = track.map { library?.has($0) ?? false } ?? false }
+
     private func showNowPlaying() {
+        showStar()
         let center = MPNowPlayingInfoCenter.default()
         guard let track else {
             center.nowPlayingInfo = nil
@@ -213,6 +225,7 @@ final class Player {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artistLine,
+            MPMediaItemPropertyIsExplicit: track.explicit,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position(),
             MPNowPlayingInfoPropertyPlaybackRate: state.status == "playing" ? 1.0 : 0.0,
         ]
@@ -251,6 +264,11 @@ final class Player {
         on(remote.togglePlayPauseCommand) { p, _ in p.toggle() }
         on(remote.nextTrackCommand) { p, _ in p.next() }
         on(remote.previousTrackCommand) { p, _ in p.back() }
+        remote.likeCommand.localizedTitle = "Favourite"
+        on(remote.likeCommand) { p, _ in
+            if let track = p.track { p.library?.toggle(track) }
+            p.showStar()
+        }
         on(remote.changePlaybackPositionCommand) { p, event in
             if let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime { p.seek(to: to) }
         }

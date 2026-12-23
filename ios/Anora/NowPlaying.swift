@@ -157,10 +157,11 @@ struct NowPlayingView: View {
             Group {
                 switch panel {
                 case .none: EmptyView()
-                case .lyrics: LyricsView(controls: $controls).id(player.track?.videoId)
+                case .lyrics: LyricsView(lyrics: player.lyrics, loading: player.lyricsLoading, controls: $controls).id(player.track?.videoId).transition(.opacity)
                 case .queue: QueueView()
                 }
             }
+            .animation(.easeOut(duration: 0.3), value: player.track?.videoId)
             .padding(.top, 86)
             .opacity(folded ? 0 : 1)
             .transition(.opacity)
@@ -658,16 +659,21 @@ private struct RoutePicker: UIViewRepresentable {
 // MARK: - Lyrics
 
 struct LyricsView: View {
+    /// Handed in, so a view on its way out keeps the words it had.
+    var lyrics: Lyrics?
+    var loading: Bool
     @Binding var controls: Bool
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var current: Int?
+    /// How many lines are built: a whole song at once would hold up the screen.
+    @State private var built = 0
     /// While the listener scrolls, the lyrics hold still and lose their blur.
     @State private var browsing = false
     @State private var dragging = false
     @State private var scroll = ScrollPosition(edge: .top)
-    @State private var glide = Glide()
+    @State private var glides: [Glide] = []
     @State private var places = Places()
     /// How far from the top the sung line rests.
     private let rest: CGFloat = 60
@@ -680,10 +686,10 @@ struct LyricsView: View {
     }
 
     var body: some View {
-        if let lyrics = player.lyrics {
+        if let lyrics {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { i, line in
+                    ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
                         let active = !lyrics.synced || i == current
                         Button {
                             player.seek(to: line.start / 1000)
@@ -696,11 +702,12 @@ struct LyricsView: View {
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
                         .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(abs(i - (current ?? 0))) * 0.8))
-                        .modifier(Trailing(line: i, glide: glide))
+                        .modifier(Trailing(line: i, glides: glides))
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("lyrics")).minY } action: { places.tops[i] = $0 }
                     }
-                    Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5)
+                    if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 32)
                 .padding(.top, rest)
                 // Room for the last line to reach its place.
@@ -713,6 +720,8 @@ struct LyricsView: View {
             .scrollIndicators(.hidden)
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1), .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
+            .opacity(built > 0 ? 1 : 0)
+            .animation(.easeOut(duration: 0.35), value: built > 0)
             .onScrollPhaseChange { _, phase in
                 dragging = phase == .interacting
                 guard dragging else { return }
@@ -725,73 +734,127 @@ struct LyricsView: View {
                 guard dragging, abs(new - old) > 3 else { return }
                 if new < old { reveal() } else if controls, !voiceOver { withAnimation(.spring(duration: 0.4)) { controls = false } }
             }
-            .task { if lyrics.synced { await follow(lyrics) } }
+            .task {
+                await build(lyrics)
+                if lyrics.synced { await follow(lyrics) }
+            }
             .accessibilityIdentifier("lyrics")
-        } else if player.lyricsLoading {
-            ProgressView().tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if loading {
+            Waiting()
         } else {
             ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Nobody has written down this song's words yet."))
         }
     }
 
-    private func reveal() {
-        Touch.last = .now
-        if !controls { withAnimation(.spring(duration: 0.4)) { controls = true } }
+    /// Shows only when the words take a while; most are here sooner.
+    private struct Waiting: View {
+        @State private var late = false
+
+        var body: some View {
+            ProgressView().tint(.white).opacity(late ? 1 : 0).frame(maxWidth: .infinity, maxHeight: .infinity).task {
+                try? await Task.sleep(for: .seconds(1))
+                withAnimation { late = true }
+            }
+        }
     }
 
+    /// What can be seen first, once the new song's name has slid in, and the rest bit by bit.
+    private func build(_ lyrics: Lyrics) async {
+        let early = 0.5 - Date.now.timeIntervalSince(player.changedAt)
+        if early > 0 { try? await Task.sleep(for: .seconds(early)) }
+        if lyrics.synced { current = Self.line(at: player.position() * 1000, in: Self.starts(lyrics)) }
+        built = min(lyrics.lines.count, (current ?? 0) + 8)
+        while built < lyrics.lines.count, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(80))
+            built = min(lyrics.lines.count, built + 5)
+        }
+    }
+
+    /// When each line comes up: a little ahead of its first word, so it is in
+    /// place by then, but not while the line before is still being sung.
+    private static func starts(_ lyrics: Lyrics) -> [Double] {
+        lyrics.lines.indices.map { i in
+            let start = lyrics.lines[i].start
+            guard i > 0 else { return start }
+            let before = lyrics.lines[i - 1]
+            let free = start - (before.words.last?.end ?? before.end ?? before.start)
+            return start - min(300, max(0, free))
+        }
+    }
+
+    private static func line(at time: Double, in starts: [Double]) -> Int? { starts.lastIndex { $0 <= time } }
+
     private func follow(_ lyrics: Lyrics) async {
+        let starts = Self.starts(lyrics)
+        // The song may be well under way already.
+        var owed = true, first = true
         while !Task.isCancelled {
-            let now = player.position() * 1000
-            let new = lyrics.lines.lastIndex { $0.start <= now }
-            let changed = new != current
-            if changed { withAnimation(.easeInOut(duration: 0.35)) { current = new } }
+            let new = Self.line(at: player.position() * 1000, in: starts)
+            if new != current {
+                withAnimation(.easeInOut(duration: 0.4)) { current = new }
+                owed = true
+            }
             if browsing, !dragging, places.browsingUntil < .now {
                 withAnimation(.easeOut(duration: 0.3)) { browsing = false }
-                bring(new ?? 0)
-            } else if changed, !browsing {
-                bring(new ?? 0)
+                owed = true
             }
-            if controls, player.playing, !voiceOver, !Touch.busy, Touch.last + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
+            if owed, !browsing, bring(new ?? 0, jump: first) { (owed, first) = (false, false) }
+            let resting = glides.last.map { $0.start + Glide.length < .now } ?? true
+            if resting, !glides.isEmpty { glides = [] }
+            // Not on top of a line change: one thing moves at a time.
+            if resting, controls, player.playing, !voiceOver, !Touch.busy, Touch.last + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
 
-    /// Scrolls at once, but every line starts from where it was and follows a little after the one above.
-    private func bring(_ line: Int) {
-        guard let top = places.tops[line] else { return }
+    /// False while the line isn't laid out yet.
+    private func bring(_ line: Int, jump: Bool) -> Bool {
+        guard let top = places.tops[line] else { return false }
         let target = max(0, top - rest)
         let distance = target - places.offset
-        guard abs(distance) > 1 else { return }
-        if still || abs(distance) > 1000 {
+        guard abs(distance) > 1 else { return true }
+        if jump {
+            scroll.scrollTo(y: target)
+        } else if still || abs(distance) > 1000 {
             withAnimation(.spring(duration: 0.5)) { scroll.scrollTo(y: target) }
         } else {
-            glide = Glide(count: glide.count + 1, distance: distance, line: line)
+            glides = glides.filter { $0.start + Glide.length > .now } + [Glide(start: .now, distance: distance, line: line)]
             scroll.scrollTo(y: target)
         }
+        return true
     }
 }
 
+/// One scroll to the next line. The page jumps at once and every line is drawn
+/// back by what it still lags: the old line leaves first, the new one follows a
+/// moment later, and those below one after another. Glides add up, so one that
+/// starts during another carries on without a jerk.
 private struct Glide: Equatable {
-    var count = 0
-    var distance: CGFloat = 0
+    /// After this long nothing moves any more.
+    static let length = 1.6
+    var start: Date
+    var distance: CGFloat
     /// The line being brought up.
-    var line = 0
+    var line: Int
+
+    func lag(_ i: Int, at date: Date) -> CGFloat {
+        let time = date.timeIntervalSince(start) - (i < line ? 0 : 0.09 + 0.05 * Double(min(8, i - line)))
+        guard time > 0 else { return distance }
+        // A spring that never overshoots.
+        let pace = 2 * Double.pi / 0.6 * time
+        return distance * (1 + pace) * exp(-pace)
+    }
 }
 
 private struct Trailing: ViewModifier {
     var line: Int
-    var glide: Glide
+    var glides: [Glide]
 
     func body(content: Content) -> some View {
-        let delay = Double(min(9, max(0, line - glide.line))) * 0.05
-        content.keyframeAnimator(initialValue: 0.0, trigger: glide.count) { row, y in
-            row.offset(y: y)
-        } keyframes: { _ in
-            KeyframeTrack {
-                MoveKeyframe(Double(glide.distance))
-                LinearKeyframe(Double(glide.distance), duration: max(0.001, delay))
-                SpringKeyframe(0.0, duration: 0.7, spring: .init(duration: 0.55, bounce: 0.12))
-            }
+        // Lines far off the screen needn't move.
+        let near = glides.last.map { abs($0.line - line) < 14 } ?? false
+        TimelineView(.animation(paused: !near)) { context in
+            content.offset(y: near ? glides.reduce(0) { $0 + $1.lag(line, at: context.date) } : 0)
         }
     }
 }

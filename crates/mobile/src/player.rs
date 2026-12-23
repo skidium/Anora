@@ -125,6 +125,7 @@ impl Core {
         let engine = self.engine()?;
         let mut s = self.inner.lock();
         s.want_play = true;
+        engine.run_output(true);
         if s.loading || s.player.current().is_none() {
             return Ok(Value::Null);
         }
@@ -144,6 +145,7 @@ impl Core {
         self.inner.lock().want_play = false;
         if let Some(e) = self.engine.lock().as_ref() {
             e.pause();
+            e.run_output(false);
         }
         Value::Null
     }
@@ -269,6 +271,7 @@ impl Core {
                     s.start_sec = 0.0;
                     if let Some(e) = self.engine.lock().as_ref() {
                         e.stop();
+                        e.run_output(false);
                     }
                 }
                 self.top_up(s, true);
@@ -285,6 +288,9 @@ impl Core {
         s.error = None;
         s.start_sec = start_sec;
         s.prepared = None;
+        if s.want_play {
+            engine.run_output(true);
+        }
         if start_sec == 0.0 && engine.promote_queued(&entry.entry_id, s.want_play) {
             s.loading = false;
             return self.prepare_next(s);
@@ -460,6 +466,8 @@ impl Core {
         s.error = Some(if online { message } else { "You're offline. Press play once your connection is back.".into() });
         if online && s.want_play && s.failures < MAX_FAILURES && matches!(s.player.plan_next(false), NextPlan::Index(_)) {
             let _ = self.advance(&mut s, false);
+        } else if let Some(e) = self.engine.lock().as_ref() {
+            e.run_output(false);
         }
     }
 }
@@ -507,6 +515,18 @@ mod tests {
         let until = Instant::now() + Duration::from_secs(10);
         while engine.snapshot().position_sec < 1.0 {
             assert!(Instant::now() < until, "no sound was drawn: {:?}", engine.snapshot());
+            thread::sleep(Duration::from_millis(50));
+        }
+        // At rest nothing is drawn, and it goes on where it was.
+        engine.run_output(false);
+        thread::sleep(Duration::from_millis(400));
+        let rested = engine.snapshot().position_sec;
+        thread::sleep(Duration::from_millis(400));
+        assert_eq!(engine.snapshot().position_sec, rested, "the output ran on");
+        engine.run_output(true);
+        let until = Instant::now() + Duration::from_secs(5);
+        while engine.snapshot().position_sec < rested + 0.5 {
+            assert!(Instant::now() < until, "the output didn't come back: {:?}", engine.snapshot());
             thread::sleep(Duration::from_millis(50));
         }
         engine.stop();

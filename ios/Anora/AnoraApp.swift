@@ -21,7 +21,8 @@ struct AnoraApp: App {
                 .environment(library)
                 .environment(router)
                 .tint(.accent)
-                .onAppear { player.onSong = library.played }
+                .onAppear { player.library = library }
+                .onChange(of: library.songs) { player.showStar() }
         }
     }
 }
