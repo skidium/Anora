@@ -52,7 +52,7 @@ jobs:
         run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: screenshots, path: "screenshots\n!screenshots/*.mp4" }
+        with: { name: screenshots, path: screenshots }
       - name: Sound output in the simulator
         run: |
           xcrun simctl bootstatus "iPhone 17 Pro" -b

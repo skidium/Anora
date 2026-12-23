@@ -5,19 +5,21 @@ struct HomeView: View {
 
     var body: some View {
         Loading { try await Core.page(Command(cmd: "home")) as HomePage } content: { page in
+            let shelves = page.shelves.music
+            let top = shelves.firstIndex { $0.layout == "square" }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
-                    if let first = page.shelves.music.first(where: { $0.layout == "square" }) {
+                    if let top {
                         VStack(alignment: .leading, spacing: 10) {
                             ShelfTitle(title: "Top Picks for You")
-                            TopPicks(items: first.items)
+                            TopPicks(items: shelves[top].items)
                         }
                     }
                     if !library.recent.isEmpty {
                         SongShelf(title: "Recently Played", tracks: library.recent)
                     }
-                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { i, shelf in
-                        if i != page.shelves.music.firstIndex(where: { $0.layout == "square" }) { ShelfView(shelf: shelf) }
+                    ForEach(Array(shelves.enumerated()), id: \.offset) { i, shelf in
+                        if i != top { ShelfView(shelf: shelf) }
                     }
                 }
                 .padding(.vertical, 12)
@@ -63,7 +65,7 @@ struct TopPicks: View {
                                 .padding(.horizontal, 14)
                                 .frame(width: 240, height: 84)
                                 .background {
-                                    Picture(url: item.thumbnail, pixels: 60).scaleEffect(2).blur(radius: 30).overlay(.black.opacity(0.35))
+                                    BlurredPicture(url: item.thumbnail).overlay(.black.opacity(0.35))
                                 }
                                 .clipped()
                             }

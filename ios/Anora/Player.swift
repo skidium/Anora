@@ -11,7 +11,9 @@ final class Player {
         var icon: String
     }
 
+    /// Without the position: that changes all the time, and every view reading this would redraw with it.
     private(set) var state = PlayerState()
+    private(set) var track: Track?
     private(set) var queue: [QueueEntry] = []
     private(set) var queueIndex = -1
     private(set) var lyrics: Lyrics?
@@ -23,15 +25,14 @@ final class Player {
     /// Shown once as an alert.
     var problem: String?
 
+    @ObservationIgnored private var sampled = 0.0
     @ObservationIgnored private var sampledAt = Date.now
-    @ObservationIgnored private var sessionReady = false
     /// The system took the output away, so it has to be opened again.
     @ObservationIgnored private var outputLost = false
     @ObservationIgnored private var shownPosition = 0.0
     @ObservationIgnored private var artwork: (url: String, image: MPMediaItemArtwork)?
     @ObservationIgnored var onSong: (Track) -> Void = { _ in }
 
-    var track: Track? { state.track }
     /// The play button follows the finger, not the network.
     var playing: Bool { state.wantPlay && state.status != "error" }
     var duration: Double { state.duration ?? 0 }
@@ -40,8 +41,8 @@ final class Player {
 
     /// Smooth between the samples taken four times a second.
     func position(at date: Date = .now) -> Double {
-        guard state.status == "playing" else { return state.position }
-        let now = state.position + max(0, date.timeIntervalSince(sampledAt))
+        guard state.status == "playing" else { return sampled }
+        let now = sampled + max(0, date.timeIntervalSince(sampledAt))
         return duration > 0 ? min(now, duration) : now
     }
 
@@ -92,7 +93,7 @@ final class Player {
     }
 
     func pause() {
-        state.position = position()
+        sampled = position()
         state.wantPlay = false
         state.status = "paused"
         send(Command(cmd: "pause"))
@@ -117,7 +118,7 @@ final class Player {
     }
 
     func seek(to seconds: Double) {
-        state.position = seconds
+        sampled = seconds
         sampledAt = .now
         send(Command(cmd: "seek", to: seconds))
     }
@@ -131,25 +132,23 @@ final class Player {
     }
 
     /// For commands that may start sound: iOS wants the audio session first.
+    /// That can take a while, so it happens on the command's queue and not on the screen's thread.
     private func begin(_ command: Command, on queue: DispatchQueue = Core.player) {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            if !sessionReady {
-                try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
-                sessionReady = true
+        send(command, on: queue) {
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if session.category != .playback { try session.setCategory(.playback, mode: .default, policy: .longFormAudio) }
+                try session.setActive(true)
+            } catch {
+                throw CoreError(errorDescription: "The sound couldn't start: \(error.localizedDescription)")
             }
-            try session.setActive(true)
-        } catch {
-            problem = "The sound couldn't start: \(error.localizedDescription)"
-            return
         }
-        send(command, on: queue)
     }
 
-    private func send(_ command: Command, on queue: DispatchQueue = Core.player) {
+    private func send(_ command: Command, on queue: DispatchQueue = Core.player, first: @escaping () throws -> Void = {}) {
         Task {
             do {
-                let _: Nothing? = try await Core.call(command, on: queue)
+                let _: Nothing? = try await Core.call(command, on: queue, first: first)
             } catch {
                 problem = error.localizedDescription
             }
@@ -160,22 +159,36 @@ final class Player {
     // MARK: Following the Rust player
 
     private func refresh() async {
-        guard let new: PlayerState = try? await Core.call(Command(cmd: "state"), on: Core.player) else { return }
+        guard var new: PlayerState = try? await Core.call(Command(cmd: "state"), on: Core.player) else { return }
         let old = state
+        sampled = new.position
         sampledAt = .now
+        new.position = 0
+        if new.track != track { track = new.track }
         if new != old { state = new }
         if let error = new.error, error != old.error { problem = error }
         if new.revision != old.revision, let list: QueueList = try? await Core.call(Command(cmd: "queue"), on: Core.player) {
             queue = list.entries
             queueIndex = list.index
+            // The neighbours' covers, so a skip has them at hand.
+            for url in [upcoming.first, history.last].compactMap({ $0?.track.thumbnail }) {
+                Task {
+                    _ = await ImageLoader.load(url, pixels: 1200)
+                    _ = await ImageLoader.blurred(url)
+                }
+            }
         }
         if new.entryId != old.entryId || new.track?.videoId != old.track?.videoId, let track = new.track {
-            onSong(track)
             loadLyrics(track)
+            Task {
+                // Home redraws for this, so not while the new name slides in.
+                try? await Task.sleep(for: .seconds(1))
+                onSong(track)
+            }
         }
-        let jumped = abs(new.position - shownPosition) > 2
+        let jumped = abs(sampled - shownPosition) > 2
         if new.track != old.track || new.status != old.status || new.duration != old.duration || jumped { showNowPlaying() }
-        shownPosition = new.position
+        shownPosition = sampled
     }
 
     private func loadLyrics(_ track: Track) {
@@ -251,7 +264,6 @@ final class Player {
         }
         center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.sessionReady = false
                 self?.interrupted(began: true, resume: false)
             }
         }

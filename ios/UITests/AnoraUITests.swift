@@ -16,6 +16,13 @@ final class AnoraUITests: XCTestCase {
         add(picture)
     }
 
+    /// Slowly down the middle of the screen, still before letting go; 0 is the top and 1 the bottom.
+    private func drag(from: Double, to: Double) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from)), end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        sleep(1)
+    }
+
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
     func testTabs() {
@@ -106,6 +113,25 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
         sleep(2)
         shot("9 Now Playing")
+        let playing = element("play-pause")
+        drag(from: 0.35, to: 0.5)
+        XCTAssert(playing.exists, "A short pull closed the player")
+        playing.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.2, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)), withVelocity: .fast, thenHoldForDuration: 0)
+        sleep(1)
+        XCTAssert(playing.exists, "Dragging from a button closed the player")
+        drag(from: 0.35, to: 0.8)
+        XCTAssert(playing.waitForNonExistence(timeout: 5), "A long pull didn't close the player")
+        XCTAssert(element("mini-player").isHittable, "The mini player didn't come back")
+        shot("9 Pulled down")
+        element("mini-player").tap()
+        XCTAssert(playing.waitForExistence(timeout: 5), "Now Playing didn't open again")
+        sleep(1)
+        for _ in 0..<2 {
+            app.buttons["Next"].firstMatch.tap()
+            sleep(3)
+        }
+        shot("9 Two songs on")
         app.buttons["Lyrics"].firstMatch.tap()
         sleep(4)
         shot("10 Lyrics")
@@ -116,7 +142,17 @@ final class AnoraUITests: XCTestCase {
         app.buttons["Queue"].firstMatch.tap()
         sleep(2)
         shot("11 Queue")
+        element("queue").swipeDown()
+        sleep(1)
+        XCTAssert(playing.exists, "Scrolling the queue closed the player")
+        // By the song's name, above the queue.
+        drag(from: 0.17, to: 0.8)
+        XCTAssert(playing.waitForNonExistence(timeout: 5), "Pulling by the name didn't close the player")
+        element("mini-player").tap()
+        XCTAssert(element("close-player").waitForExistence(timeout: 5))
+        sleep(1)
         element("close-player").tap()
-        XCTAssert(element("mini-player").waitForExistence(timeout: 5))
+        XCTAssert(playing.waitForNonExistence(timeout: 5), "The bar at the top didn't close the player")
+        XCTAssert(element("mini-player").isHittable)
     }
 }

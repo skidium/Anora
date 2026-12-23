@@ -40,9 +40,15 @@ enum Core {
         var error: String?
     }
 
-    static func call<T: Decodable>(_ command: Command, on queue: DispatchQueue = pages) async throws -> T? {
+    /// `first` runs right before the command, on its queue.
+    static func call<T: Decodable>(_ command: Command, on queue: DispatchQueue = pages, first: @escaping () throws -> Void = {}) async throws -> T? {
         try await withCheckedThrowingContinuation { done in
-            queue.async { done.resume(with: Result { try run(command) }) }
+            queue.async {
+                done.resume(with: Result {
+                    try first()
+                    return try run(command)
+                })
+            }
         }
     }
 
@@ -78,6 +84,10 @@ struct AlbumRef: Codable, Hashable {
     var id: String?
 }
 
+extension [ArtistRef] {
+    var line: String { count == 1 ? self[0].name : map(\.name).formatted(.list(type: .and, width: .narrow)) }
+}
+
 struct Track: Codable, Hashable {
     var videoId: String
     var title: String
@@ -91,7 +101,7 @@ struct Track: Codable, Hashable {
     var unavailable: String?
     var video: Bool?
 
-    var artistLine: String { artists.map(\.name).formatted(.list(type: .and, width: .narrow)) }
+    var artistLine: String { artists.line }
     var playable: Bool { unavailable == nil || unavailable == "greyed" }
 }
 

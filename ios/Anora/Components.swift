@@ -1,3 +1,4 @@
+import CoreImage.CIFilterBuiltins
 import SwiftUI
 
 // MARK: - Pictures
@@ -27,6 +28,39 @@ enum ImageLoader {
               let image = await UIImage(data: data)?.byPreparingForDisplay() else { return nil }
         cache.setObject(image, forKey: address as NSString)
         return image
+    }
+
+    private static let painter = CIContext()
+
+    /// A cover's colours without its shapes. Blurred once and kept, where a live blur is redone for every frame.
+    static func blurred(_ url: String) async -> UIImage? {
+        let key = "blurred \(url)" as NSString
+        if let image = cache.object(forKey: key) { return image }
+        guard let small = await load(url, pixels: 120), let input = CIImage(image: small) else { return nil }
+        let blur = CIFilter.gaussianBlur()
+        blur.inputImage = input.clampedToExtent()
+        blur.radius = Float(min(input.extent.width, input.extent.height) * 0.1)
+        let colour = CIFilter.colorControls()
+        colour.inputImage = blur.outputImage
+        colour.saturation = 1.3
+        guard let output = colour.outputImage, let done = painter.createCGImage(output, from: input.extent) else { return nil }
+        let image = UIImage(cgImage: done)
+        cache.setObject(image, forKey: key)
+        return image
+    }
+}
+
+/// The blurred cover, for behind text.
+struct BlurredPicture: View {
+    var url: String?
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color.gray
+            .overlay { if let image { Image(uiImage: image).resizable().scaledToFill() } }
+            .clipped()
+            .task(id: url) { if let url { image = await ImageLoader.blurred(url) } }
+            .accessibilityHidden(true)
     }
 }
 
@@ -276,7 +310,7 @@ struct ItemCard: View {
 extension MusicItem {
     /// The artist where one is known, else the second line without its "Album • ".
     var line: String {
-        if !artists.isEmpty { return artists.map(\.name).formatted(.list(type: .and, width: .narrow)) }
+        if !artists.isEmpty { return artists.line }
         let parts = subtitle.components(separatedBy: " • ")
         return parts.count > 1 ? parts.dropFirst().joined(separator: " • ") : subtitle
     }
@@ -327,7 +361,7 @@ struct ShelfView: View {
             } else {
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: 14) {
-                        ForEach(Array(shelf.items.enumerated()), id: \.offset) { ItemCard(item: $1, size: shelf.layout == "video" ? 130 : 160) }
+                        ForEach(Array(shelf.items.enumerated()), id: \.offset) { ItemCard(item: $1, size: shelf.layout == "video" ? 130 : shelf.layout == "circle" ? 126 : 160) }
                     }
                     .scrollTargetLayout()
                 }

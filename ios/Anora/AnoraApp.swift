@@ -51,14 +51,40 @@ enum Route: Hashable {
 final class Router {
     var page = Page.home
     var paths: [Page: [Route]] = [:]
-    var nowPlaying = false
+    /// Whether Now Playing should be open. It is still on screen (`playerUp`) while it folds away.
+    private(set) var nowPlaying = false
+    private(set) var playerUp = false
+    @ObservationIgnored weak var mini: UIView?
+
+    func showPlayer() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        nowPlaying = true
+        still { playerUp = true }
+    }
+
+    func hidePlayer() { nowPlaying = false }
+
+    func playerFolded() { if !nowPlaying { still { playerUp = false } } }
+
+    /// The card brings its own animation, so the system's stays out of it.
+    private func still(_ change: () -> Void) {
+        var plain = Transaction()
+        plain.disablesAnimations = true
+        withTransaction(plain, change)
+    }
+
+    /// Where the mini player sits on the screen.
+    func miniFrame(in screen: CGSize) -> CGRect {
+        if let mini, mini.window != nil, mini.bounds.width > 100 { return mini.convert(mini.bounds, to: nil) }
+        return CGRect(x: 21, y: screen.height - 140, width: screen.width - 42, height: 48)
+    }
 
     func path(_ page: Page) -> Binding<[Route]> {
         Binding { self.paths[page] ?? [] } set: { self.paths[page] = $0 }
     }
 
     func open(_ route: Route) {
-        nowPlaying = false
+        hidePlayer()
         paths[page, default: []].append(route)
     }
 }
@@ -66,7 +92,6 @@ final class Router {
 struct RootView: View {
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
-    @Namespace private var zoom
 
     var body: some View {
         @Bindable var router = router
@@ -81,11 +106,9 @@ struct RootView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayer()
-                .matchedTransitionSource(id: "player", in: zoom)
         }
-        .fullScreenCover(isPresented: $router.nowPlaying) {
-            NowPlayingView()
-                .navigationTransition(.zoom(sourceID: "player", in: zoom))
+        .fullScreenCover(isPresented: Binding { router.playerUp } set: { if !$0 { router.hidePlayer() } }) {
+            PlayerCard().presentationBackground(.clear)
         }
         .alert("Can't Play", isPresented: Binding { player.problem != nil } set: { if !$0 { player.problem = nil } }) {
             Button("OK") {}
@@ -112,15 +135,52 @@ struct RootView: View {
 }
 
 struct MiniPlayer: View {
-    @Environment(Player.self) private var player
     @Environment(Router.self) private var router
     @Environment(\.tabViewBottomAccessoryPlacement) private var placement
 
     var body: some View {
+        MiniRow(inline: placement == .inline)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // The card has a copy of its own while it is up.
+            .opacity(router.playerUp ? 0 : 1)
+            .background { Place(router: router) }
+    }
+
+    /// Tells the router where the mini player is, whichever of its places it is in.
+    private struct Place: UIViewRepresentable {
+        var router: Router
+
+        final class Marker: UIView {
+            weak var router: Router?
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                if window != nil { router?.mini = self }
+            }
+        }
+
+        func makeUIView(context: Context) -> Marker {
+            let view = Marker()
+            view.router = router
+            view.isUserInteractionEnabled = false
+            return view
+        }
+
+        func updateUIView(_ view: Marker, context: Context) {}
+    }
+}
+
+struct MiniRow: View {
+    var inline = false
+    /// Off while the big cover flies to its place.
+    var cover = true
+    @Environment(Player.self) private var player
+    @Environment(Router.self) private var router
+
+    var body: some View {
         HStack(spacing: 10) {
-            Button { router.nowPlaying = true } label: {
+            Button(action: router.showPlayer) {
                 HStack(spacing: 10) {
-                    Artwork(url: player.track?.thumbnail, size: 32, radius: 6)
+                    Artwork(url: player.track?.thumbnail, size: 32, radius: 6).opacity(cover ? 1 : 0)
                     VStack(alignment: .leading, spacing: 0) {
                         Text(player.track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
                         if let track = player.track, !track.artistLine.isEmpty { Text(track.artistLine).font(.caption) }
@@ -136,7 +196,7 @@ struct MiniPlayer: View {
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
                 .font(.title3)
                 .contentTransition(.symbolEffect(.replace))
-            if placement != .inline {
+            if !inline {
                 SkipButton(name: "Next", size: 15, action: player.next)
             }
         }

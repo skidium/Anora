@@ -2,24 +2,126 @@ import AVKit
 import MediaPlayer
 import SwiftUI
 
-/// Sizes and timings here are measured from recordings of Apple Music on iOS 26.
+// Sizes and timings here are measured from recordings of Apple Music on iOS 26.
+
+/// Whether a finger is on a control, and when one last was.
+@MainActor private enum Touch {
+    static var busy = false { didSet { last = .now } }
+    static var last = Date.now
+}
+
+/// Now Playing as a card: it grows out of the mini player, follows the finger
+/// down at full size, and folds back into the mini player when let go.
+struct PlayerCard: View {
+    @Environment(Router.self) private var router
+    @State private var folded = true
+    @State private var pull: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { safe in
+            let insets = safe.safeAreaInsets
+            let full = CGSize(width: safe.size.width + insets.leading + insets.trailing, height: safe.size.height + insets.top + insets.bottom)
+            let mini = router.miniFrame(in: full)
+            ZStack(alignment: .topLeading) {
+                Color.black.opacity(folded ? 0 : 0.35 * max(0, 1 - pull / full.height))
+                ZStack(alignment: .topLeading) {
+                    MiniRow(inline: mini.width < full.width * 0.75, cover: false)
+                        .frame(width: mini.width, height: mini.height)
+                        .opacity(folded ? 1 : 0)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                    NowPlayingView(folded: folded, mini: mini.height, insets: insets).frame(width: full.width, height: full.height)
+                }
+                .frame(width: folded ? mini.width : full.width, height: folded ? mini.height : full.height, alignment: .topLeading)
+                .background { Rectangle().fill(.ultraThinMaterial).opacity(folded ? 1 : 0) }
+                .clipShape(.rect(cornerRadius: folded ? mini.height / 2 : min(40, pull * 2), style: .continuous))
+                .contentShape(.rect)
+                .gesture(PullDown { pan in follow(pan, height: full.height) })
+                .offset(x: folded ? mini.minX : 0, y: folded ? mini.minY : pull)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .ignoresSafeArea()
+        }
+        .task {
+            Touch.busy = false
+            withAnimation(.spring(duration: 0.42, bounce: 0)) { folded = false }
+        }
+        .onChange(of: router.nowPlaying) { _, open in
+            guard !open else { return }
+            // Ends exactly on the mini player, a hair past it on the way.
+            withAnimation(.timingCurve(0.2, 1.05, 0.35, 1, duration: 0.42), completionCriteria: .logicallyComplete) { folded = true } completion: { router.playerFolded() }
+        }
+        .accessibilityAction(.escape) { router.hidePlayer() }
+    }
+
+    private func follow(_ pan: UIPanGestureRecognizer, height: CGFloat) {
+        guard router.nowPlaying else { return }
+        let window = pan.view?.window
+        switch pan.state {
+        case .began: pan.setTranslation(.zero, in: window)
+        case .changed: pull = max(0, pan.translation(in: window).y)
+        case .ended where pull + pan.velocity(in: window).y * 0.15 > height * 0.3: router.hidePlayer()
+        default: withAnimation(.spring(duration: 0.4, bounce: 0.1)) { pull = 0 }
+        }
+    }
+}
+
+/// A finger moving down anywhere but on a control or a list.
+private struct PullDown: UIGestureRecognizerRepresentable {
+    var moved: (UIPanGestureRecognizer) -> Void
+
+    final class Judge: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var view = touch.view
+            while let here = view {
+                if here is UIScrollView { return false }
+                view = here.superview
+            }
+            return true
+        }
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard !Touch.busy, let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let speed = pan.velocity(in: pan.view)
+            return speed.y > abs(speed.x)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Judge { Judge() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) { moved(recognizer) }
+}
+
 struct NowPlayingView: View {
     private enum Panel { case none, lyrics, queue }
 
+    /// Down to the mini player: only the cover is left, in the mini player's place for it.
+    var folded: Bool
+    /// The mini player's height.
+    var mini: CGFloat
+    var insets: EdgeInsets
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
+    @Environment(Router.self) private var router
     @State private var panel = Panel.none
     /// Under the lyrics the controls leave after a while.
     @State private var controls = true
-    @State private var touched = Date.now
     private let margin: CGFloat = 32
 
     var body: some View {
         VStack(spacing: 0) {
-            Button { dismiss() } label: {
+            Button(action: router.hidePlayer) {
                 Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(.rect)
             }
+            .buttonStyle(.plain)
+            .opacity(folded ? 0 : 1)
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
             GeometryReader { stage($0.size) }
@@ -32,13 +134,14 @@ struct NowPlayingView: View {
                 }
                 .padding(.horizontal, margin)
                 .padding(.top, 16)
-                .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in touched = .distantFuture }.onEnded { _ in touched = .now })
+                .opacity(folded ? 0 : 1)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .buttonStyle(.plain)
+        .padding(insets)
+        .buttonStyle(Pressable())
         .foregroundStyle(.white)
-        .background { Backdrop(url: player.track?.thumbnail) }
+        .background { Backdrop(url: player.track?.thumbnail).opacity(folded ? 0 : 1) }
         .environment(\.colorScheme, .dark)
     }
 
@@ -48,16 +151,18 @@ struct NowPlayingView: View {
     private func stage(_ size: CGSize) -> some View {
         let compact = panel != .none
         let big = max(100, min(size.width - 48, size.height - 72))
-        let side = compact ? 72 : big * (player.playing ? 1 : 0.73)
+        let side = folded ? 32 : compact ? 72 : big * (player.playing ? 1 : 0.73)
+        let shape = RoundedRectangle(cornerRadius: compact || folded ? 6 : 10, style: .continuous)
         return ZStack {
             Group {
                 switch panel {
                 case .none: EmptyView()
-                case .lyrics: LyricsView(controls: $controls, touched: $touched).id(player.track?.videoId)
+                case .lyrics: LyricsView(controls: $controls).id(player.track?.videoId)
                 case .queue: QueueView()
                 }
             }
             .padding(.top, 86)
+            .opacity(folded ? 0 : 1)
             .transition(.opacity)
 
             if compact {
@@ -67,31 +172,35 @@ struct NowPlayingView: View {
                     .padding(.trailing, margin)
                     .padding(.top, 6)
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .opacity(folded ? 0 : 1)
                     .transition(.opacity)
             } else {
                 title(large: true)
                     .padding(.horizontal, margin)
                     .frame(maxHeight: .infinity, alignment: .bottom)
+                    .opacity(folded ? 0 : 1)
                     .transition(.offset(y: -160).combined(with: .opacity))
             }
 
             Button { if compact { show(.none) } } label: {
-                Picture(url: player.track?.thumbnail, pixels: 1200)
+                Cover(url: player.track?.thumbnail)
                     .frame(width: side, height: side)
-                    .clipShape(.rect(cornerRadius: compact ? 6 : 10, style: .continuous))
-                    .shadow(color: .black.opacity(compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12)
+                    .clipShape(shape)
+                    // Cast by a plain shape, which is far cheaper than by a picture.
+                    .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
             }
+            .buttonStyle(.plain)
             .allowsHitTesting(compact)
             .accessibilityHidden(!compact)
             .accessibilityLabel("Show artwork")
-            .position(x: compact ? margin + 36 : size.width / 2, y: compact ? 42 : (size.height - 60) / 2)
+            // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
+            .position(x: folded ? 30 : compact ? margin + 36 : size.width / 2, y: folded ? mini / 2 - insets.top - 28 : compact ? 42 : (size.height - 60) / 2)
             // The cover steps back while the music is paused.
             .animation(.spring(duration: 0.5, bounce: 0.3), value: player.playing)
         }
     }
 
     private func show(_ new: Panel) {
-        touched = .now
         withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
             controls = true
             panel = panel == new ? .none : new
@@ -117,7 +226,7 @@ struct NowPlayingView: View {
                 }
                 .contentTransition(.symbolEffect(.replace))
                 .modifier(RoundButton())
-                Menu { TrackMenu(track: track) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }
+                Menu { TrackMenu(track: track) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }.buttonStyle(.plain)
             }
         }
     }
@@ -139,7 +248,7 @@ struct NowPlayingView: View {
 
     private var bottom: some View {
         HStack(alignment: .top, spacing: 0) {
-            toggle("Lyrics", "quote.bubble", .lyrics).frame(maxWidth: .infinity)
+            toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", .lyrics).frame(maxWidth: .infinity)
             VStack(spacing: 0) {
                 Image(systemName: player.output?.icon ?? "airplay.audio")
                     .font(.system(size: 20))
@@ -187,6 +296,45 @@ private struct RoundButton: ViewModifier {
     }
 }
 
+/// Dims while pressed, and keeps the card from being pulled down by it.
+private struct Pressable: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.opacity(configuration.isPressed ? 0.5 : 1).onChange(of: configuration.isPressed) { Touch.busy = $1 }
+    }
+}
+
+/// The cover, which stays until the next one is there.
+private struct Cover: View {
+    var url: String?
+    @State private var shown: UIImage?
+
+    init(url: String?) {
+        self.url = url
+        _shown = State(initialValue: Self.atHand(url))
+    }
+
+    /// The best that is loaded already: the full size, else what a list or the mini player used.
+    private static func atHand(_ url: String?) -> UIImage? {
+        url.flatMap { url in [1200, 226, 120].lazy.compactMap { ImageLoader.cached(url, pixels: $0) }.first }
+    }
+
+    var body: some View {
+        Rectangle()
+            .fill(Color(white: 0.25))
+            .overlay {
+                if let shown { Image(uiImage: shown).resizable().scaledToFill() } else { Image(systemName: "music.note").foregroundStyle(.tertiary) }
+            }
+            .clipped()
+            .task(id: url) {
+                let ready = Self.atHand(url)
+                if ready != nil { shown = ready }
+                var full: UIImage?
+                if let url { full = await ImageLoader.load(url, pixels: 1200) }
+                if !Task.isCancelled { shown = full ?? ready }
+            }
+    }
+}
+
 /// A disc appears under the finger and the icon shrinks into it.
 private struct TransportStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
@@ -196,6 +344,7 @@ private struct TransportStyle: ButtonStyle {
             .background(.white.opacity(configuration.isPressed ? 0.14 : 0), in: .circle)
             .contentShape(.circle)
             .animation(.spring(duration: 0.3, bounce: 0.35), value: configuration.isPressed)
+            .onChange(of: configuration.isPressed) { Touch.busy = $1 }
     }
 }
 
@@ -243,11 +392,13 @@ struct Marquee<Content: View>: View {
     @ViewBuilder var content: Content
     @State private var space: CGFloat = 0
     @State private var width: CGFloat = 0
+    @State private var settled = false
     @Environment(\.accessibilityReduceMotion) private var still
     private let gap: CGFloat = 44
 
     var body: some View {
-        let long = width > space + 1 && space > 0
+        let wide = width > space + 1 && space > 0
+        let long = wide && settled
         content
             .lineLimit(1)
             .hidden()
@@ -262,14 +413,19 @@ struct Marquee<Content: View>: View {
                     line.offset(x: x)
                 } keyframes: { _ in
                     KeyframeTrack {
-                        LinearKeyframe(CGFloat(0), duration: 3)
+                        LinearKeyframe(CGFloat(0), duration: 2)
                         LinearKeyframe(-(width + gap), duration: max(1, (width + gap) / 32))
                     }
                 }
                 .id(long ? width : 0)
             }
             .mask {
-                LinearGradient(stops: [.init(color: .black, location: long ? 0.88 : 1), .init(color: long ? .clear : .black, location: 1)], startPoint: .leading, endPoint: .trailing)
+                LinearGradient(stops: [.init(color: .black, location: wide ? 0.88 : 1), .init(color: wide ? .clear : .black, location: 1)], startPoint: .leading, endPoint: .trailing)
+            }
+            // Not before the name has slid into place.
+            .task {
+                try? await Task.sleep(for: .seconds(1))
+                settled = true
             }
     }
 }
@@ -299,31 +455,67 @@ struct SongSwipe: ViewModifier {
     }
 }
 
-/// The cover's colours, blurred and slowly turning.
+/// The cover's colours, blurred and slowly turning. The system turns and fades
+/// the picture by itself, so the app has nothing to do for it.
 private struct Backdrop: View {
     var url: String?
-    @State private var turning = false
+    @State private var image: UIImage?
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        GeometryReader { screen in
-            // Blurred small and scaled up, which costs a fraction of blurring the screen.
-            let side = hypot(screen.size.width, screen.size.height) / 6
-            ZStack { Picture(url: url, pixels: 120).id(url).transition(.opacity) }
-                .frame(width: side, height: side)
-                .animation(.easeInOut(duration: 0.8), value: url)
-                .rotationEffect(.degrees(turning ? 360 : 0))
-                .animation(.linear(duration: 80).repeatForever(autoreverses: false), value: turning)
-                .blur(radius: 14)
-                .scaleEffect(6.6)
-                .position(x: screen.size.width / 2, y: screen.size.height / 2)
+        Turning(image: image, still: still)
+            .overlay(LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
+            .background(.black)
+            .clipped()
+            .accessibilityHidden(true)
+            .task(id: url) {
+                var new: UIImage?
+                if let url { new = await ImageLoader.blurred(url) }
+                if !Task.isCancelled { image = new }
+            }
+    }
+
+    private struct Turning: UIViewRepresentable {
+        var image: UIImage?
+        var still: Bool
+
+        final class Plate: UIView {
+            let picture = UIImageView()
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                let side = hypot(bounds.width, bounds.height)
+                picture.bounds.size = CGSize(width: side, height: side)
+                picture.center = CGPoint(x: bounds.midX, y: bounds.midY)
+            }
         }
-        .saturation(1.3)
-        .overlay(LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-        .background(.black)
-        .clipped()
-        .ignoresSafeArea()
-        .onAppear { turning = !still }
+
+        func makeUIView(context: Context) -> Plate {
+            let plate = Plate()
+            plate.isUserInteractionEnabled = false
+            plate.picture.contentMode = .scaleAspectFill
+            plate.picture.clipsToBounds = true
+            plate.picture.image = image
+            plate.addSubview(plate.picture)
+            if !still {
+                let turn = CABasicAnimation(keyPath: "transform.rotation")
+                turn.byValue = 2 * Double.pi
+                turn.duration = 80
+                turn.repeatCount = .infinity
+                turn.isRemovedOnCompletion = false
+                plate.picture.layer.add(turn, forKey: "turn")
+            }
+            return plate
+        }
+
+        func updateUIView(_ plate: Plate, context: Context) {
+            guard plate.picture.image !== image else { return }
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.8
+            plate.picture.layer.add(fade, forKey: "fade")
+            plate.picture.image = image
+        }
     }
 }
 
@@ -356,12 +548,15 @@ private struct Bar: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
             .gesture(DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }.onChanged { drag in
                 if held == nil { start = value }
+                Touch.busy = true
                 let new = min(1, max(0, start + drag.translation.width / width))
                 held = new
                 if drag.translation.width != 0 { moved(new) }
             })
             .onChange(of: touching) {
-                guard !touching, let last = held else { return }
+                guard !touching else { return }
+                Touch.busy = false
+                guard let last = held else { return }
                 if abs(last - start) > 0.0001 { released(last) }
                 held = nil
             }
@@ -464,7 +659,6 @@ private struct RoutePicker: UIViewRepresentable {
 
 struct LyricsView: View {
     @Binding var controls: Bool
-    @Binding var touched: Date
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -541,7 +735,7 @@ struct LyricsView: View {
     }
 
     private func reveal() {
-        touched = .now
+        Touch.last = .now
         if !controls { withAnimation(.spring(duration: 0.4)) { controls = true } }
     }
 
@@ -557,7 +751,7 @@ struct LyricsView: View {
             } else if changed, !browsing {
                 bring(new ?? 0)
             }
-            if controls, player.playing, !voiceOver, touched + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
+            if controls, player.playing, !voiceOver, !Touch.busy, Touch.last + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
@@ -645,7 +839,9 @@ private struct LineView: View {
             }
         }
         .scaleEffect(breath, anchor: .leading)
-        .frame(height: 40)
+        // Takes little room, since it can't be seen until its turn.
+        .frame(height: 14)
+        .padding(.vertical, -8)
         .opacity(active ? 1 : 0)
     }
 
