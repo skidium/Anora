@@ -4985,6 +4985,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mobile"
+version = "1.8.1"
+dependencies = [
+ "anyhow",
+ "audio",
+ "log",
+ "model",
+ "parking_lot 0.13.0",
+ "providers",
+ "serde",
+ "serde_json",
+ "state",
+]
+
+[[package]]
 name = "model"
 version = "1.8.1"
 dependencies = [

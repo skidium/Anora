@@ -1,0 +1,258 @@
+import AVFoundation
+import MediaPlayer
+import SwiftUI
+
+/// Mirrors the Rust player for the views, and ties it to the lock screen,
+/// Control Center, headphones and interruptions.
+@MainActor @Observable
+final class Player {
+    private(set) var state = PlayerState()
+    private(set) var queue: [QueueEntry] = []
+    private(set) var queueIndex = -1
+    private(set) var lyrics: Lyrics?
+    private(set) var lyricsLoading = false
+    /// Shown once as an alert.
+    var problem: String?
+
+    @ObservationIgnored private var sampledAt = Date.now
+    @ObservationIgnored private var sessionReady = false
+    /// The system took the output away, so it has to be opened again.
+    @ObservationIgnored private var outputLost = false
+    @ObservationIgnored private var shownPosition = 0.0
+    @ObservationIgnored private var artwork: (url: String, image: MPMediaItemArtwork)?
+    @ObservationIgnored var onSong: (Track) -> Void = { _ in }
+
+    var track: Track? { state.track }
+    /// The play button follows the finger, not the network.
+    var playing: Bool { state.wantPlay && state.status != "error" }
+    var duration: Double { state.duration ?? 0 }
+    var history: [QueueEntry] { queueIndex > 0 ? Array(queue[..<min(queueIndex, queue.count)]) : [] }
+    var upcoming: [QueueEntry] { queueIndex + 1 < queue.count ? Array(queue[(queueIndex + 1)...]) : [] }
+
+    /// Smooth between the samples taken four times a second.
+    func position(at date: Date = .now) -> Double {
+        guard state.status == "playing" else { return state.position }
+        let now = state.position + max(0, date.timeIntervalSince(sampledAt))
+        return duration > 0 ? min(now, duration) : now
+    }
+
+    init() {
+        observeSystem()
+        Task { [weak self] in
+            while let self {
+                await self.refresh()
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+
+    // MARK: Commands
+
+    func play(_ tracks: [Track], from start: Int = 0, source: QueueSource, shuffle: Bool? = nil) {
+        let playable = tracks.filter(\.playable)
+        guard !playable.isEmpty else { return }
+        let first = tracks.indices.contains(start) ? playable.firstIndex(of: tracks[start]) ?? 0 : 0
+        begin(Command(cmd: "play_tracks", tracks: playable, start: first, source: source, shuffle: shuffle))
+    }
+
+    func shuffle(_ tracks: [Track], source: QueueSource) {
+        play(tracks, from: tracks.indices.randomElement() ?? 0, source: source, shuffle: true)
+    }
+
+    func play(_ track: Track, source: QueueSource) {
+        begin(Command(cmd: "play_track", track: track, source: source))
+    }
+
+    func station(_ track: Track) {
+        // Waits for the station's songs, so it stays off the player's queue.
+        begin(Command(cmd: "radio", track: track), on: Core.pages)
+    }
+
+    func enqueue(_ tracks: [Track], next: Bool) {
+        begin(Command(cmd: "enqueue", tracks: tracks.filter(\.playable), next: next))
+    }
+
+    func resume() {
+        state.wantPlay = true
+        if outputLost {
+            outputLost = false
+            begin(Command(cmd: "reopen_output", play: true))
+        } else {
+            begin(Command(cmd: "play"))
+        }
+    }
+
+    func pause() {
+        state.position = position()
+        state.wantPlay = false
+        state.status = "paused"
+        send(Command(cmd: "pause"))
+    }
+
+    func toggle() { playing ? pause() : resume() }
+    func next() { begin(Command(cmd: "next")) }
+    func back() { begin(Command(cmd: "back")) }
+    func jump(to entry: QueueEntry) { edit(entry) { Command(cmd: "jump", index: $0) } }
+    func remove(_ entry: QueueEntry) { edit(entry) { Command(cmd: "remove", index: $0) } }
+
+    func move(_ from: Int, to: Int) {
+        // Rows are counted after the playing song.
+        let first = queueIndex + 1
+        send(Command(cmd: "move", from: first + from, to: Double(first + (to > from ? to - 1 : to))))
+    }
+
+    func seek(to seconds: Double) {
+        state.position = seconds
+        sampledAt = .now
+        send(Command(cmd: "seek", to: seconds))
+    }
+
+    func toggleShuffle() { send(Command(cmd: "shuffle")) }
+    func cycleRepeat() { send(Command(cmd: "repeat")) }
+    func toggleAutoplay() { send(Command(cmd: "autoplay", on: !state.autoplay)) }
+
+    private func edit(_ entry: QueueEntry, _ command: (Int) -> Command) {
+        if let i = queue.firstIndex(of: entry) { begin(command(i)) }
+    }
+
+    /// For commands that may start sound: iOS wants the audio session first.
+    private func begin(_ command: Command, on queue: DispatchQueue = Core.player) {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            if !sessionReady {
+                try session.setCategory(.playback, mode: .default, policy: .longFormAudio)
+                sessionReady = true
+            }
+            try session.setActive(true)
+        } catch {
+            problem = "The sound couldn't start: \(error.localizedDescription)"
+            return
+        }
+        send(command, on: queue)
+    }
+
+    private func send(_ command: Command, on queue: DispatchQueue = Core.player) {
+        Task {
+            do {
+                let _: Nothing? = try await Core.call(command, on: queue)
+            } catch {
+                problem = error.localizedDescription
+            }
+            await refresh()
+        }
+    }
+
+    // MARK: Following the Rust player
+
+    private func refresh() async {
+        guard let new: PlayerState = try? await Core.call(Command(cmd: "state"), on: Core.player) else { return }
+        let old = state
+        sampledAt = .now
+        if new != old { state = new }
+        if let error = new.error, error != old.error { problem = error }
+        if new.revision != old.revision, let list: QueueList = try? await Core.call(Command(cmd: "queue"), on: Core.player) {
+            queue = list.entries
+            queueIndex = list.index
+        }
+        if new.entryId != old.entryId || new.track?.videoId != old.track?.videoId, let track = new.track {
+            onSong(track)
+            loadLyrics(track)
+        }
+        let jumped = abs(new.position - shownPosition) > 2
+        if new.track != old.track || new.status != old.status || new.duration != old.duration || jumped { showNowPlaying() }
+        shownPosition = new.position
+    }
+
+    private func loadLyrics(_ track: Track) {
+        lyrics = nil
+        lyricsLoading = true
+        Task {
+            let found: Lyrics? = try? await Core.call(Command(cmd: "lyrics", track: track))
+            guard self.track?.videoId == track.videoId else { return }
+            lyrics = found
+            lyricsLoading = false
+        }
+    }
+
+    // MARK: The system
+
+    private func showNowPlaying() {
+        let center = MPNowPlayingInfoCenter.default()
+        guard let track else {
+            center.nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: track.title,
+            MPMediaItemPropertyArtist: track.artistLine,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position(),
+            MPNowPlayingInfoPropertyPlaybackRate: state.status == "playing" ? 1.0 : 0.0,
+        ]
+        info[MPMediaItemPropertyAlbumTitle] = track.album?.name
+        info[MPMediaItemPropertyPlaybackDuration] = state.duration
+        if let url = track.thumbnail {
+            if artwork?.url == url {
+                info[MPMediaItemPropertyArtwork] = artwork?.image
+            } else {
+                Task {
+                    guard let image = await ImageLoader.load(url, pixels: 600), self.track?.thumbnail == url else { return }
+                    artwork = (url, Self.systemArtwork(image))
+                    showNowPlaying()
+                }
+            }
+        }
+        center.nowPlayingInfo = info
+        center.playbackState = playing ? .playing : .paused
+    }
+
+    /// Outside the main actor: the system asks for the picture on its own thread.
+    private nonisolated static func systemArtwork(_ image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    private func observeSystem() {
+        let remote = MPRemoteCommandCenter.shared()
+        func on(_ command: MPRemoteCommand, _ run: @escaping @MainActor (Player, MPRemoteCommandEvent) -> Void) {
+            command.addTarget { [weak self] event in
+                Task { @MainActor in if let self { run(self, event) } }
+                return .success
+            }
+        }
+        on(remote.playCommand) { p, _ in p.resume() }
+        on(remote.pauseCommand) { p, _ in p.pause() }
+        on(remote.togglePlayPauseCommand) { p, _ in p.toggle() }
+        on(remote.nextTrackCommand) { p, _ in p.next() }
+        on(remote.previousTrackCommand) { p, _ in p.back() }
+        on(remote.changePlaybackPositionCommand) { p, event in
+            if let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime { p.seek(to: to) }
+        }
+
+        let center = NotificationCenter.default
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let info = note.userInfo
+            let began = info?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
+            let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            Task { @MainActor in self?.interrupted(began: began, resume: options.contains(.shouldResume)) }
+        }
+        center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.sessionReady = false
+                self?.interrupted(began: true, resume: false)
+            }
+        }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            // Headphones pulled out: stop, as every player does.
+            let unplugged = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            Task { @MainActor in if unplugged, let self, self.playing { self.pause() } }
+        }
+    }
+
+    private func interrupted(began: Bool, resume: Bool) {
+        if began {
+            outputLost = track != nil
+            if playing { pause() }
+        } else if resume, track != nil {
+            self.resume()
+        }
+    }
+}

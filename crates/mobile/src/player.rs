@@ -1,0 +1,527 @@
+//! Carries out the shared player's decisions on the audio engine, as
+//! `ui/src/playback.rs` does on the desktop.
+
+use std::sync::Arc;
+use std::thread;
+
+use anyhow::{Result, anyhow};
+use audio::{Dsp, Engine, Event, Media, TrackSpec};
+use model::Track;
+use parking_lot::Mutex;
+use providers::youtube::YouTube;
+use serde_json::{Value, json};
+use state::player::{BackPlan, NextPlan, PlayerState};
+use state::queue::{QueueSource, Tier};
+
+/// Songs in a row that may fail before playback stops trying the next one.
+const MAX_FAILURES: u32 = 3;
+
+#[derive(Default)]
+struct Inner {
+    player: PlayerState,
+    /// Whether the listener wants sound, also while a song still loads.
+    want_play: bool,
+    loading: bool,
+    error: Option<String>,
+    /// Where the current song starts, until the engine plays it.
+    start_sec: f64,
+    /// Counts loads, so a slow one can't replace a newer one.
+    seq: u64,
+    prepared: Option<String>,
+    /// The entry whose stream was refused, and how many retries it had.
+    retry: Option<(String, usize)>,
+    failures: u32,
+    /// Goes up whenever the queue changes, so the app knows to fetch it.
+    revision: u64,
+}
+
+#[derive(Default)]
+pub struct Core {
+    pub yt: Arc<YouTube>,
+    /// Opened by the first song: iOS wants the audio session active first.
+    pub(crate) engine: Mutex<Option<Arc<Engine>>>,
+    inner: Mutex<Inner>,
+}
+
+impl Core {
+    pub(crate) fn engine(self: &Arc<Self>) -> Result<Arc<Engine>> {
+        let mut slot = self.engine.lock();
+        if let Some(e) = slot.as_ref() {
+            return Ok(e.clone());
+        }
+        let engine = Arc::new(Engine::new(None)?);
+        engine.set_dsp(Dsp { normalize: true, ..Default::default() });
+        *slot = Some(engine.clone());
+        let (core, events) = (self.clone(), engine.events().clone());
+        thread::Builder::new().name("player-events".into()).spawn(move || {
+            while let Ok(ev) = events.recv() {
+                core.on_event(ev);
+            }
+        })?;
+        Ok(engine)
+    }
+
+    // ---- Commands ------------------------------------------------------------------
+
+    pub fn play_tracks(self: &Arc<Self>, tracks: &[Track], start: usize, source: QueueSource, shuffle: Option<bool>) -> Result<Value> {
+        self.engine()?;
+        let mut s = self.inner.lock();
+        if let Some(on) = shuffle {
+            s.player.shuffle = on;
+        }
+        let at = s.player.play_tracks(tracks, start, source).ok_or_else(|| anyhow!("There are no songs here"))?;
+        self.begin(&mut s, at, true)
+    }
+
+    pub fn play_track(self: &Arc<Self>, track: Track, source: QueueSource) -> Result<Value> {
+        self.engine()?;
+        let mut s = self.inner.lock();
+        let at = s.player.play_track(track, source);
+        self.begin(&mut s, at, true)
+    }
+
+    pub fn radio(self: &Arc<Self>, track: Track) -> Result<Value> {
+        self.engine()?;
+        let mut s = self.inner.lock();
+        if s.player.start_radio(&track) {
+            s.revision += 1;
+        } else {
+            self.begin(&mut s, 0, true)?;
+        }
+        drop(s);
+        let list = self.yt.radio(&track.video_id)?;
+        let mut s = self.inner.lock();
+        s.player.append_radio(&track, list, Tier::Context);
+        s.revision += 1;
+        s.prepared = None;
+        self.prepare_next(&mut s);
+        Ok(Value::Null)
+    }
+
+    pub fn enqueue(self: &Arc<Self>, tracks: &[Track], next: bool) -> Result<Value> {
+        let mut s = self.inner.lock();
+        s.player.insert_user(tracks, None, next);
+        s.revision += 1;
+        if s.player.index < 0 && !s.player.queue.is_empty() {
+            drop(s);
+            self.engine()?;
+            return self.begin(&mut self.inner.lock(), 0, true);
+        }
+        self.prepare_next(&mut s);
+        Ok(Value::Null)
+    }
+
+    /// A change to the queue or its modes that leaves the current song playing.
+    pub fn edit(self: &Arc<Self>, change: impl FnOnce(&mut PlayerState)) -> Value {
+        let mut s = self.inner.lock();
+        change(&mut s.player);
+        s.revision += 1;
+        self.prepare_next(&mut s);
+        self.top_up(&mut s, false);
+        Value::Null
+    }
+
+    pub fn play(self: &Arc<Self>) -> Result<Value> {
+        let engine = self.engine()?;
+        let mut s = self.inner.lock();
+        s.want_play = true;
+        if s.loading || s.player.current().is_none() {
+            return Ok(Value::Null);
+        }
+        // Finished or failed: the engine holds nothing to resume.
+        let ours = engine.snapshot().key.as_deref() == s.player.current().map(|e| e.entry_id.as_str());
+        if s.error.is_some() || !ours {
+            let at = s.start_sec;
+            s.failures = 0;
+            self.load(&mut s, at);
+        } else {
+            engine.play();
+        }
+        Ok(Value::Null)
+    }
+
+    pub fn pause(&self) -> Value {
+        self.inner.lock().want_play = false;
+        if let Some(e) = self.engine.lock().as_ref() {
+            e.pause();
+        }
+        Value::Null
+    }
+
+    pub fn next(self: &Arc<Self>) -> Result<Value> {
+        let mut s = self.inner.lock();
+        s.failures = 0;
+        self.advance(&mut s, false)
+    }
+
+    pub fn back(self: &Arc<Self>) -> Result<Value> {
+        let engine = self.engine()?;
+        let mut s = self.inner.lock();
+        s.failures = 0;
+        match s.player.plan_back(self.position(&s)) {
+            BackPlan::Index(i) => self.begin(&mut s, i, true),
+            BackPlan::Restart if s.loading => Ok(Value::Null),
+            BackPlan::Restart => {
+                engine.seek(0.0);
+                Ok(Value::Null)
+            }
+        }
+    }
+
+    pub fn seek(self: &Arc<Self>, to: f64) -> Result<Value> {
+        let engine = self.engine()?;
+        let mut s = self.inner.lock();
+        if s.loading || s.error.is_some() {
+            s.start_sec = to;
+        } else {
+            engine.seek(to);
+        }
+        Ok(Value::Null)
+    }
+
+    pub fn jump(self: &Arc<Self>, index: usize) -> Result<Value> {
+        let mut s = self.inner.lock();
+        s.failures = 0;
+        match s.player.jump_to(index) {
+            Some(i) => self.begin(&mut s, i, true),
+            None => Ok(Value::Null),
+        }
+    }
+
+    pub fn reopen_output(self: &Arc<Self>, play: bool) -> Result<Value> {
+        let engine = self.engine()?;
+        let mut s = self.inner.lock();
+        let at = self.position(&s);
+        engine.set_device(None)?;
+        s.want_play = play;
+        if s.player.current().is_some() {
+            self.load(&mut s, at);
+        }
+        Ok(Value::Null)
+    }
+
+    pub fn state(&self) -> Value {
+        let s = self.inner.lock();
+        let snap = self.engine.lock().as_ref().map(|e| e.snapshot()).unwrap_or_default();
+        let current = s.player.current();
+        let ours = current.is_some_and(|e| snap.key.as_ref() == Some(&e.entry_id));
+        let status = if current.is_none() {
+            "idle"
+        } else if s.error.is_some() {
+            "error"
+        } else if s.loading || (ours && snap.playing && snap.buffering) {
+            "loading"
+        } else if ours && snap.playing {
+            "playing"
+        } else {
+            "paused"
+        };
+        json!({
+            "status": status,
+            "want_play": s.want_play,
+            "error": s.error,
+            "entry_id": current.map(|e| &e.entry_id),
+            "track": current.map(|e| &e.track),
+            "position": if ours { snap.position_sec } else { s.start_sec },
+            // YouTube's own figure: the container of a fragmented file can claim more.
+            "duration": current.and_then(|e| e.track.duration_sec).map(f64::from).or(snap.duration_sec.filter(|_| ours)),
+            "shuffle": s.player.shuffle,
+            "repeat": s.player.repeat,
+            "autoplay": s.player.autoplay,
+            "revision": s.revision,
+        })
+    }
+
+    pub fn queue(&self) -> Value {
+        let s = self.inner.lock();
+        json!({ "index": s.player.index, "entries": s.player.queue })
+    }
+
+    // ---- Playing -------------------------------------------------------------------
+
+    fn position(&self, s: &Inner) -> f64 {
+        let snap = self.engine.lock().as_ref().map(|e| e.snapshot()).unwrap_or_default();
+        let ours = snap.key.is_some() && snap.key.as_deref() == s.player.current().map(|e| e.entry_id.as_str());
+        if ours { snap.position_sec } else { s.start_sec }
+    }
+
+    fn begin(self: &Arc<Self>, s: &mut Inner, index: usize, play: bool) -> Result<Value> {
+        s.player.started(index);
+        s.revision += 1;
+        s.want_play = play;
+        self.load(s, 0.0);
+        self.top_up(s, false);
+        Ok(Value::Null)
+    }
+
+    fn advance(self: &Arc<Self>, s: &mut Inner, auto: bool) -> Result<Value> {
+        match s.player.plan_next(auto) {
+            NextPlan::RepeatOne => self.load(s, 0.0),
+            plan @ NextPlan::Index(_) => {
+                if let Some(i) = s.player.apply_next(&plan) {
+                    return self.begin(s, i, true);
+                }
+            }
+            NextPlan::End => {
+                if auto {
+                    // Play starts the last song over, not at its end.
+                    s.want_play = false;
+                    s.start_sec = 0.0;
+                    if let Some(e) = self.engine.lock().as_ref() {
+                        e.stop();
+                    }
+                }
+                self.top_up(s, true);
+            }
+        }
+        Ok(Value::Null)
+    }
+
+    /// Finds the current song's stream and hands it to the engine.
+    fn load(self: &Arc<Self>, s: &mut Inner, start_sec: f64) {
+        let Some(entry) = s.player.current().cloned() else { return };
+        let Some(engine) = self.engine.lock().clone() else { return };
+        s.seq += 1;
+        s.error = None;
+        s.start_sec = start_sec;
+        s.prepared = None;
+        if start_sec == 0.0 && engine.promote_queued(&entry.entry_id, s.want_play) {
+            s.loading = false;
+            return self.prepare_next(s);
+        }
+        s.loading = true;
+        engine.stop();
+        let seq = s.seq;
+        let attempt = s.retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map_or(0, |(_, n)| *n);
+        let core = self.clone();
+        thread::spawn(move || {
+            let found = core.resolve(&entry.track, attempt);
+            let mut s = core.inner.lock();
+            if s.seq != seq {
+                return;
+            }
+            match found {
+                Ok((song, mut spec)) => {
+                    core.swap_in(&mut s, &entry.entry_id, song);
+                    spec.key = entry.entry_id;
+                    spec.start_sec = s.start_sec;
+                    s.loading = false;
+                    engine.load(spec, s.want_play);
+                }
+                Err(e) => {
+                    drop(s);
+                    core.failed(seq, format!("{e:#}"));
+                }
+            }
+        });
+    }
+
+    /// The song's stream, and the song itself when the track was its video.
+    fn resolve(&self, track: &Track, attempt: usize) -> Result<(Option<Track>, TrackSpec)> {
+        let song = if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
+        let id = &song.as_ref().unwrap_or(track).video_id;
+        let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id, attempt - 1)? };
+        let spec = TrackSpec {
+            key: String::new(),
+            media: Media::Http { url: r.url, length: r.content_length },
+            start_sec: 0.0,
+            loudness_db: r.loudness_db,
+            duration_hint: r.duration_sec.or(track.duration_sec.map(f64::from)),
+        };
+        Ok((song, spec))
+    }
+
+    fn swap_in(&self, s: &mut Inner, entry_id: &str, song: Option<Track>) {
+        let Some(song) = song else { return };
+        if let Some(e) = s.player.queue.iter_mut().find(|e| e.entry_id == entry_id) {
+            e.track = song;
+            s.revision += 1;
+        }
+    }
+
+    /// Loads the song that follows, so it starts with no gap.
+    fn prepare_next(self: &Arc<Self>, s: &mut Inner) {
+        let Some(engine) = self.engine.lock().clone() else { return };
+        let next = match s.player.plan_next(true) {
+            NextPlan::Index(i) if i as isize == s.player.index + 1 => s.player.queue.get(i).cloned(),
+            _ => None,
+        };
+        let Some(entry) = next else {
+            s.prepared = None;
+            return engine.queue_next(None);
+        };
+        if s.prepared.as_ref() == Some(&entry.entry_id) {
+            return;
+        }
+        s.prepared = Some(entry.entry_id.clone());
+        engine.queue_next(None);
+        let core = self.clone();
+        thread::spawn(move || {
+            let found = core.resolve(&entry.track, 0);
+            let mut s = core.inner.lock();
+            if s.prepared.as_ref() != Some(&entry.entry_id) {
+                return;
+            }
+            match found {
+                Ok((song, mut spec)) => {
+                    core.swap_in(&mut s, &entry.entry_id, song);
+                    spec.key = entry.entry_id;
+                    engine.queue_next(Some(spec));
+                }
+                Err(e) => {
+                    log::info!("next song not prepared: {e:#}");
+                    s.prepared = None;
+                }
+            }
+        });
+    }
+
+    /// Autoplay: more songs like this one once the queue runs low. `start`
+    /// plays the first of them, when the queue has already ended.
+    fn top_up(self: &Arc<Self>, s: &mut Inner, start: bool) {
+        if !start && s.player.upcoming().len() > 2 {
+            return;
+        }
+        let Some(seed) = s.player.autoplay_seed_needed(start) else { return };
+        let (core, seq) = (self.clone(), s.seq);
+        thread::spawn(move || {
+            let Ok(list) = core.yt.radio(&seed.video_id) else { return };
+            let mut s = core.inner.lock();
+            if s.player.append_radio(&seed, list, Tier::Autoplay) == 0 {
+                return;
+            }
+            s.revision += 1;
+            if start && s.seq == seq {
+                let _ = core.advance(&mut s, false);
+            } else if !s.loading {
+                core.prepare_next(&mut s);
+            }
+        });
+    }
+
+    fn on_event(self: &Arc<Self>, ev: Event) {
+        let mut s = self.inner.lock();
+        let current = s.player.current().map(|e| e.entry_id.clone());
+        match ev {
+            Event::Loaded { key, .. } if Some(&key) == current.as_ref() => {
+                s.retry = None;
+                s.failures = 0;
+                self.prepare_next(&mut s);
+            }
+            Event::Advanced { key } => {
+                let Some(i) = s.player.queue.iter().position(|e| e.entry_id == key) else { return };
+                s.player.started(i);
+                s.revision += 1;
+                s.start_sec = 0.0;
+                s.prepared = None;
+                self.prepare_next(&mut s);
+                self.top_up(&mut s, false);
+            }
+            Event::Ended { key } if Some(&key) == current.as_ref() => {
+                let _ = self.advance(&mut s, true);
+            }
+            Event::Error { key, message } => {
+                if Some(&key) == current.as_ref() {
+                    let seq = s.seq;
+                    s.start_sec = self.position(&s);
+                    drop(s);
+                    self.failed(seq, message);
+                } else if s.prepared.as_ref() == Some(&key) {
+                    s.prepared = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The current song can't play: another try if YouTube refused the stream,
+    /// else the next song, unless it's the connection that is gone.
+    fn failed(self: &Arc<Self>, seq: u64, message: String) {
+        let refused = message.contains("status 403") || message.contains("status 401");
+        let online = refused || providers::http::online();
+        let mut s = self.inner.lock();
+        if s.seq != seq {
+            return;
+        }
+        let Some(entry) = s.player.current().cloned() else { return };
+        let tries = s.retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map_or(0, |(_, n)| *n);
+        if refused && tries < 2 {
+            s.retry = Some((entry.entry_id, tries + 1));
+            self.yt.renew_player_visitor();
+            let at = s.start_sec;
+            return self.load(&mut s, at);
+        }
+        log::warn!("{} can't play: {message}", entry.track.video_id);
+        if let Some(e) = self.engine.lock().as_ref() {
+            e.stop();
+        }
+        s.loading = false;
+        s.failures += 1;
+        s.error = Some(if online { message } else { "You're offline. Press play once your connection is back.".into() });
+        if online && s.want_play && s.failures < MAX_FAILURES && matches!(s.player.plan_next(false), NextPlan::Index(_)) {
+            let _ = self.advance(&mut s, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn wait(core: &Arc<Core>, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        let until = Instant::now() + Duration::from_secs(25);
+        loop {
+            let v = core.state();
+            if ok(&v) {
+                return v;
+            }
+            assert!(Instant::now() < until, "timed out waiting for {what}: {v}");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Plays from YouTube, silently: `cargo test -p mobile -- --ignored`.
+    #[test]
+    #[ignore = "needs the internet and an audio output"]
+    fn plays_skips_seeks_and_advances() {
+        let core = Arc::new(Core::default());
+        core.engine().unwrap().set_volume(0.0);
+        let songs = core.yt.search("let down radiohead", Some(providers::youtube::SearchFilter::Songs)).unwrap().songs;
+        let tracks: Vec<Track> = songs.iter().filter_map(|i| i.as_track()).take(3).collect();
+        assert_eq!(tracks.len(), 3);
+        let source = QueueSource { title: "Test".into(), kind: state::queue::SourceType::Search, id: None };
+        let playing = |v: &Value| v["status"] == "playing" && v["position"].as_f64().unwrap() > 0.5;
+
+        core.play_tracks(&tracks, 0, source, None).unwrap();
+        let first = wait(&core, "the first song", playing);
+        core.pause();
+        wait(&core, "the pause", |v| v["status"] == "paused");
+        core.play().unwrap();
+        core.next().unwrap();
+        let second = wait(&core, "the second song", |v| playing(v) && v["entry_id"] != first["entry_id"]);
+        // Near its end the next song takes over by itself.
+        core.seek(second["duration"].as_f64().unwrap() - 4.0).unwrap();
+        wait(&core, "the third song", |v| playing(v) && v["entry_id"] != second["entry_id"] && v["entry_id"] != first["entry_id"]);
+        // After an interruption it carries on from the same place.
+        core.seek(60.0).unwrap();
+        wait(&core, "the seek", |v| playing(v) && v["position"].as_f64().unwrap() > 60.0);
+        core.reopen_output(true).unwrap();
+        let v = wait(&core, "the new output", playing);
+        assert!(v["position"].as_f64().unwrap() >= 60.0, "{v}");
+        // The last song ends the queue; Play starts it over.
+        core.edit(|p| {
+            p.set_autoplay(false);
+            p.queue.truncate(p.index as usize + 1);
+        });
+        core.seek(v["duration"].as_f64().unwrap() - 2.0).unwrap();
+        wait(&core, "the end", |v| v["status"] == "paused" && v["position"] == 0.0);
+        core.play().unwrap();
+        let v = wait(&core, "the last song again", playing);
+        assert!(v["position"].as_f64().unwrap() < 10.0, "{v}");
+        core.edit(|p| p.set_autoplay(true));
+        wait(&core, "autoplay", |_| core.queue()["entries"].as_array().unwrap().len() > 3);
+        core.pause();
+    }
+}

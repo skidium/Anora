@@ -1,0 +1,392 @@
+import SwiftUI
+
+// MARK: - Pictures
+
+enum ImageLoader {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    /// googleusercontent resizes on demand; it refuses bursts of odd sizes, so
+    /// these are the ones YouTube Music asks for (youtube/artwork.rs).
+    static func address(_ url: String, pixels: CGFloat) -> String {
+        guard url.contains("googleusercontent.com") || url.contains("ggpht.com") else { return url }
+        let size = [60, 120, 226, 544, 1200].first { CGFloat($0) >= pixels } ?? 1200
+        var base = url
+        if let cut = url.lastIndex(of: "="), !url[cut...].contains("/") { base = String(url[..<cut]) }
+        return "\(base)=w\(size)-h\(size)-l90-rj"
+    }
+
+    static func cached(_ url: String, pixels: CGFloat) -> UIImage? {
+        cache.object(forKey: address(url, pixels: pixels) as NSString)
+    }
+
+    static func load(_ url: String, pixels: CGFloat) async -> UIImage? {
+        if let image = cached(url, pixels: pixels) { return image }
+        let address = address(url, pixels: pixels)
+        guard let link = URL(string: address), let (data, _) = try? await URLSession.shared.data(from: link),
+              let image = await UIImage(data: data)?.byPreparingForDisplay() else { return nil }
+        cache.setObject(image, forKey: address as NSString)
+        return image
+    }
+}
+
+/// A picture that fills whatever frame it is given.
+struct Picture: View {
+    var url: String?
+    var pixels: CGFloat
+    @State private var loaded: (url: String, image: UIImage)?
+
+    var body: some View {
+        Rectangle()
+            .fill(.quaternary)
+            .overlay {
+                if let url, let image = loaded?.url == url ? loaded?.image : ImageLoader.cached(url, pixels: pixels) {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").foregroundStyle(.tertiary)
+                }
+            }
+            .clipped()
+            .task(id: url) {
+                guard let url, let image = await ImageLoader.load(url, pixels: pixels) else { return }
+                loaded = (url, image)
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+struct Artwork: View {
+    var url: String?
+    var size: CGFloat
+    var radius: CGFloat = 8
+    var wide = false
+    var round = false
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: round ? size : radius, style: .continuous)
+        Picture(url: url, pixels: size * scale)
+            .frame(width: wide ? size * 16 / 9 : size, height: size)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
+// MARK: - Loading a page
+
+/// Loads a page once, with a way to try again.
+struct Loading<Value, Content: View>: View {
+    var load: () async throws -> Value
+    @ViewBuilder var content: (Value) -> Content
+    @State private var value: Value?
+    @State private var error: String?
+    @State private var attempt = 0
+
+    var body: some View {
+        Group {
+            if let value {
+                content(value)
+            } else if let error {
+                ContentUnavailableView {
+                    Label("Can't Load This", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") {
+                        self.error = nil
+                        attempt += 1
+                    }
+                    .buttonStyle(.glass)
+                }
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: attempt) {
+            guard value == nil else { return }
+            do { value = try await load() } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+// MARK: - Songs and cards
+
+struct TrackMenu: View {
+    var track: Track
+    @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        let saved = library.has(track)
+        Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "minus.circle" : "plus") { library.toggle(track) }
+        Divider()
+        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue([track], next: true) }
+        Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
+        Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
+        Divider()
+        if let link = URL(string: "https://music.youtube.com/watch?v=\(track.videoId)") {
+            ShareLink("Share Song", item: link)
+        }
+        if let id = track.album?.id {
+            Button("Go to Album", systemImage: "square.stack") { router.open(.album(id)) }
+        }
+        if let artist = track.artists.first {
+            Button("Go to Artist", systemImage: "music.microphone") { router.open(.artist(artist.id ?? "name:\(artist.name)")) }
+        }
+    }
+}
+
+struct ExplicitBadge: View {
+    var body: some View {
+        Image(systemName: "e.square.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Explicit")
+    }
+}
+
+/// A song in a list: its number on an album, its cover everywhere else.
+struct TrackRow: View {
+    var track: Track
+    var number: Int?
+    /// On an album page the artist is already at the top.
+    var showArtist = true
+    var play: () -> Void
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let current = player.track?.videoId == track.videoId
+        HStack(spacing: 12) {
+            Button(action: play) {
+                HStack(spacing: 12) {
+                    if let number {
+                        Group {
+                            if current { playingMark } else { Text("\(number)").foregroundStyle(.secondary) }
+                        }
+                        .frame(width: 26)
+                    } else {
+                        Artwork(url: track.thumbnail, size: 48, radius: 6)
+                            .overlay { if current { playingMark.foregroundStyle(.white).shadow(radius: 3) } }
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(track.title)
+                            if track.explicit { ExplicitBadge() }
+                        }
+                        if showArtist, !track.artistLine.isEmpty {
+                            Text(track.artistLine).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(!track.playable)
+            .opacity(track.playable ? 1 : 0.4)
+            Menu { TrackMenu(track: track) } label: {
+                Image(systemName: "ellipsis").frame(width: 32, height: 40).contentShape(.rect)
+            }
+            .tint(.primary)
+            .accessibilityLabel("More")
+        }
+        .padding(.vertical, 6)
+        .contextMenu { TrackMenu(track: track) }
+        .accessibilityIdentifier("track")
+    }
+
+    private var playingMark: some View {
+        Image(systemName: "waveform")
+            .symbolEffect(.variableColor.iterative, isActive: player.playing)
+            .foregroundStyle(.accent)
+            .accessibilityLabel("Playing")
+    }
+}
+
+/// Song rows with Apple Music's inset dividers.
+struct TrackList: View {
+    var tracks: [Track]
+    var numbered = false
+    var artists = true
+    var source: QueueSource
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in
+                TrackRow(track: track, number: numbered ? i + 1 : nil, showArtist: artists) {
+                    player.play(tracks, from: i, source: source, shuffle: false)
+                }
+                if i < tracks.count - 1 { Divider().padding(.leading, numbered ? 38 : 60) }
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+}
+
+/// An album, playlist, artist or song as a cover with two lines under it.
+struct ItemCard: View {
+    var item: MusicItem
+    var size: CGFloat = 160
+    @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+
+    var body: some View {
+        Group {
+            if let route = item.route {
+                NavigationLink(value: route) { card }
+            } else {
+                Button { if let track = item.track { player.play(track, source: .home) } } label: { card }
+            }
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if let track = item.track {
+                TrackMenu(track: track)
+            } else {
+                let saved = library.has(item.id)
+                Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "minus.circle" : "plus") { library.toggle(item) }
+            }
+        }
+        .accessibilityIdentifier("card-\(item.kind)")
+    }
+
+    private var card: some View {
+        VStack(alignment: item.isArtist ? .center : .leading, spacing: 2) {
+            Artwork(url: item.thumbnail, size: size, wide: item.wide, round: item.isArtist).padding(.bottom, 4)
+            HStack(spacing: 4) {
+                Text(item.title)
+                if item.explicit { ExplicitBadge() }
+            }
+            if !item.isArtist { Text(item.line).foregroundStyle(.secondary) }
+        }
+        .font(.footnote)
+        .lineLimit(1)
+        .frame(width: item.wide ? size * 16 / 9 : size)
+        .contentShape(.rect)
+    }
+}
+
+extension MusicItem {
+    /// The artist where one is known, else the second line without its "Album • ".
+    var line: String {
+        if !artists.isEmpty { return artists.map(\.name).formatted(.list(type: .and, width: .narrow)) }
+        let parts = subtitle.components(separatedBy: " • ")
+        return parts.count > 1 ? parts.dropFirst().joined(separator: " • ") : subtitle
+    }
+}
+
+extension QueueSource {
+    static let home = QueueSource(title: "Home", kind: "home")
+    static let search = QueueSource(title: "Search", kind: "search")
+    static let library = QueueSource(title: "Library", kind: "library")
+}
+
+/// A shelf's heading, with the chevron when it leads somewhere.
+struct ShelfTitle: View {
+    var title: String
+    var strapline: String?
+    var route: Route?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            if let strapline { Text(strapline.capitalized).font(.footnote).foregroundStyle(.secondary) }
+            if let route {
+                NavigationLink(value: route) {
+                    HStack(spacing: 5) {
+                        Text(title)
+                        Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(title)
+            }
+        }
+        .font(.title2.bold())
+        .lineLimit(1)
+        .padding(.horizontal, 20)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+struct ShelfView: View {
+    var shelf: Shelf
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ShelfTitle(title: shelf.title, strapline: shelf.strapline, route: route)
+            if shelf.layout == "tracks" {
+                SongPages(title: shelf.title, tracks: shelf.items.compactMap(\.track))
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(shelf.items.enumerated()), id: \.offset) { ItemCard(item: $1, size: shelf.layout == "video" ? 130 : 160) }
+                    }
+                    .scrollTargetLayout()
+                }
+                .shelfScrolling()
+            }
+        }
+    }
+
+    private var route: Route? {
+        if let all = shelf.seeAll { return .browse(shelf.title, all) }
+        return shelf.layout == "tracks" ? nil : .items(shelf.title, shelf.items)
+    }
+}
+
+/// Four songs to a column, columns side by side.
+struct SongPages: View {
+    var title: String
+    var tracks: [Track]
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHGrid(rows: Array(repeating: GridItem(.fixed(60), spacing: 0), count: min(4, max(1, tracks.count))), spacing: 14) {
+                ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in
+                    TrackRow(track: track) { player.play(tracks, from: i, source: QueueSource(title: title, kind: "home"), shuffle: false) }
+                        .containerRelativeFrame(.horizontal) { width, _ in max(0, width - 14) }
+                        .overlay(alignment: .bottom) { if i % 4 != 3 { Divider().padding(.leading, 60) } }
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .shelfScrolling()
+    }
+}
+
+extension View {
+    func shelfScrolling() -> some View {
+        scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned).contentMargins(.horizontal, 20, for: .scrollContent)
+    }
+}
+
+struct ItemGrid: View {
+    var title: String
+    var items: [MusicItem]
+
+    var body: some View {
+        ScrollView { ItemGridContent(items: items).padding(.vertical, 12) }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Two covers to a row.
+struct ItemGridContent: View {
+    var items: [MusicItem]
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        // Two columns, 20 at the sides and 16 between.
+        let size = max(120, (width - 56) / 2)
+        LazyVGrid(columns: [GridItem(spacing: 16), GridItem()], spacing: 18) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ItemCard(item: item, size: item.wide ? size * 9 / 16 : size)
+            }
+        }
+        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}

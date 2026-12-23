@@ -1,0 +1,191 @@
+//! Anora for phones: the shared crates behind one C function that takes a
+//! JSON command and answers with JSON (`{"ok": …}` or `{"error": "…"}`).
+//! Commands block, so the app calls them off its main thread.
+
+mod player;
+
+use std::ffi::{CStr, CString, c_char};
+use std::sync::{Arc, LazyLock};
+
+use anyhow::{Context, Result};
+use model::{SearchResults, Track};
+use providers::lyrics::{Alignment, LyricLine, LyricsTrack};
+use providers::youtube::{SearchFilter, YouTube};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use state::queue::QueueSource;
+
+use player::Core;
+
+static CORE: LazyLock<Arc<Core>> = LazyLock::new(|| Arc::new(Core::default()));
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+enum Command {
+    // Browsing
+    Locale { hl: String, gl: String },
+    Home,
+    Explore,
+    Moods,
+    Browse { id: String, params: Option<String> },
+    Album { id: String },
+    Playlist { id: String },
+    Artist { id: String },
+    Search { q: String },
+    Lyrics { track: Track },
+    // Playing
+    PlayTracks { tracks: Vec<Track>, start: usize, source: QueueSource, #[serde(default)] shuffle: Option<bool> },
+    PlayTrack { track: Track, source: QueueSource },
+    Radio { track: Track },
+    Enqueue { tracks: Vec<Track>, next: bool },
+    Play,
+    Pause,
+    Next,
+    Back,
+    Seek { to: f64 },
+    Jump { index: usize },
+    Remove { index: usize },
+    Move { from: usize, to: usize },
+    Shuffle,
+    Repeat,
+    Autoplay { on: bool },
+    /// The system took the audio output away (a call, a media services reset).
+    ReopenOutput { play: bool },
+    State,
+    Queue,
+}
+
+/// Everything for `q`. YouTube's mixed results can leave out a song's artist,
+/// so the songs come from the songs search, asked at the same time.
+fn search(yt: &YouTube, q: &str) -> Result<SearchResults> {
+    let (all, songs) = std::thread::scope(|scope| {
+        let songs = scope.spawn(|| yt.search(q, Some(SearchFilter::Songs)));
+        (yt.search(q, None), songs.join())
+    });
+    let mut all = all?;
+    if let Ok(Ok(found)) = songs
+        && !found.songs.is_empty()
+    {
+        all.songs = found.songs;
+    }
+    for item in &mut all.top {
+        if let Some(song) = all.songs.iter().find(|s| s.id == item.id) {
+            *item = song.clone();
+        }
+    }
+    Ok(all)
+}
+
+fn line_json(l: &LyricLine) -> Value {
+    json!({
+        "start": l.time_ms,
+        "end": l.has_known_end().then(|| l.end_ms()),
+        "text": l.text,
+        "words": l.words.iter().map(|w| json!({ "start": w.start_ms, "end": w.end_ms, "text": w.text })).collect::<Vec<_>>(),
+        "background": l.background.as_ref().map(|b| b.text.clone()),
+        "trailing": l.alignment == Alignment::End,
+    })
+}
+
+fn lyrics(core: &Core, track: &Track) -> Value {
+    let q = LyricsTrack {
+        video_id: track.video_id.clone(),
+        title: track.title.clone(),
+        artist: track.artist_line(),
+        duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
+        album: track.album.as_ref().map(|a| a.name.clone()),
+        local_path: None,
+    };
+    let settings = state::settings::Settings::default().lyrics;
+    let found = providers::lyrics::lookup(core.yt.clone(), &q, &settings.enabled_sources(), settings.prefer_syllables, |_, _| {});
+    found.map_or(Value::Null, |r| json!({ "label": r.label, "synced": r.synced, "lines": r.lines.iter().map(line_json).collect::<Vec<_>>() }))
+}
+
+fn run(core: &Arc<Core>, request: &str) -> Result<Value> {
+    let yt = &core.yt;
+    Ok(match serde_json::from_str(request).context("bad request")? {
+        Command::Locale { hl, gl } => {
+            yt.set_locale(&hl, &gl);
+            Value::Null
+        }
+        Command::Home => serde_json::to_value(yt.home()?)?,
+        Command::Explore => serde_json::to_value(yt.explore()?)?,
+        Command::Moods => serde_json::to_value(yt.moods_and_genres()?)?,
+        Command::Browse { id, params } => serde_json::to_value(yt.browse_page(&id, params.as_deref())?)?,
+        Command::Album { id } => serde_json::to_value(yt.album(&id)?)?,
+        Command::Playlist { id } => serde_json::to_value(yt.playlist(&id)?)?,
+        Command::Artist { id } => serde_json::to_value(yt.artist(&id)?)?,
+        Command::Search { q } => serde_json::to_value(search(yt, &q)?)?,
+        Command::Lyrics { track } => lyrics(core, &track),
+        Command::PlayTracks { tracks, start, source, shuffle } => core.play_tracks(&tracks, start, source, shuffle)?,
+        Command::PlayTrack { track, source } => core.play_track(track, source)?,
+        Command::Radio { track } => core.radio(track)?,
+        Command::Enqueue { tracks, next } => core.enqueue(&tracks, next)?,
+        Command::Play => core.play()?,
+        Command::Pause => core.pause(),
+        Command::Next => core.next()?,
+        Command::Back => core.back()?,
+        Command::Seek { to } => core.seek(to)?,
+        Command::Jump { index } => core.jump(index)?,
+        Command::Remove { index } => core.edit(|p| p.remove_at(index)),
+        Command::Move { from, to } => core.edit(|p| p.move_entry(from, to)),
+        Command::Shuffle => core.edit(|p| p.toggle_shuffle()),
+        Command::Repeat => core.edit(|p| p.cycle_repeat()),
+        Command::Autoplay { on } => core.edit(|p| p.set_autoplay(on)),
+        Command::ReopenOutput { play } => core.reopen_output(play)?,
+        Command::State => core.state(),
+        Command::Queue => core.queue(),
+    })
+}
+
+fn answer(request: &str) -> String {
+    // A panic must not unwind into Swift.
+    let done = std::panic::catch_unwind(|| run(&CORE, request));
+    match done {
+        Ok(Ok(v)) => json!({ "ok": v }),
+        Ok(Err(e)) => json!({ "error": format!("{e:#}") }),
+        Err(_) => json!({ "error": "Something went wrong inside Anora" }),
+    }
+    .to_string()
+}
+
+/// Runs one command. The answer is freed with `anora_free`.
+///
+/// # Safety
+/// `request` is null or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anora_call(request: *const c_char) -> *mut c_char {
+    let request = if request.is_null() { "".into() } else { unsafe { CStr::from_ptr(request) }.to_string_lossy() };
+    // JSON escapes NUL, so the answer never holds one.
+    CString::new(answer(&request)).unwrap_or_default().into_raw()
+}
+
+/// # Safety
+/// `answer` is null or came from `anora_call`, and is freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anora_free(answer: *mut c_char) {
+    if !answer.is_null() {
+        drop(unsafe { CString::from_raw(answer) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bad_requests_answer_with_an_error() {
+        for bad in ["", "{}", r#"{"cmd":"nope"}"#, r#"{"cmd":"seek"}"#] {
+            let v: Value = serde_json::from_str(&answer(bad)).unwrap();
+            assert!(v["error"].is_string(), "{bad}: {v}");
+        }
+    }
+
+    #[test]
+    fn the_c_function_round_trips() {
+        let request = CString::new(r#"{"cmd":"locale","hl":"en","gl":"US"}"#).unwrap();
+        let out = unsafe { anora_call(request.as_ptr()) };
+        assert_eq!(unsafe { CStr::from_ptr(out) }.to_str().unwrap(), r#"{"ok":null}"#);
+        unsafe { anora_free(out) };
+    }
+}

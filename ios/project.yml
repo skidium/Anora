@@ -1,0 +1,46 @@
+# The Xcode project is generated from this file: `xcodegen` in this folder.
+# Build the Rust library first (see .github/workflows/ios.yml).
+name: Anora
+options:
+  bundleIdPrefix: app.anora
+  deploymentTarget: { iOS: "26.0" }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ARCHS: arm64
+targets:
+  Anora:
+    type: application
+    platform: iOS
+    sources: [Anora]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.anora.ios
+        SWIFT_OBJC_BRIDGING_HEADER: Anora/Bridge.h
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+        OTHER_LDFLAGS: -lanora_mobile -liconv -framework AudioToolbox -framework CoreAudio -framework Security
+    info:
+      path: Anora/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+  AnoraUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: Anora }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Anora:
+    build: { targets: { Anora: all, AnoraUITests: [test] } }
+    test: { targets: [AnoraUITests] }

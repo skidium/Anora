@@ -1,0 +1,61 @@
+# Builds Anora for iPhone as an unsigned .ipa (a sideloading app signs it with
+# your own Apple ID) and walks through it in a simulator, keeping screenshots.
+name: iOS
+
+on:
+  push:
+    branches: [ios]
+    paths: ["ios/**", "crates/**", "!crates/ui/**", "Cargo.lock", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+
+jobs:
+  ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p mobile --target aarch64-apple-ios
+      - run: brew install xcodegen && cd ios && xcodegen
+      - run: >
+          xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
+          -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Anora.app Payload/
+          zip -qry Anora-iOS-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
+
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-ios-sim }
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p mobile --target aarch64-apple-ios-sim
+      - run: brew install xcodegen && cd ios && xcodegen
+      - run: >
+          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora
+          -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet
+      - if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: screenshots }

@@ -1,0 +1,250 @@
+import Foundation
+
+/// One command for the Rust side (crates/mobile/src/lib.rs `Command`).
+struct Command: Encodable {
+    var cmd: String
+    var hl: String?
+    var gl: String?
+    var id: String?
+    var params: String?
+    var q: String?
+    var track: Track?
+    var tracks: [Track]?
+    var start: Int?
+    var source: QueueSource?
+    var shuffle: Bool?
+    var next: Bool?
+    var on: Bool?
+    var play: Bool?
+    var index: Int?
+    var from: Int?
+    var to: Double?
+}
+
+struct CoreError: LocalizedError {
+    var errorDescription: String?
+}
+
+/// What a command with nothing to say answers with.
+struct Nothing: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+
+enum Core {
+    /// Player commands run one after another; pages load side by side.
+    static let player = DispatchQueue(label: "anora.player", qos: .userInitiated)
+    static let pages = DispatchQueue(label: "anora.pages", qos: .userInitiated, attributes: .concurrent)
+
+    private struct Answer<T: Decodable>: Decodable {
+        var ok: T?
+        var error: String?
+    }
+
+    static func call<T: Decodable>(_ command: Command, on queue: DispatchQueue = pages) async throws -> T? {
+        try await withCheckedThrowingContinuation { done in
+            queue.async { done.resume(with: Result { try run(command) }) }
+        }
+    }
+
+    /// A page that has to be there.
+    static func page<T: Decodable>(_ command: Command) async throws -> T {
+        guard let page: T = try await call(command) else { throw CoreError(errorDescription: "Nothing came back") }
+        return page
+    }
+
+    private static func run<T: Decodable>(_ command: Command) throws -> T? {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let request = String(decoding: try encoder.encode(command), as: UTF8.self)
+        guard let raw = anora_call(request) else { throw CoreError(errorDescription: "Anora didn't answer") }
+        defer { anora_free(raw) }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let answer = try decoder.decode(Answer<T>.self, from: Data(bytes: raw, count: strlen(raw)))
+        if let error = answer.error { throw CoreError(errorDescription: error) }
+        return answer.ok
+    }
+}
+
+// MARK: - The shared data types (crates/model, crates/state)
+
+struct ArtistRef: Codable, Hashable {
+    var name: String
+    var id: String?
+}
+
+struct AlbumRef: Codable, Hashable {
+    var name: String
+    var id: String?
+}
+
+struct Track: Codable, Hashable {
+    var videoId: String
+    var title: String
+    var artists: [ArtistRef]
+    var album: AlbumRef?
+    var durationSec: Int?
+    var explicit: Bool
+    var thumbnail: String?
+    var index: Int?
+    var plays: String?
+    var unavailable: String?
+    var video: Bool?
+
+    var artistLine: String { artists.map(\.name).formatted(.list(type: .and, width: .narrow)) }
+    var playable: Bool { unavailable == nil || unavailable == "greyed" }
+}
+
+struct MusicItem: Codable, Hashable {
+    var kind: String
+    var id: String
+    var title: String
+    var subtitle: String
+    var artists: [ArtistRef]
+    var album: AlbumRef?
+    var thumbnail: String?
+    var wide: Bool
+    var durationSec: Int?
+    var explicit: Bool
+
+    var isArtist: Bool { kind == "artist" }
+
+    var track: Track? {
+        guard kind == "song" || kind == "video" else { return nil }
+        return Track(videoId: id, title: title, artists: artists, album: album, durationSec: durationSec,
+                     explicit: explicit, thumbnail: thumbnail, video: kind == "video")
+    }
+
+    var route: Route? {
+        switch kind {
+        case "album": .album(id)
+        case "playlist": .playlist(id)
+        case "artist": .artist(id)
+        default: nil
+        }
+    }
+}
+
+struct BrowseLink: Codable, Hashable {
+    var browseId: String
+    var params: String?
+}
+
+struct Shelf: Codable, Hashable {
+    var title: String
+    var strapline: String?
+    var layout: String
+    var items: [MusicItem]
+    var seeAll: BrowseLink?
+}
+
+struct HeaderInfo: Codable, Hashable {
+    var title: String
+    var subtitle: String
+    var meta: String
+    var description: String?
+    var thumbnail: String?
+    var artists: [ArtistRef]
+}
+
+/// An album or a playlist: both are a header and songs.
+struct ListPage: Codable {
+    var id: String
+    var header: HeaderInfo
+    var tracks: [Track]
+    var more: [Shelf]?
+}
+
+struct ArtistPage: Codable {
+    var id: String
+    var name: String
+    var description: String?
+    var heroImage: String?
+    var topSongs: [Track]
+    var shelves: [Shelf]
+}
+
+struct HomePage: Codable {
+    var shelves: [Shelf]
+}
+
+struct BrowsePage: Codable {
+    var title: String
+    var shelves: [Shelf]
+    var grid: [MusicItem]
+    var tracks: [Track]
+}
+
+struct Category: Codable, Hashable {
+    var title: String
+    var color: UInt32
+    var link: BrowseLink
+}
+
+struct CategoryGroup: Codable, Hashable {
+    var title: String
+    var categories: [Category]
+}
+
+struct SearchResults: Codable {
+    var top: [MusicItem]
+    var songs: [MusicItem]
+    var artists: [MusicItem]
+    var albums: [MusicItem]
+    var playlists: [MusicItem]
+    var videos: [MusicItem]
+}
+
+/// Where a queue came from; `kind` is one of `SourceType`'s names.
+struct QueueSource: Codable, Hashable {
+    var title: String
+    var kind: String
+    var id: String?
+}
+
+struct QueueEntry: Codable, Identifiable, Hashable {
+    var entryId: String
+    var track: Track
+    var source: QueueSource?
+    var id: String { entryId }
+}
+
+struct QueueList: Codable {
+    var index: Int
+    var entries: [QueueEntry]
+}
+
+struct PlayerState: Codable, Equatable {
+    var status = "idle"
+    var wantPlay = false
+    var error: String?
+    var entryId: String?
+    var track: Track?
+    var position = 0.0
+    var duration: Double?
+    var shuffle = false
+    var `repeat` = "off"
+    var autoplay = true
+    var revision = 0
+}
+
+struct LyricWord: Codable, Hashable {
+    var start: Double
+    var end: Double
+    var text: String
+}
+
+struct LyricLine: Codable, Hashable {
+    var start: Double
+    var end: Double?
+    var text: String
+    var words: [LyricWord]
+    var background: String?
+    var trailing: Bool
+}
+
+struct Lyrics: Codable {
+    var label: String
+    var synced: Bool
+    var lines: [LyricLine]
+}
