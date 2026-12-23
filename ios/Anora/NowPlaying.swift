@@ -384,13 +384,15 @@ struct QueueView: View {
             .padding(.horizontal, 28)
             List {
                 if !player.history.isEmpty {
-                    Section("History") {
+                    Section {
                         ForEach(player.history.suffix(20)) { row($0) }
+                    } header: {
+                        Text("History").font(.headline).foregroundStyle(.white).textCase(nil).padding(.leading, 12)
                     }
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    ForEach(player.upcoming) { row($0) }
+                    ForEach(player.upcoming) { row($0, movable: true) }
                         .onMove { from, to in if let first = from.first { player.move(first, to: to) } }
                         .onDelete { $0.map { player.upcoming[$0] }.forEach(player.remove) }
                 } header: {
@@ -399,6 +401,7 @@ struct QueueView: View {
                         if let from = player.upcoming.first?.source?.title { Text("From \(from)").font(.footnote) }
                     }
                     .textCase(nil)
+                    .padding(.leading, 12)
                 }
                 .listRowBackground(Color.clear)
             }
@@ -421,7 +424,7 @@ struct QueueView: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func row(_ entry: QueueEntry) -> some View {
+    private func row(_ entry: QueueEntry, movable: Bool = false) -> some View {
         Button { player.jump(to: entry) } label: {
             HStack(spacing: 12) {
                 Artwork(url: entry.track.thumbnail, size: 46, radius: 6)
@@ -431,7 +434,7 @@ struct QueueView: View {
                 }
                 .lineLimit(1)
                 Spacer(minLength: 0)
-                Image(systemName: "line.3.horizontal").opacity(0.5).accessibilityHidden(true)
+                if movable { Image(systemName: "line.3.horizontal").opacity(0.5).accessibilityHidden(true) }
             }
             .contentShape(.rect)
         }

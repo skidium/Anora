@@ -298,7 +298,8 @@ extension Color {
         var (hue, saturation, brightness): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
         color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
         // Greys stay grey.
-        self.init(hue: hue, saturation: saturation < 0.1 ? saturation : max(saturation, 0.7), brightness: min(brightness, 0.72))
+        let grey = saturation < 0.1
+        self.init(hue: hue, saturation: grey ? saturation : max(saturation, 0.7), brightness: min(brightness, grey ? 0.5 : 0.72))
     }
 }
 

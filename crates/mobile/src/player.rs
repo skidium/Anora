@@ -482,6 +482,37 @@ mod tests {
         }
     }
 
+    /// The engine alone, on a silent file: run in the iPhone simulator, where
+    /// YouTube refuses GitHub's network.
+    #[test]
+    #[ignore = "needs an audio output"]
+    fn sound_output_runs() {
+        const RATE: u32 = 44_100;
+        let bytes = RATE * 2 * 5;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1u16, 1].map(u16::to_le_bytes).concat());
+        wav.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+        wav.extend([2u16, 16].map(u16::to_le_bytes).concat());
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        wav.resize(44 + bytes as usize, 0);
+        let path = std::env::temp_dir().join(format!("anora-silence-{}.wav", std::process::id()));
+        std::fs::write(&path, wav).unwrap();
+        let engine = Engine::new(None).unwrap();
+        engine.load(TrackSpec { key: "a".into(), media: Media::File(path.clone()), start_sec: 0.0, loudness_db: None, duration_hint: None }, true);
+        let until = Instant::now() + Duration::from_secs(10);
+        while engine.snapshot().position_sec < 1.0 {
+            assert!(Instant::now() < until, "no sound was drawn: {:?}", engine.snapshot());
+            thread::sleep(Duration::from_millis(50));
+        }
+        engine.stop();
+        let _ = std::fs::remove_file(path);
+    }
+
     /// Plays from YouTube, silently: `cargo test -p mobile -- --ignored`.
     #[test]
     #[ignore = "needs the internet and an audio output"]

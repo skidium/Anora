@@ -20,16 +20,18 @@ env:
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
 
 jobs:
-  ipa:
+  # One job: GitHub is often short of Macs, and a second one may never start.
+  iphone:
     runs-on: macos-26
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-apple-ios }
+        with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p mobile --target aarch64-apple-ios
+        with: { cache-on-failure: true }
       - run: brew install xcodegen && cd ios && xcodegen
+      - run: cargo build --release -p mobile --target aarch64-apple-ios
       - run: >
           xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
           -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
@@ -41,17 +43,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
 
-  simulator:
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with: { targets: aarch64-apple-ios-sim }
-      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p mobile --target aarch64-apple-ios-sim
-      - run: brew install xcodegen && cd ios && xcodegen
-      - run: >
+      - name: Walk through the app
+        run: >
           xcodebuild test -project ios/Anora.xcodeproj -scheme Anora
           -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet
       - if: always()
@@ -59,3 +53,8 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: screenshots, path: "screenshots\n!screenshots/*.mp4" }
+      - name: Sound output in the simulator
+        run: |
+          xcrun simctl bootstatus "iPhone 17 Pro" -b
+          cargo test --release -p mobile --lib --target aarch64-apple-ios-sim -- --ignored sound_output_runs
+        env: { CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted }

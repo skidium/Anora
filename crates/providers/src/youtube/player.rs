@@ -81,6 +81,10 @@ const AGE_GATE: [&str; 4] = ["confirm your age", "age-restricted", "inappropriat
 /// Why a refusal is about the track, not the client (resolver.ts permanentReason).
 fn permanent_reason(status: &str, reason: &str) -> Option<(String, bool)> {
     let text = reason.to_lowercase();
+    // "Sign in to confirm you're not a bot" is about the network, not the song.
+    if text.contains("not a bot") {
+        return None;
+    }
     if AGE_GATE.iter().any(|p| text.contains(p)) {
         return Some(("This track is age-restricted. Sign in to YouTube Music to play it.".into(), true));
     }
@@ -292,6 +296,7 @@ mod tests {
     #[test]
     fn verdicts() {
         assert!(permanent_reason("LOGIN_REQUIRED", "Sign in to confirm your age").unwrap().1);
+        assert_eq!(permanent_reason("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot"), None);
         assert_eq!(permanent_reason("UNPLAYABLE", "The page needs to be reloaded."), None);
         assert!(permanent_reason("UNPLAYABLE", "Not available in your country").is_some());
     }
