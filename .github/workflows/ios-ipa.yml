@@ -1,6 +1,4 @@
-# Only the .ipa, on an Intel Mac: Apple silicon ones, which ios.yml needs for
-# its simulator tests, often have a long queue.
-name: iOS app file
+# Build the unsigned .ipa on a supported Apple Silicon macOS runner.`r`nname: iOS app file
 
 on:
   push:
@@ -21,7 +19,7 @@ env:
 
 jobs:
   ipa:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
