@@ -1,4 +1,5 @@
-# Build the unsigned .ipa on a supported Apple Silicon macOS runner.`r`nname: iOS app file
+# Build the unsigned .ipa on a supported Apple Silicon macOS runner.
+name: iOS app file
 
 on:
   push:
