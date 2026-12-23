@@ -772,6 +772,11 @@ struct LyricsView: View {
         }
     }
 
+    private func reveal() {
+        Touch.last = .now
+        if !controls { withAnimation(.spring(duration: 0.4)) { controls = true } }
+    }
+
     /// When each line comes up: a little ahead of its first word, so it is in
     /// place by then, but not while the line before is still being sung.
     private static func starts(_ lyrics: Lyrics) -> [Double] {
@@ -844,7 +849,7 @@ private struct Glide: Equatable {
         guard time > 0 else { return distance }
         // A spring that never overshoots.
         let pace = 2 * Double.pi / 0.6 * time
-        return distance * (1 + pace) * exp(-pace)
+        return distance * CGFloat((1 + pace) * exp(-pace))
     }
 }
 
@@ -856,7 +861,7 @@ private struct Trailing: ViewModifier {
         // Lines far off the screen needn't move.
         let near = glides.last.map { abs($0.line - line) < 14 } ?? false
         TimelineView(.animation(paused: !near)) { context in
-            content.offset(y: near ? glides.reduce(0) { $0 + $1.lag(line, at: context.date) } : 0)
+            content.offset(y: near ? glides.reduce(CGFloat(0)) { $0 + $1.lag(line, at: context.date) } : 0)
         }
     }
 }
