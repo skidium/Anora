@@ -941,18 +941,19 @@ private struct LineView: View {
 
     var body: some View {
         TimelineView(.animation(paused: !active)) { context in
-            // The words are one text whatever is being sung, so they can't move or wrap differently.
+            // Lines illuminate as a whole, matching the recording's line-by-line lyrics.
             let now = active ? player.position(at: context.date) * 1000 : passed ? .infinity : -.infinity
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
-                    Self.text(line.text, line.words).textRenderer(singing)
+                    Text(verbatim: line.text)
+                        .foregroundStyle(.white.opacity(active ? 1 : dim))
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
                     if let adlib = line.background {
                         // There only while its line is lit, and without its brackets.
-                        Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
+                        Text(verbatim: Self.bare(adlib.text))
+                            .foregroundStyle(.white.opacity(0.7))
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
@@ -969,6 +970,8 @@ private struct LineView: View {
         // Leaves the other singer's side free.
         .padding(line.trailing ? .leading : .trailing, 24)
         .scaleEffect(active ? 1 : 0.98, anchor: line.trailing ? .trailing : .leading)
+        .animation(Glide.curve, value: active)
+        .animation(.easeOut(duration: 0.3), value: dim)
         .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.text.isEmpty ? "Instrumental" : line.text)
@@ -989,73 +992,6 @@ private struct LineView: View {
     }
 
     private static func bare(_ text: String) -> String { text.filter { !"()（）".contains($0) } }
-
-    /// The line cut at its words, each piece knowing when it's sung.
-    private static func text(_ line: String, _ words: [LyricWord]) -> Text {
-        var rest = line[...]
-        var out = Text(verbatim: "")
-        for (i, word) in words.enumerated() {
-            guard let found = rest.range(of: word.text.trimmingCharacters(in: .whitespaces)) else { continue }
-            var end = i + 1 < words.count ? found.upperBound : rest.endIndex
-            // Spaces and commas go with the word before them.
-            if i + 1 < words.count, let next = rest.range(of: words[i + 1].text.trimmingCharacters(in: .whitespaces), range: found.upperBound..<rest.endIndex) { end = next.lowerBound }
-            out = out + Text(verbatim: String(rest[..<end])).customAttribute(WordTime(start: word.start, end: word.end))
-            rest = rest[end...]
-        }
-        return rest.isEmpty ? out : out + Text(verbatim: String(rest))
-    }
-}
-
-private struct WordTime: TextAttribute {
-    var start: Double
-    var end: Double
-}
-
-/// Draws a lyric line with its words filling from left to right as they are sung.
-private struct Singing: TextRenderer {
-    /// In milliseconds.
-    var now: Double
-    /// 1 on the line being sung, 0 on the others.
-    var lit: Double
-    var dim: Double
-
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(lit, dim) }
-        set { (lit, dim) = (newValue.first, newValue.second) }
-    }
-
-    /// None at the sides: lines set to the right would move out by it.
-    var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0) }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                let word = run[WordTime.self]
-                let length = word.map { max(1, $0.end - $0.start) } ?? 1
-                let sung = word.map { min(1, max(0, (now - $0.start) / length)) } ?? 1
-                var under = context
-                // Sung words sit a touch higher.
-                if word != nil { under.translateBy(x: 0, y: -2 * min(1, sung * 3) * lit) }
-                var over = under
-                under.opacity = dim
-                under.draw(run)
-                guard sung > 0, lit > 0 else { continue }
-                over.opacity = lit
-                // A long held word glows.
-                if length > 1200, sung < 1 { over.addFilter(.shadow(color: .white.opacity(0.6 * sin(sung * .pi)), radius: 8)) }
-                if sung < 1 {
-                    let box = run.typographicBounds.rect
-                    let soft = min(36, box.width * 0.5)
-                    let edge = box.minX + (box.width + soft) * sung
-                    over.clipToLayer { mask in
-                        mask.fill(Path(box.insetBy(dx: -12, dy: -12)),
-                                  with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: edge - soft, y: 0), endPoint: CGPoint(x: edge, y: 0)))
-                    }
-                }
-                over.draw(run)
-            }
-        }
-    }
 }
 
 // MARK: - Queue
