@@ -7,7 +7,7 @@ struct HomeView: View {
         Loading { try await Core.page(Command(cmd: "home")) as HomePage } content: { page in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
-                    if let first = page.shelves.first(where: { $0.layout == "square" }) {
+                    if let first = page.shelves.music.first(where: { $0.layout == "square" }) {
                         VStack(alignment: .leading, spacing: 10) {
                             ShelfTitle(title: "Top Picks for You")
                             TopPicks(items: first.items)
@@ -16,8 +16,8 @@ struct HomeView: View {
                     if !library.recent.isEmpty {
                         SongShelf(title: "Recently Played", tracks: library.recent)
                     }
-                    ForEach(Array(page.shelves.enumerated()), id: \.offset) { i, shelf in
-                        if i != page.shelves.firstIndex(where: { $0.layout == "square" }) { ShelfView(shelf: shelf) }
+                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { i, shelf in
+                        if i != page.shelves.music.firstIndex(where: { $0.layout == "square" }) { ShelfView(shelf: shelf) }
                     }
                 }
                 .padding(.vertical, 12)
@@ -85,8 +85,8 @@ struct NewView: View {
         Loading { try await Core.page(Command(cmd: "explore")) as BrowsePage } content: { page in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
-                    if let albums = page.shelves.first(where: { $0.layout == "square" }) { Featured(items: Array(albums.items.prefix(6))) }
-                    ForEach(Array(page.shelves.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
+                    if let albums = page.shelves.music.first(where: { $0.layout == "square" }) { Featured(items: Array(albums.items.prefix(6))) }
+                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
                 }
                 .padding(.vertical, 12)
             }
@@ -226,7 +226,7 @@ struct SearchView: View {
                                         .shadow(color: .black.opacity(0.3), radius: 3)
                                         .frame(maxWidth: .infinity, minHeight: 104, alignment: .bottomLeading)
                                         .padding(12)
-                                        .background(Color(rgb: category.color).gradient, in: .rect(cornerRadius: 12, style: .continuous))
+                                        .background(Color(tile: category.color).gradient, in: .rect(cornerRadius: 12, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityIdentifier("category")
@@ -292,8 +292,13 @@ struct SearchView: View {
 }
 
 extension Color {
-    init(rgb: UInt32) {
-        self.init(red: Double(rgb >> 16 & 0xFF) / 255, green: Double(rgb >> 8 & 0xFF) / 255, blue: Double(rgb & 0xFF) / 255)
+    /// YouTube's 0xRRGGBB, deepened where it's too pale for white words.
+    init(tile rgb: UInt32) {
+        let color = UIColor(red: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+        var (hue, saturation, brightness): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
+        color.getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: nil)
+        // Greys stay grey.
+        self.init(hue: hue, saturation: saturation < 0.1 ? saturation : max(saturation, 0.7), brightness: min(brightness, 0.72))
     }
 }
 
@@ -331,7 +336,7 @@ struct BrowseView: View {
         Loading { try await Core.page(Command(cmd: "browse", id: link.browseId, params: link.params)) as BrowsePage } content: { page in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 30) {
-                    ForEach(Array(page.shelves.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
+                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
                     if !page.grid.isEmpty { ItemGridContent(items: page.grid) }
                     if !page.tracks.isEmpty { TrackList(tracks: page.tracks, source: QueueSource(title: title, kind: "playlist", id: link.browseId)) }
                 }
@@ -495,7 +500,7 @@ struct ListView: View {
                 if !page.header.meta.isEmpty {
                     Text(page.header.meta).font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(20)
                 }
-                ForEach(Array((page.more ?? []).enumerated()), id: \.offset) { ShelfView(shelf: $1).padding(.top, 14) }
+                ForEach(Array((page.more ?? []).music.enumerated()), id: \.offset) { ShelfView(shelf: $1).padding(.top, 14) }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -504,12 +509,14 @@ struct ListView: View {
                         library.toggle(MusicItem(kind: command, id: id, title: page.header.title, subtitle: page.header.subtitle, artists: page.header.artists,
                                                  thumbnail: page.header.thumbnail, wide: false, explicit: false))
                     }
+                    .tint(.primary)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("More", systemImage: "ellipsis") {
                         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: true) }
                         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: false) }
                     }
+                    .tint(.primary)
                 }
             }
         }
@@ -572,7 +579,7 @@ struct ArtistView: View {
                             SongPages(title: page.name, tracks: page.topSongs)
                         }
                     }
-                    ForEach(Array(page.shelves.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
+                    ForEach(Array(page.shelves.music.enumerated()), id: \.offset) { ShelfView(shelf: $1) }
                     if let about = page.description, !about.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ShelfTitle(title: "About")

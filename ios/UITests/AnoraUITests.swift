@@ -47,7 +47,7 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("track").waitForExistence(timeout: 30), "Search found nothing")
         sleep(2)
         shot("7 Results")
-        element("track").buttons.firstMatch.tap()
+        app.buttons["track"].firstMatch.tap()
         // YouTube can refuse a data centre's address, so this isn't a failure here.
         sleep(12)
         let refused = app.alerts.firstMatch

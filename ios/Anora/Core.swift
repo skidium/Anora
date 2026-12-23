@@ -138,6 +138,17 @@ struct Shelf: Codable, Hashable {
     var seeAll: BrowseLink?
 }
 
+extension [Shelf] {
+    /// Without what Anora can't open, such as podcast episodes.
+    var music: [Shelf] {
+        compactMap { shelf in
+            var shelf = shelf
+            shelf.items.removeAll { $0.route == nil && $0.track == nil }
+            return shelf.items.isEmpty ? nil : shelf
+        }
+    }
+}
+
 struct HeaderInfo: Codable, Hashable {
     var title: String
     var subtitle: String
