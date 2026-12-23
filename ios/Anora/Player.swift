@@ -39,6 +39,8 @@ final class Player {
     var playing: Bool { state.wantPlay && state.status != "error" }
     var duration: Double { state.duration ?? 0 }
     var history: [QueueEntry] { queueIndex > 0 ? Array(queue[..<min(queueIndex, queue.count)]) : [] }
+    /// What the song was started from.
+    var source: QueueSource? { queue.indices.contains(queueIndex) ? queue[queueIndex].source : nil }
     var upcoming: [QueueEntry] { queueIndex + 1 < queue.count ? Array(queue[(queueIndex + 1)...]) : [] }
 
     /// Smooth between the samples taken four times a second.

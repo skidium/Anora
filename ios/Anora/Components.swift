@@ -149,7 +149,6 @@ struct TrackMenu: View {
     var track: Track
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
-    @Environment(Router.self) private var router
 
     var body: some View {
         let saved = library.has(track)
@@ -163,10 +162,29 @@ struct TrackMenu: View {
         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
         Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
         Divider()
-        if let id = track.album?.id {
+        GoTo(track: track)
+    }
+}
+
+/// Where a song leads: the playlist it was started from, its album and its artist.
+struct GoTo: View {
+    var track: Track
+    var source: QueueSource?
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        // Pages of YouTube's own ("FE…") call themselves playlists too.
+        if let source, source.kind == "playlist", let id = source.id, !id.hasPrefix("FE") {
+            Button { router.open(.playlist(id)) } label: {
+                Label("Go to Playlist", systemImage: "music.note.list")
+                Text(source.title)
+            }
+        }
+        let from = source?.kind == "album" ? source : nil
+        if let id = track.album?.id ?? from?.id {
             Button { router.open(.album(id)) } label: {
                 Label("Go to Album", systemImage: "square.stack")
-                if let name = track.album?.name { Text(name) }
+                if let name = track.album?.name ?? from?.title { Text(name) }
             }
         }
         if let artist = track.artists.first {
@@ -270,10 +288,11 @@ struct ItemCard: View {
     var size: CGFloat = 160
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
+    @Namespace private var place
 
     var body: some View {
         Group {
-            if let route = item.route {
+            if let route = item.route(from: place) {
                 NavigationLink(value: route) { card }
             } else {
                 Button { if let track = item.track { player.play(track, source: .home) } } label: { card }
@@ -293,7 +312,7 @@ struct ItemCard: View {
 
     private var card: some View {
         VStack(alignment: item.isArtist ? .center : .leading, spacing: 2) {
-            Artwork(url: item.thumbnail, size: size, wide: item.wide, round: item.isArtist).padding(.bottom, 4)
+            Artwork(url: item.thumbnail, size: size, wide: item.wide, round: item.isArtist).zoomSource(item, place, radius: 8).padding(.bottom, 4)
             HStack(spacing: 4) {
                 Text(item.title)
                 if item.explicit { ExplicitBadge() }
@@ -397,7 +416,16 @@ struct SongPages: View {
     }
 }
 
+extension MusicItem {
+    /// Albums and playlists open out of their cover (`zoomSource`).
+    func route(from place: Namespace.ID) -> Route? { route.map { isArtist ? $0 : .zoom($0, id, place) } }
+}
+
 extension View {
+    func zoomSource(_ item: MusicItem, _ place: Namespace.ID, radius: CGFloat) -> some View {
+        matchedTransitionSource(id: item.id, in: place) { $0.clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous)) }
+    }
+
     func shelfScrolling() -> some View {
         scrollIndicators(.hidden).scrollTargetBehavior(.viewAligned).contentMargins(.horizontal, 20, for: .scrollContent)
     }

@@ -23,6 +23,12 @@ final class AnoraUITests: XCTestCase {
         sleep(1)
     }
 
+    /// YouTube can refuse a data centre's address; that isn't a failure here.
+    private func closeRefusal() {
+        if app.alerts.firstMatch.waitForExistence(timeout: 8) { app.alerts.firstMatch.buttons["OK"].tap() }
+        sleep(1)
+    }
+
     private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
 
     func testTabs() {
@@ -33,6 +39,15 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("play-all").waitForExistence(timeout: 30), "The playlist didn't load")
         sleep(2)
         shot("2 Playlist")
+        app.navigationBars.buttons.firstMatch.tap()
+        sleep(1)
+        XCTAssert(element("top-pick").isHittable, "Going back from the playlist didn't work")
+        app.swipeUp()
+        sleep(1)
+        shot("2 Small mini player")
+        app.swipeDown()
+        sleep(1)
+        shot("2 Large mini player")
         app.tabBars.buttons["New"].tap()
         XCTAssert(element("card-album").waitForExistence(timeout: 30), "New didn't load")
         sleep(3)
@@ -89,6 +104,27 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(loaded, "The artist didn't load from the menu")
     }
 
+    /// Two singers, one of them on the right, and adlibs.
+    func testDuet() {
+        app.tabBars.buttons["Search"].tap()
+        let field = app.searchFields.firstMatch
+        XCTAssert(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Playboi Carti Rather Lie\n")
+        XCTAssert(element("track").waitForExistence(timeout: 30), "Search found nothing")
+        app.buttons["track"].firstMatch.tap()
+        closeRefusal()
+        element("mini-player").tap()
+        XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
+        app.buttons["Lyrics"].firstMatch.tap()
+        sleep(8)
+        for page in 1...3 {
+            shot("17 Duet \(page)")
+            if element("lyrics").exists { element("lyrics").swipeUp() }
+            sleep(1)
+        }
+    }
+
     func testSearchAndPlay() {
         app.tabBars.buttons["Search"].tap()
         XCTAssert(element("category").waitForExistence(timeout: 30), "The categories didn't load")
@@ -127,12 +163,20 @@ final class AnoraUITests: XCTestCase {
         element("mini-player").tap()
         XCTAssert(playing.waitForExistence(timeout: 5), "Now Playing didn't open again")
         sleep(1)
-        for _ in 0..<2 {
+        for skip in 0..<4 {
             let before = element("song-name").label
-            element("next-song").tap()
-            sleep(3)
-            XCTAssertNotEqual(element("song-name").label, before, "Next didn't change the song")
+            if skip < 3 { element("next-song").tap() } else { element("song-name").swipeLeft() }
+            sleep(2)
+            XCTAssertNotEqual(element("song-name").label, before, "Skip \(skip) didn't change the song")
+            closeRefusal()
+            XCTAssert(playing.exists, "The message about a song closed the player")
         }
+        element("song-name").tap()
+        sleep(1)
+        shot("9 Where the song leads")
+        XCTAssert(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Go to Artist'")).firstMatch.exists, "The name has no menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        sleep(1)
         shot("9 Two songs on")
         app.buttons["Lyrics"].firstMatch.tap()
         sleep(4)

@@ -46,12 +46,13 @@ struct SongShelf: View {
 /// The tall cards at the top of Home: a cover running into a panel of its own colour.
 struct TopPicks: View {
     var items: [MusicItem]
+    @Namespace private var place
 
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 14) {
                 ForEach(items, id: \.id) { item in
-                    if let route = item.route {
+                    if let route = item.route(from: place) {
                         NavigationLink(value: route) {
                             VStack(spacing: 0) {
                                 Picture(url: item.thumbnail, pixels: 720).frame(width: 240, height: 240)
@@ -70,6 +71,7 @@ struct TopPicks: View {
                                 .clipped()
                             }
                             .clipShape(.rect(cornerRadius: 14, style: .continuous))
+                            .zoomSource(item, place, radius: 14)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("top-pick")
@@ -101,12 +103,13 @@ struct NewView: View {
 /// The wide cards that open New, with their words above the picture.
 struct Featured: View {
     var items: [MusicItem]
+    @Namespace private var place
 
     var body: some View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: 12) {
                 ForEach(items, id: \.id) { item in
-                    if let route = item.route {
+                    if let route = item.route(from: place) {
                         NavigationLink(value: route) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("NEW RELEASE").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
@@ -115,6 +118,7 @@ struct Featured: View {
                                 Picture(url: item.thumbnail, pixels: 1200)
                                     .aspectRatio(1.5, contentMode: .fit)
                                     .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                                    .zoomSource(item, place, radius: 10)
                                     .padding(.top, 6)
                             }
                             .lineLimit(1)
@@ -647,11 +651,12 @@ struct ArtistView: View {
 private struct Latest: View {
     var item: MusicItem
     @Environment(Library.self) private var library
+    @Namespace private var place
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
-            if let route = item.route {
-                NavigationLink(value: route) { Artwork(url: item.thumbnail, size: 98, radius: 8) }.buttonStyle(.plain).accessibilityLabel(item.title)
+            if let route = item.route(from: place) {
+                NavigationLink(value: route) { Artwork(url: item.thumbnail, size: 98, radius: 8).zoomSource(item, place, radius: 8) }.buttonStyle(.plain).accessibilityLabel(item.title)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("LATEST RELEASE").font(.caption2.weight(.medium)).foregroundStyle(.secondary)

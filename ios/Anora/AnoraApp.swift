@@ -45,6 +45,8 @@ enum Route: Hashable {
     case items(String, [MusicItem])
     case savedSongs
     case saved(String, String)
+    /// A page that grows out of the cover it was opened by, and shrinks back into it.
+    indirect case zoom(Route, String, Namespace.ID)
 }
 
 /// Which tab is open and what is pushed on it, so Now Playing can go to an album.
@@ -91,12 +93,10 @@ final class Router {
 }
 
 struct RootView: View {
-    @Environment(Player.self) private var player
     @Environment(Router.self) private var router
 
     var body: some View {
         @Bindable var router = router
-        @Bindable var player = player
         TabView(selection: $router.page) {
             Tab("Home", systemImage: "house.fill", value: Page.home) { stack(.home) { HomeView() } }
             Tab("New", systemImage: "square.grid.2x2.fill", value: Page.new) { stack(.new) { NewView() } }
@@ -113,26 +113,49 @@ struct RootView: View {
         .fullScreenCover(isPresented: Binding { router.playerUp } set: { if !$0 { router.hidePlayer() } }) {
             PlayerCard().presentationBackground(.clear)
         }
-        .alert("Can't Play", isPresented: Binding { player.problem != nil } set: { if !$0 { player.problem = nil } }) {
-            Button("OK") {}
-        } message: {
-            Text(player.problem ?? "")
-        }
+        // Shown from here it would close the player, which shows its own.
+        .modifier(ProblemAlert(active: !router.playerUp))
     }
 
     private func stack(_ page: Page, @ViewBuilder _ root: () -> some View) -> some View {
         NavigationStack(path: router.path(page)) {
             root().navigationDestination(for: Route.self) { route in
-                switch route {
-                case .album(let id): ListView(command: "album", id: id)
-                case .playlist(let id): ListView(command: "playlist", id: id)
-                case .artist(let id): ArtistView(id: id)
-                case .browse(let title, let link): BrowseView(title: title, link: link)
-                case .items(let title, let items): ItemGrid(title: title, items: items)
-                case .savedSongs: SavedSongsView()
-                case .saved(let title, let kind): SavedItemsView(title: title, kind: kind)
+                if case .zoom(let page, let id, let place) = route {
+                    PageView(route: page).navigationTransition(.zoom(sourceID: id, in: place))
+                } else {
+                    PageView(route: route)
                 }
             }
+        }
+    }
+}
+
+private struct PageView: View {
+    var route: Route
+
+    var body: some View {
+        switch route {
+        case .album(let id): ListView(command: "album", id: id)
+        case .playlist(let id): ListView(command: "playlist", id: id)
+        case .artist(let id): ArtistView(id: id)
+        case .browse(let title, let link): BrowseView(title: title, link: link)
+        case .items(let title, let items): ItemGrid(title: title, items: items)
+        case .savedSongs: SavedSongsView()
+        case .saved(let title, let kind): SavedItemsView(title: title, kind: kind)
+        case .zoom: EmptyView()
+        }
+    }
+}
+
+struct ProblemAlert: ViewModifier {
+    var active: Bool
+    @Environment(Player.self) private var player
+
+    func body(content: Content) -> some View {
+        content.alert("Can't Play", isPresented: Binding { active && player.problem != nil } set: { if !$0 { player.problem = nil } }) {
+            Button("OK") {}
+        } message: {
+            Text(player.problem ?? "")
         }
     }
 }
@@ -144,6 +167,8 @@ struct MiniPlayer: View {
     var body: some View {
         MiniRow(inline: placement == .inline)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Moves as one with the bar around it.
+            .geometryGroup()
             // The card has a copy of its own while it is up.
             .opacity(router.playerUp ? 0 : 1)
             .background { Place(router: router) }
@@ -180,17 +205,18 @@ struct MiniRow: View {
     @Environment(Router.self) private var router
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 0) {
             Button(action: router.showPlayer) {
                 HStack(spacing: 10) {
                     Artwork(url: player.track?.thumbnail, size: 32, radius: 6).opacity(cover ? 1 : 0)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(player.track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
-                        if let track = player.track, !track.artistLine.isEmpty { Text(track.artistLine).font(.caption) }
+                    SongSwipe { track in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
+                            if let track, !track.artistLine.isEmpty { Text(track.artistLine).font(.caption) }
+                        }
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .modifier(SongSwipe())
                 }
                 .contentShape(.rect)
             }
@@ -199,13 +225,20 @@ struct MiniRow: View {
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
                 .font(.title3)
                 .contentTransition(.symbolEffect(.replace))
-            if !inline {
-                SkipButton(name: "Next", size: 15, action: player.next)
-            }
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+            // Stays in its place beside Play and fades there as the bar gets short.
+            SkipButton(name: "Next", size: 15, action: player.next)
+                .frame(width: 46, height: 44)
+                .animation(.easeOut(duration: 0.2)) { $0.opacity(inline ? 0 : 1) }
+                .frame(width: inline ? 0 : 46, alignment: .leading)
+                .allowsHitTesting(!inline)
+                .accessibilityHidden(inline)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
-        .padding(.horizontal, 14)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
         .disabled(player.track == nil)
     }
 }

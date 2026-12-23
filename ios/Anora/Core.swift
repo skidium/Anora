@@ -256,12 +256,18 @@ struct LyricWord: Codable, Hashable {
     var text: String
 }
 
+/// What answers the line from behind, in brackets.
+struct Adlib: Codable, Hashable {
+    var text: String
+    var words: [LyricWord]
+}
+
 struct LyricLine: Codable, Hashable {
     var start: Double
     var end: Double?
     var text: String
     var words: [LyricWord]
-    var background: String?
+    var background: Adlib?
     var trailing: Bool
 }
 

@@ -76,13 +76,17 @@ fn search(yt: &YouTube, q: &str) -> Result<SearchResults> {
     Ok(all)
 }
 
+fn words_json(l: &LyricLine) -> Vec<Value> {
+    l.words.iter().map(|w| json!({ "start": w.start_ms, "end": w.end_ms, "text": w.text })).collect()
+}
+
 fn line_json(l: &LyricLine) -> Value {
     json!({
         "start": l.time_ms,
         "end": l.has_known_end().then(|| l.end_ms()),
         "text": l.text,
-        "words": l.words.iter().map(|w| json!({ "start": w.start_ms, "end": w.end_ms, "text": w.text })).collect::<Vec<_>>(),
-        "background": l.background.as_ref().map(|b| b.text.clone()),
+        "words": words_json(l),
+        "background": l.background.as_ref().map(|b| json!({ "text": b.text, "words": words_json(b) })),
         "trailing": l.alignment == Alignment::End,
     })
 }
@@ -179,6 +183,15 @@ mod tests {
             let v: Value = serde_json::from_str(&answer(bad)).unwrap();
             assert!(v["error"].is_string(), "{bad}: {v}");
         }
+    }
+
+    /// `Adlib` in ios/Anora/Core.swift reads this.
+    #[test]
+    fn adlibs_keep_their_timing() {
+        use providers::lyrics::LyricWord;
+        let adlib = LyricLine::new(900, "(oh)").with_words(vec![LyricWord::new(900, 1200, "(oh)")]);
+        let line = LyricLine { background: Some(Box::new(adlib)), ..LyricLine::new(100, "hey").with_words(vec![LyricWord::new(100, 800, "hey")]) };
+        assert_eq!(line_json(&line)["background"], json!({ "text": "(oh)", "words": [{ "start": 900, "end": 1200, "text": "(oh)" }] }));
     }
 
     #[test]
