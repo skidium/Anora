@@ -104,6 +104,8 @@ struct RootView: View {
             Tab("Library", systemImage: "music.note.square.stack.fill", value: Page.library) { stack(.library) { LibraryView() } }
             Tab("Search", systemImage: "magnifyingglass", value: Page.search, role: .search) { stack(.search) { SearchView() } }
         }
+        // Behind the card, VoiceOver would still find it.
+        .accessibilityHidden(router.playerUp)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
             MiniPlayer()

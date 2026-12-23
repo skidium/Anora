@@ -45,9 +45,22 @@ jobs:
 
       - run: cargo build --release -p mobile --target aarch64-apple-ios-sim
       - name: Walk through the app
-        run: >
-          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora
-          -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet
+        # Filmed, since animations don't show in screenshots.
+        run: |
+          xcrun simctl bootstatus "iPhone 17 Pro" -b
+          xcrun simctl io "iPhone 17 Pro" recordVideo --codec=h264 --force walk.mp4 &
+          film=$!
+          passed=0
+          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora \
+            -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet || passed=$?
+          kill -INT $film; wait $film || true
+          exit $passed
+      - if: always()
+        continue-on-error: true
+        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetMediumQuality
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: film, path: film.mp4 }
       - if: always()
         run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots
       - if: always()

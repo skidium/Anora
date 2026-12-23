@@ -128,8 +128,10 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(playing.waitForExistence(timeout: 5), "Now Playing didn't open again")
         sleep(1)
         for _ in 0..<2 {
-            app.buttons["Next"].firstMatch.tap()
+            let before = element("song-name").label
+            element("next-song").tap()
             sleep(3)
+            XCTAssertNotEqual(element("song-name").label, before, "Next didn't change the song")
         }
         shot("9 Two songs on")
         app.buttons["Lyrics"].firstMatch.tap()

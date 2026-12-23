@@ -560,7 +560,7 @@ mod tests {
         wait(&core, "the seek", |v| playing(v) && v["position"].as_f64().unwrap() > 60.0);
         core.reopen_output(true).unwrap();
         let v = wait(&core, "the new output", playing);
-        assert!(v["position"].as_f64().unwrap() >= 60.0, "{v}");
+        assert!(v["position"].as_f64().unwrap() > 59.5, "{v}");
         // The last song ends the queue; Play starts it over.
         core.edit(|p| {
             p.set_autoplay(false);

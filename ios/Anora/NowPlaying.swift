@@ -216,6 +216,8 @@ struct NowPlayingView: View {
                         Text(player.track?.title ?? "Not Playing").font(large ? .title3.weight(.semibold) : .callout.weight(.semibold))
                         if player.track?.explicit == true { ExplicitBadge() }
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("song-name")
                 }
                 Marquee { Text(player.track?.artistLine ?? "").font(large ? .title3 : .subheadline).opacity(0.6) }
             }
@@ -241,7 +243,7 @@ struct NowPlayingView: View {
                 .font(.system(size: 44))
                 .contentTransition(.symbolEffect(.replace.downUp))
                 .accessibilityIdentifier("play-pause")
-            SkipButton(name: "Next", size: 23, action: player.next)
+            SkipButton(name: "Next", size: 23, action: player.next).accessibilityIdentifier("next-song")
         }
         .labelStyle(.iconOnly)
         .buttonStyle(TransportStyle())

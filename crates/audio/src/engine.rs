@@ -622,7 +622,10 @@ impl Mixer {
                 }
             }
         } else if got < out.len() {
-            if cur.drained() {
+            if cur.failed.load(Ordering::Acquire) {
+                // It broke off, it didn't end: whoever hears the error decides what plays.
+                self.playing = false;
+            } else if cur.drained() {
                 // Gapless: the queued track continues in this same buffer.
                 if let Some(next) = self.queued.take() {
                     self.take_over(next.clone());
@@ -636,7 +639,7 @@ impl Mixer {
                     self.playing = false;
                     let _ = self.events.send(Event::Ended { key: cur.key.clone() });
                 }
-            } else if !cur.failed.load(Ordering::Acquire) && !self.buffering {
+            } else if !self.buffering {
                 self.buffering = true;
                 let _ = self.events.send(Event::Buffering { key: cur.key.clone(), buffering: true });
             }
@@ -1123,6 +1126,21 @@ mod tests {
         m.render(&mut out);
         assert!(!m.playing);
         assert_eq!(rx.try_recv().unwrap(), Event::Ended { key: "a".into() });
+    }
+
+    #[test]
+    fn a_broken_stream_is_not_an_ended_song() {
+        let (tx, rx) = unbounded();
+        let mut m = Mixer::new(1000, tx);
+        let broken = deck("a", 0.05, 1000, 0.5);
+        broken.failed.store(true, Ordering::Release);
+        m.current = Some(broken);
+        m.queued = Some(deck("b", 1.0, 1000, 0.5));
+        m.playing = true;
+        m.render(&mut vec![0.0; 100 * CHANNELS]);
+        assert!(!m.playing);
+        assert!(rx.try_recv().is_err(), "the retry would be cancelled");
+        assert!(m.queued.is_some());
     }
 
     #[test]
