@@ -761,6 +761,7 @@ struct LyricsView: View {
                     GeometryReader { geometry in
                         lyricRows(lyrics)
                             .fixedSize(horizontal: false, vertical: true)
+                            .offset(y: -scrollY)
                             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                             .clipped()
                             .contentShape(.rect)
@@ -818,14 +819,10 @@ struct LyricsView: View {
                 .buttonStyle(.plain)
                 .disabled(!lyrics.synced)
                 .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
-                .offset(y: -scrollY)
-                .animation(browsing || still ? nil : Glide.curve.delay(Glide.delay(for: i, current: first)), value: scrollY)
 
             }
             if built >= lyrics.lines.count {
                 Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5)
-                    .offset(y: -scrollY)
-                    .animation(browsing || still ? nil : Glide.curve, value: scrollY)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -936,7 +933,7 @@ struct LyricsView: View {
 
 /// Timing shared by the scrolling position and lyric highlighting.
 private enum Glide {
-    static let curve = Animation.timingCurve(0.20, 0.75, 0.25, 1, duration: 0.53)
+    static let curve = Animation.timingCurve(0.20, 0.75, 0.25, 1, duration: 0.68)
     static let length = 0.68
 
     static func delay(for line: Int, current: Int) -> Double {

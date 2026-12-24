@@ -97,6 +97,7 @@ private final class DetailsController: UIViewController {
         let changed = initialized && trackID != track?.videoId
         let direction: CGFloat = forward ? 1 : -1
         let animated = changed && !still
+        if changed { artistRow.finishUnchangedPreview(key: track?.artistLine ?? "") }
         titleRow.set(track?.title ?? "Not Playing", key: track?.videoId ?? "", explicit: track?.explicit ?? false,
                      direction: direction, animated: animated)
         artistRow.set(track?.artistLine ?? "", key: track?.artistLine ?? "", explicit: false,
@@ -186,7 +187,6 @@ private final class SlidingRow: UIView {
         }
         if key == currentKey {
             style(old, text: text, explicit: explicit)
-            if incoming != nil { cancelPreview(animated: animated) }
             return
         }
         freeze(old)
@@ -207,8 +207,13 @@ private final class SlidingRow: UIView {
             next.transform = .identity
         }
         if animated {
-            UIView.animate(withDuration: 0.4, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState, .allowUserInteraction],
-                           animations: finish) { _ in old.removeFromSuperview() }
+            let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.20, y: 0.75),
+                                                 controlPoint2: CGPoint(x: 0.25, y: 1))
+            let animator = UIViewPropertyAnimator(duration: 0.45, timingParameters: timing)
+            animator.isUserInteractionEnabled = true
+            animator.addAnimations(finish)
+            animator.addCompletion { _ in old.removeFromSuperview() }
+            animator.startAnimation()
         } else {
             finish()
             old.removeFromSuperview()
@@ -234,6 +239,10 @@ private final class SlidingRow: UIView {
         current.layer.removeAllAnimations()
         current.transform = CGAffineTransform(translationX: x, y: 0)
         incoming?.transform = CGAffineTransform(translationX: direction * bounds.width + x, y: 0)
+    }
+
+    func finishUnchangedPreview(key: String) {
+        if key == currentKey, incoming != nil { cancelPreview(animated: true) }
     }
 
     func cancelPreview(animated: Bool) {
