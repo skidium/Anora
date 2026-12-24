@@ -517,6 +517,21 @@ private struct SkipArrows: UIViewRepresentable {
                 group.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.75, 0.25, 1)
                 arrow.add(group, forKey: "boost")
             }
+
+            // The system icon briefly grows as the arrows settle into place.
+            // Animate the whole icon about its center after the main movement.
+            layer.removeAnimation(forKey: "settle")
+            let settle = CAKeyframeAnimation(keyPath: "transform.scale")
+            settle.values = [1, 1.06, 1]
+            settle.keyTimes = [0, 0.45, 1]
+            settle.timingFunctions = [
+                CAMediaTimingFunction(name: .easeOut),
+                CAMediaTimingFunction(name: .easeInEaseOut)
+            ]
+            settle.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + 0.27
+            settle.duration = 0.28
+            settle.fillMode = .backwards
+            layer.add(settle, forKey: "settle")
         }
     }
 
