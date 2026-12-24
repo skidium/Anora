@@ -511,6 +511,7 @@ private struct SkipArrows: UIViewRepresentable {
                     animations.append(fade)
                 }
                 let group = CAAnimationGroup()
+                for animation in animations { animation.duration = 0.42 }
                 group.animations = animations
                 group.duration = 0.42
                 group.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.75, 0.25, 1)
