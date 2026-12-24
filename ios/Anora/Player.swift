@@ -27,6 +27,7 @@ final class Player {
     /// Shown once as an alert.
     var problem: String?
 
+    @ObservationIgnored private var pendingDirection: (forward: Bool, until: Date)?
     @ObservationIgnored private var sampled = 0.0
     @ObservationIgnored private var sampledAt = Date.now
     /// The system took the output away, so it has to be opened again.
@@ -107,11 +108,11 @@ final class Player {
 
     func toggle() { playing ? pause() : resume() }
     func next() {
-        forward = true
+        pendingDirection = (true, .now + 2)
         begin(Command(cmd: "next"))
     }
     func back() {
-        forward = false
+        pendingDirection = (false, .now + 2)
         begin(Command(cmd: "back"))
     }
     func jump(to entry: QueueEntry) { edit(entry) { Command(cmd: "jump", index: $0) } }
@@ -172,6 +173,14 @@ final class Player {
         new.position = 0
         let changed = new.entryId != old.entryId || new.track?.videoId != old.track?.videoId
         if changed {
+            if let pendingDirection, pendingDirection.until > .now {
+                forward = pendingDirection.forward
+            } else if let id = new.entryId, let index = queue.firstIndex(where: { $0.entryId == id }), queueIndex >= 0 {
+                forward = index >= queueIndex
+            } else {
+                forward = true
+            }
+            pendingDirection = nil
             changedAt = .now
             if let track = new.track { loadLyrics(track) }
         }

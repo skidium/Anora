@@ -187,12 +187,26 @@ struct GoTo: View {
                 if let name = track.album?.name ?? from?.title { Text(name) }
             }
         }
-        if let artist = track.artists.first {
-            Button { router.open(.artist(artist.id ?? "name:\(artist.name)")) } label: {
+        let artists = track.artists
+        if artists.count == 1, let artist = artists.first {
+            Button { open(artist) } label: {
+                Label("Go to Artist", systemImage: "music.microphone")
+                Text(artist.name)
+            }
+        } else if !artists.isEmpty {
+            Menu {
+                ForEach(Array(artists.enumerated()), id: \.offset) { _, artist in
+                    Button { open(artist) } label: { Label(artist.name, systemImage: "music.microphone") }
+                }
+            } label: {
                 Label("Go to Artist", systemImage: "music.microphone")
                 Text(track.artistLine)
             }
         }
+    }
+
+    private func open(_ artist: ArtistRef) {
+        router.open(.artist(artist.id ?? "name:\(artist.name)"))
     }
 }
 

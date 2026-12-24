@@ -440,23 +440,50 @@ struct SongSwipe<Content: View>: View {
     /// Handed its song, so that the name on its way out keeps its words.
     @ViewBuilder var content: (Track?) -> Content
     @Environment(Player.self) private var player
-    @State private var now: Track?
-    @State private var before: Track?
-    @State private var turns = 0
+    @State private var displayed: Track?
+    @State private var outgoing: Track?
+    @State private var direction: CGFloat = 1
+    @State private var progress: CGFloat = 1
     @State private var pulled: CGFloat = 0
     @State private var width: CGFloat = 0
+    @State private var animationTask: Task<Void, Never>?
 
     var body: some View {
         ZStack(alignment: .leading) {
-            slide(before, out: true).accessibilityHidden(true)
-            slide(turns == 0 ? player.track : now, out: false).accessibilityHidden(leads)
+            if let outgoing {
+                content(outgoing)
+                    .id(outgoing.videoId)
+                    .offset(x: -direction * width * progress)
+                    .opacity(1 - progress)
+                    .accessibilityHidden(true)
+            }
+            content(displayed ?? player.track)
+                .id((displayed ?? player.track)?.videoId)
+                .offset(x: direction * width * (1 - progress))
+                .opacity(progress)
+                .accessibilityHidden(leads)
         }
+        .onAppear { displayed = player.track }
+        .onDisappear { animationTask?.cancel() }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onChange(of: player.track) { old, new in
-            now = new
-            guard old?.videoId != new?.videoId else { return }
-            before = old
-            turns += 1
+        .onChange(of: player.track) { _, new in
+            guard displayed?.videoId != new?.videoId else { displayed = new; return }
+            animationTask?.cancel()
+            var reset = Transaction(animation: nil)
+            reset.disablesAnimations = true
+            withTransaction(reset) {
+                outgoing = displayed
+                displayed = new
+                direction = player.forward ? 1 : -1
+                progress = 0
+                pulled = 0
+            }
+            animationTask = Task { @MainActor in
+                // Give SwiftUI a frame to place the incoming title off screen.
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(duration: 0.45, bounce: 0)) { progress = 1 }
+            }
         }
         .offset(x: pulled)
         .clipped()
@@ -477,21 +504,6 @@ struct SongSwipe<Content: View>: View {
             if pulled != 0, far < -120 { player.next() } else if pulled != 0, far > 120 { player.back() }
             withAnimation(.spring(duration: 0.35)) { pulled = 0 }
         })
-    }
-
-    private func slide(_ track: Track?, out: Bool) -> some View {
-        let way: CGFloat = player.forward ? width : -width
-        return content(track)
-            .id(track?.videoId)
-            .transition(.identity)
-            .keyframeAnimator(initialValue: CGFloat(1), trigger: turns) { name, done in
-                name.offset(x: way * (out ? -done : 1 - done)).opacity(Double(out ? 1 - done : done))
-            } keyframes: { _ in
-                KeyframeTrack {
-                    MoveKeyframe(CGFloat(0))
-                    SpringKeyframe(CGFloat(1), duration: 0.5, spring: .init(duration: 0.4, bounce: 0))
-                }
-            }
     }
 }
 
@@ -802,8 +814,7 @@ struct LyricsView: View {
 
     /// What can be seen first, once the new song's name has slid in, and the rest bit by bit.
     private func build(_ lyrics: Lyrics) async {
-        let early = 0.5 - Date.now.timeIntervalSince(player.changedAt)
-        if early > 0 { try? await Task.sleep(for: .seconds(early)) }
+        guard !Task.isCancelled else { return }
         if lyrics.synced { current = Self.line(at: player.position() * 1000, in: Self.starts(lyrics)) }
         built = min(lyrics.lines.count, (current ?? 0) + 8)
         while built < lyrics.lines.count, !Task.isCancelled {
@@ -873,13 +884,19 @@ struct LyricsView: View {
             scroll.scrollTo(y: target)
         } else {
             let distance = target - (places.target ?? places.offset)
-            if !still, abs(distance) > 1, abs(distance) < 1000 {
+            if !still, distance > 1, distance < 1000 {
                 glides = glides.filter { $0.start + Glide.length > .now } + [Glide(start: .now, distance: distance, line: line)]
             }
             // One curve for the page, the light and the adlibs' room, so nothing pulls against the rest.
-            withAnimation(Glide.curve) {
+            if still || abs(distance) >= 1000 {
+                glides = []
                 current = new
                 scroll.scrollTo(y: target)
+            } else {
+                withAnimation(Glide.curve) {
+                    current = new
+                    scroll.scrollTo(y: target)
+                }
             }
         }
         places.target = target
