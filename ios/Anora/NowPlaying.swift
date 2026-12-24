@@ -211,17 +211,20 @@ struct NowPlayingView: View {
 
     private func title(large: Bool) -> some View {
         HStack(spacing: 16) {
-            SongSwipe(leads: true) { track in
-                VStack(alignment: .leading, spacing: large ? 1 : 0) {
+            VStack(alignment: .leading, spacing: large ? 1 : 0) {
+                SongSwipe(leads: true) { track in
                     Marquee {
                         HStack(spacing: 6) {
                             Text(track?.title ?? "Not Playing").font(large ? .title3.weight(.semibold) : .callout.weight(.semibold))
                             if track?.explicit == true { ExplicitBadge() }
                         }
                     }
+                }
+                SongSwipe(leads: true, identity: { $0?.artistLine ?? "" }) { track in
                     Marquee { Text(track?.artistLine ?? "").font(large ? .title3 : .subheadline).opacity(0.6) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.track {
                 let saved = library.has(track)
                 Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star") {
@@ -437,71 +440,99 @@ struct Marquee<Content: View>: View {
 struct SongSwipe<Content: View>: View {
     /// Whether a tap offers the song's playlist, album and artist.
     var leads = false
-    /// Handed its song, so that the name on its way out keeps its words.
+    /// Determines which changes need a slide.
+    var identity: (Track?) -> String = { $0?.videoId ?? "" }
     @ViewBuilder var content: (Track?) -> Content
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var still
     @State private var displayed: Track?
     @State private var outgoing: Track?
     @State private var direction: CGFloat = 1
-    @State private var turns = 0
-    @State private var pulled: CGFloat = 0
+    @State private var progress: CGFloat = 1
+    @State private var startOffset: CGFloat = 0
+    @State private var drag: CGFloat = 0
     @State private var width: CGFloat = 0
+    @State private var motion: Task<Void, Never>?
+    @State private var release: Task<Void, Never>?
 
     var body: some View {
-        // Only the current title determines the size of this container.
+        // The hidden copy fixes the row's size. Sliding copies never affect layout.
         content(displayed ?? player.track)
             .hidden()
             .frame(maxWidth: .infinity, alignment: .leading)
-            .keyframeAnimator(initialValue: CGFloat(1), trigger: turns) { view, progress in
-                view.overlay(alignment: .leading) {
-                    ZStack(alignment: .leading) {
-                        if let outgoing {
-                            content(outgoing)
-                                .offset(x: -direction * width * progress)
-                                .opacity(1 - progress)
-                                .accessibilityHidden(true)
-                        }
-                        content(displayed ?? player.track)
-                            .offset(x: direction * width * (1 - progress))
-                            .opacity(progress)
-                            .accessibilityHidden(leads)
+            .overlay(alignment: .leading) {
+                ZStack(alignment: .leading) {
+                    if let outgoing {
+                        content(outgoing)
+                            .offset(x: startOffset * (1 - progress) - direction * width * progress)
+                            .opacity(1 - progress)
+                            .accessibilityHidden(true)
+                    }
+                    content(displayed ?? player.track)
+                        .offset(x: (direction * width + startOffset) * (1 - progress))
+                        .opacity(progress)
+                        .accessibilityHidden(leads)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .offset(x: drag)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onAppear { displayed = player.track }
+            .onDisappear { motion?.cancel(); release?.cancel() }
+            .onChange(of: player.track) { _, new in
+                guard identity(displayed) != identity(new) else {
+                    displayed = new
+                    return
+                }
+                motion?.cancel()
+                release?.cancel()
+                var reset = Transaction(animation: nil)
+                reset.disablesAnimations = true
+                withTransaction(reset) {
+                    outgoing = displayed
+                    displayed = new
+                    direction = player.forward ? 1 : -1
+                    startOffset = drag
+                    drag = 0
+                    progress = 0
+                }
+                motion = Task { @MainActor in
+                    // Commit the initial positions before starting the animation.
+                    try? await Task.sleep(for: .milliseconds(50))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(still ? .linear(duration: 0.01) : .timingCurve(0.22, 0.8, 0.25, 1, duration: 0.42)) {
+                        progress = 1
                     }
                 }
-            } keyframes: { _ in
-                KeyframeTrack {
-                    MoveKeyframe(CGFloat(0))
-                    CubicKeyframe(CGFloat(1), duration: still ? 0.01 : 0.42)
+            }
+            .clipped()
+            .contentShape(.rect)
+            .overlay {
+                if leads, let track = player.track {
+                    Menu { GoTo(track: track, source: player.source) } label: { Color.clear.contentShape(.rect) }
+                        .menuOrder(.fixed)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(track.title), \(track.artistLine)")
+                        .accessibilityIdentifier("song-name")
                 }
             }
-            .onAppear { displayed = player.track }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .onChange(of: player.track) { _, new in
-                guard displayed?.videoId != new?.videoId else { displayed = new; return }
-                outgoing = displayed
-                displayed = new
-                direction = player.forward ? 1 : -1
-                turns += 1
-            }
-        .offset(x: pulled)
-        .clipped()
-        .contentShape(.rect)
-        .overlay {
-            if leads, let track = player.track {
-                Menu { GoTo(track: track, source: player.source) } label: { Color.clear.contentShape(.rect) }
-                    .menuOrder(.fixed)
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(track.title), \(track.artistLine)")
-                    .accessibilityIdentifier("song-name")
-            }
-        }
-        .highPriorityGesture(DragGesture(minimumDistance: 15).onChanged { drag in
-            if abs(drag.translation.width) > abs(drag.translation.height) { pulled = drag.translation.width }
-        }.onEnded { drag in
-            let far = drag.predictedEndTranslation.width
-            if pulled != 0, far < -120 { player.next() } else if pulled != 0, far > 120 { player.back() }
-            withAnimation(.spring(duration: 0.35)) { pulled = 0 }
-        })
+            .highPriorityGesture(DragGesture(minimumDistance: 15).onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                drag = max(-width, min(width, value.translation.width))
+            }.onEnded { value in
+                let predicted = value.predictedEndTranslation.width
+                if abs(drag) > 0, predicted < -120 || predicted > 120 {
+                    if predicted < 0 { player.next() } else { player.back() }
+                    release?.cancel()
+                    release = Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(1))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(.easeOut(duration: 0.25)) { drag = 0 }
+                    }
+                } else {
+                    withAnimation(.easeOut(duration: 0.25)) { drag = 0 }
+                }
+            })
     }
 }
 
@@ -729,11 +760,9 @@ struct LyricsView: View {
 
     /// Where things are; nothing has to redraw when it changes.
     private final class Places {
-        /// Of the lines without their adlibs, which only the lit lines show.
+        /// Stable heights of the lyric rows.
         var heights: [Int: CGFloat] = [:]
         var lastMove = Date.distantPast
-        /// Where the last glide ends, unless the listener has scrolled since.
-        var target: CGFloat?
         var browsingUntil = Date.distantPast
     }
 
@@ -753,7 +782,6 @@ struct LyricsView: View {
                                     if !dragging {
                                         dragging = true
                                         dragBase = scrollY
-                                        places.target = nil
                                         withAnimation(.easeOut(duration: 0.2)) { browsing = true }
                                     }
                                     places.browsingUntil = .now + 4
@@ -800,6 +828,7 @@ struct LyricsView: View {
                     LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
                              active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
                 }
+                .transaction { $0.animation = nil }
                 .buttonStyle(.plain)
                 .disabled(!lyrics.synced)
                 .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
@@ -905,7 +934,6 @@ struct LyricsView: View {
                 }
             }
         }
-        places.target = target
         return true
     }
 }
@@ -931,11 +959,11 @@ private struct LineView: View {
     var body: some View {
         TimelineView(.animation(paused: !active)) { context in
             // The words are one text whatever is being sung, so they can't move or wrap differently.
-            let now = active ? player.position(at: context.date) * 1000 : passed ? .infinity : -.infinity
+            let now = active ? player.position(at: context.date) * 1000 : passed ? (line.end ?? until) : line.start - 1
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, lit: active ? 1 : 0, dim: dim)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words).textRenderer(singing)
                     if let adlib = line.background {
@@ -1001,47 +1029,70 @@ private struct WordTime: TextAttribute {
 
 /// Draws a lyric line with its words filling from left to right as they are sung.
 private struct Singing: TextRenderer {
-    /// In milliseconds.
+    /// Playback times in milliseconds.
     var now: Double
-    /// 1 on the line being sung, 0 on the others.
+    var start: Double
+    var end: Double
     var lit: Double
     var dim: Double
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(lit, dim) }
-        set { (lit, dim) = (newValue.first, newValue.second) }
+    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
+        get { AnimatablePair(now, AnimatablePair(lit, dim)) }
+        set { now = newValue.first; lit = newValue.second.first; dim = newValue.second.second }
     }
 
-    /// None at the sides: lines set to the right would move out by it.
     var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0) }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                let word = run[WordTime.self]
-                let length = word.map { max(1, $0.end - $0.start) } ?? 1
-                let sung = word.map { min(1, max(0, (now - $0.start) / length)) } ?? 1
-                var under = context
-                // Sung words sit a touch higher.
-                if word != nil { under.translateBy(x: 0, y: -2 * min(1, sung * 3) * lit) }
-                var over = under
-                under.opacity = dim
-                under.draw(run)
-                guard sung > 0, lit > 0 else { continue }
-                over.opacity = lit
-                // A long held word glows.
-                if length > 1200, sung < 1 { over.addFilter(.shadow(color: .white.opacity(0.6 * sin(sung * .pi)), radius: 8)) }
-                if sung < 1 {
-                    let box = run.typographicBounds.rect
-                    let soft = min(36, box.width * 0.5)
-                    let edge = box.minX + (box.width + soft) * sung
-                    over.clipToLayer { mask in
-                        mask.fill(Path(box.insetBy(dx: -12, dy: -12)),
-                                  with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: edge - soft, y: 0), endPoint: CGPoint(x: edge, y: 0)))
-                    }
-                }
-                over.draw(run)
+        // Map word timing to distance across the entire layout, including wrapped rows.
+        let rows = layout.map { Array($0) }
+        let runs = rows.flatMap { $0 }
+        let widths = runs.map { max(0, $0.typographicBounds.rect.width) }
+        let total = widths.reduce(0, +)
+        var distance: CGFloat = 0
+        var cursor: CGFloat = 0
+        let timed = runs.contains { $0[WordTime.self] != nil }
+        for (index, run) in runs.enumerated() {
+            let width = widths[index]
+            let fraction: Double
+            if let word = run[WordTime.self] {
+                fraction = min(1, max(0, (now - word.start) / max(1, word.end - word.start)))
+            } else if !timed {
+                fraction = min(1, max(0, (now - start) / max(1, end - start)))
+                distance = total * fraction
+                break
+            } else {
+                fraction = now >= end ? 1 : 0
             }
+            if fraction > 0 { distance = cursor + width * fraction }
+            cursor += width
+        }
+        var traversed: CGFloat = 0
+        for row in rows {
+            for run in row {
+                var base = context
+                base.opacity = dim
+                base.draw(run)
+            }
+            guard lit > 0, let first = row.first, let last = row.last else { continue }
+            let box = first.typographicBounds.rect.union(last.typographicBounds.rect)
+            let rowWidth = row.reduce(CGFloat(0)) { $0 + max(0, $1.typographicBounds.rect.width) }
+            let amount = min(rowWidth, max(0, distance - traversed))
+            traversed += rowWidth
+            guard amount > 0 else { continue }
+            var white = context
+            white.opacity = lit
+            if amount < rowWidth {
+                let edge = box.minX + amount
+                let feather: CGFloat = min(14, amount)
+                white.clipToLayer { mask in
+                    mask.fill(Path(box.insetBy(dx: -4, dy: -8)),
+                              with: .linearGradient(Gradient(colors: [.black, .clear]),
+                                                    startPoint: CGPoint(x: edge - feather, y: 0),
+                                                    endPoint: CGPoint(x: edge + 1, y: 0)))
+                }
+            }
+            for run in row { white.draw(run) }
         }
     }
 }
