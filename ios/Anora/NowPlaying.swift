@@ -1,6 +1,7 @@
 import AVKit
 import MediaPlayer
 import SwiftUI
+import UIKit
 
 // Sizes and timings here are measured from recordings of Apple Music on iOS 26.
 
@@ -114,6 +115,7 @@ struct NowPlayingView: View {
     @State private var panel = Panel.none
     /// Under the lyrics the controls leave after a while.
     @State private var controls = true
+    @State private var showDiagnostics = false
     private let margin: CGFloat = 32
 
     var body: some View {
@@ -125,6 +127,17 @@ struct NowPlayingView: View {
             .opacity(folded ? 0 : 1)
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
+            .overlay(alignment: .trailing) {
+                Button { showDiagnostics = true } label: {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 16))
+                        .frame(width: 44, height: 28)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Diagnostic logs")
+                .opacity(folded ? 0 : 1)
+                .allowsHitTesting(!folded)
+            }
             GeometryReader { stage($0.size) }
             if controls || panel != .lyrics {
                 VStack(spacing: 0) {
@@ -144,6 +157,28 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .background { Backdrop(url: player.track?.thumbnail).opacity(folded ? 0 : 1) }
         .environment(\.colorScheme, .dark)
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack {
+                ScrollView {
+                    Text(SkipDiagnostics.shared.snapshot())
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                .navigationTitle("Diagnostic logs")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Close") { showDiagnostics = false }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Copy") {
+                            UIPasteboard.general.string = SkipDiagnostics.shared.snapshot()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: Cover, title and panels
@@ -342,6 +377,27 @@ private struct TransportStyle: ButtonStyle {
     }
 }
 
+/// Temporary in-app capture for testing repeated skip animations on a sideloaded device.
+private final class SkipDiagnostics: @unchecked Sendable {
+    static let shared = SkipDiagnostics()
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func record(_ message: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        lines.append(message)
+        if lines.count > 3000 { lines.removeFirst(lines.count - 3000) }
+        print(message)
+    }
+
+    func snapshot() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return lines.isEmpty ? "No diagnostics recorded yet." : lines.joined(separator: "\n")
+    }
+}
+
 /// The two arrows run on: one shrinks away ahead while a new one grows in behind.
 struct SkipButton: View {
     var name: String
@@ -354,13 +410,13 @@ struct SkipButton: View {
         let step = size * 0.86
         Button {
             taps += 1
-            print("SkipButton", name, "tap", taps)
+            SkipDiagnostics.shared.record("SkipButton \(name) tap \(taps)")
             action()
         } label: {
             Color.clear
                 .frame(width: step * 2, height: size)
                 .keyframeAnimator(initialValue: 0.0, trigger: taps) { base, moved in
-                    let _ = print("SkipButton", name, "progress", moved)
+                    let _ = SkipDiagnostics.shared.record("SkipButton \(name) progress \(moved)")
                     base.overlay {
                         ForEach(-1..<2, id: \.self) { i in
                             Image(systemName: "play.fill")
@@ -380,8 +436,8 @@ struct SkipButton: View {
                 .contentShape(.rect)
         }
         .accessibilityLabel(name)
-        .onAppear { print("SkipButton", name, "appeared") }
-        .onDisappear { print("SkipButton", name, "disappeared") }
+        .onAppear { SkipDiagnostics.shared.record("SkipButton \(name) appeared") }
+        .onDisappear { SkipDiagnostics.shared.record("SkipButton \(name) disappeared") }
     }
 }
 
