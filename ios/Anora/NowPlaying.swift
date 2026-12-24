@@ -440,51 +440,49 @@ struct SongSwipe<Content: View>: View {
     /// Handed its song, so that the name on its way out keeps its words.
     @ViewBuilder var content: (Track?) -> Content
     @Environment(Player.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var displayed: Track?
     @State private var outgoing: Track?
     @State private var direction: CGFloat = 1
-    @State private var progress: CGFloat = 1
+    @State private var turns = 0
     @State private var pulled: CGFloat = 0
     @State private var width: CGFloat = 0
-    @State private var animationTask: Task<Void, Never>?
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            if let outgoing {
-                content(outgoing)
-                    .id(outgoing.videoId)
-                    .offset(x: -direction * width * progress)
-                    .opacity(1 - progress)
-                    .accessibilityHidden(true)
+        // Only the current title determines the size of this container.
+        content(displayed ?? player.track)
+            .hidden()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .keyframeAnimator(initialValue: CGFloat(1), trigger: turns) { view, progress in
+                view.overlay(alignment: .leading) {
+                    ZStack(alignment: .leading) {
+                        if let outgoing {
+                            content(outgoing)
+                                .offset(x: -direction * width * progress)
+                                .opacity(1 - progress)
+                                .accessibilityHidden(true)
+                        }
+                        content(displayed ?? player.track)
+                            .offset(x: direction * width * (1 - progress))
+                            .opacity(progress)
+                            .accessibilityHidden(leads)
+                    }
+                }
+            } keyframes: { _ in
+                KeyframeTrack {
+                    MoveKeyframe(CGFloat(0))
+                    CubicKeyframe(CGFloat(1), duration: still ? 0.01 : 0.42)
+                }
             }
-            content(displayed ?? player.track)
-                .id((displayed ?? player.track)?.videoId)
-                .offset(x: direction * width * (1 - progress))
-                .opacity(progress)
-                .accessibilityHidden(leads)
-        }
-        .onAppear { displayed = player.track }
-        .onDisappear { animationTask?.cancel() }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .onChange(of: player.track) { _, new in
-            guard displayed?.videoId != new?.videoId else { displayed = new; return }
-            animationTask?.cancel()
-            var reset = Transaction(animation: nil)
-            reset.disablesAnimations = true
-            withTransaction(reset) {
+            .onAppear { displayed = player.track }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .onChange(of: player.track) { _, new in
+                guard displayed?.videoId != new?.videoId else { displayed = new; return }
                 outgoing = displayed
                 displayed = new
                 direction = player.forward ? 1 : -1
-                progress = 0
-                pulled = 0
+                turns += 1
             }
-            animationTask = Task { @MainActor in
-                // Give SwiftUI a frame to place the incoming title off screen.
-                try? await Task.sleep(for: .milliseconds(20))
-                guard !Task.isCancelled else { return }
-                withAnimation(.spring(duration: 0.45, bounce: 0)) { progress = 1 }
-            }
-        }
         .offset(x: pulled)
         .clipped()
         .contentShape(.rect)
@@ -723,8 +721,8 @@ struct LyricsView: View {
     /// While the listener scrolls, the lyrics hold still and lose their blur.
     @State private var browsing = false
     @State private var dragging = false
-    @State private var scroll = ScrollPosition(edge: .top)
-    @State private var glides: [Glide] = []
+    @State private var scrollY: CGFloat = 0
+    @State private var dragBase: CGFloat = 0
     @State private var places = Places()
     /// How far from the top the sung line rests.
     private let rest: CGFloat = 60
@@ -733,7 +731,7 @@ struct LyricsView: View {
     private final class Places {
         /// Of the lines without their adlibs, which only the lit lines show.
         var heights: [Int: CGFloat] = [:]
-        var offset: CGFloat = 0
+        var lastMove = Date.distantPast
         /// Where the last glide ends, unless the listener has scrolled since.
         var target: CGFloat?
         var browsingUntil = Date.distantPast
@@ -741,53 +739,42 @@ struct LyricsView: View {
 
     var body: some View {
         if let lyrics {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    let first = Self.first(current, lyrics)
-                    ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
-                        let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
-                        Button {
-                            player.seek(to: line.start / 1000)
-                            places.browsingUntil = .distantPast
-                            reveal()
-                        } label: {
-                            LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
-                                     active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!lyrics.synced)
-                        .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
-                        .modifier(Trailing(line: i, glides: glides))
+            Group {
+                if lyrics.synced {
+                    GeometryReader { geometry in
+                        lyricRows(lyrics)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .offset(y: -scrollY)
+                            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                            .clipped()
+                            .contentShape(.rect)
+                            .gesture(DragGesture(minimumDistance: 8)
+                                .onChanged { value in
+                                    if !dragging {
+                                        dragging = true
+                                        dragBase = scrollY
+                                        places.target = nil
+                                        withAnimation(.easeOut(duration: 0.2)) { browsing = true }
+                                    }
+                                    places.browsingUntil = .now + 4
+                                    let maximum = max(0, places.heights.values.reduce(0, +) + rest + 460 - geometry.size.height)
+                                    scrollY = min(maximum, max(0, dragBase - value.translation.height))
+                                    if value.translation.height > 0 { reveal() }
+                                }
+                                .onEnded { _ in
+                                    dragging = false
+                                    places.browsingUntil = .now + 4
+                                })
+                            .simultaneousGesture(TapGesture().onEnded { reveal() })
                     }
-                    if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
+                } else {
+                    ScrollView { lyricRows(lyrics) }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 32)
-                .padding(.top, rest)
-                // Room for the last line to reach its place.
-                .padding(.bottom, lyrics.synced ? 460 : 60)
-                .contentShape(.rect)
-                .onTapGesture(perform: reveal)
             }
-            .scrollPosition($scroll)
-            .scrollIndicators(.hidden)
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1), .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
             .opacity(built > 0 ? 1 : 0)
             .animation(.easeOut(duration: 0.35), value: built > 0)
-            .onScrollPhaseChange { _, phase in
-                dragging = phase == .interacting
-                guard dragging else { return }
-                places.browsingUntil = .now + 4
-                places.target = nil
-                withAnimation(.easeOut(duration: 0.3)) { browsing = true }
-            }
-            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { old, new in
-                places.offset = new
-                // Reading on puts the controls away, going back brings them.
-                guard dragging, abs(new - old) > 3 else { return }
-                if new < old { reveal() } else if controls, !voiceOver { withAnimation(.spring(duration: 0.4)) { controls = false } }
-            }
             .task {
                 await build(lyrics)
                 if lyrics.synced { await follow(lyrics) }
@@ -798,6 +785,32 @@ struct LyricsView: View {
         } else {
             ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Nobody has written down this song's words yet."))
         }
+    }
+
+    private func lyricRows(_ lyrics: Lyrics) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            let first = Self.first(current, lyrics)
+            ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
+                let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
+                Button {
+                    player.seek(to: line.start / 1000)
+                    places.browsingUntil = .distantPast
+                    reveal()
+                } label: {
+                    LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
+                             active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
+                }
+                .buttonStyle(.plain)
+                .disabled(!lyrics.synced)
+                .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
+
+            }
+            if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 32)
+        .padding(.top, rest)
+        .padding(.bottom, lyrics.synced ? 460 : 60)
     }
 
     /// Shows only when the words take a while; most are here sooner.
@@ -817,10 +830,7 @@ struct LyricsView: View {
         guard !Task.isCancelled else { return }
         if lyrics.synced { current = Self.line(at: player.position() * 1000, in: Self.starts(lyrics)) }
         built = min(lyrics.lines.count, (current ?? 0) + 8)
-        while built < lyrics.lines.count, !Task.isCancelled {
-            try? await Task.sleep(for: .milliseconds(80))
-            built = min(lyrics.lines.count, built + 5)
-        }
+        built = lyrics.lines.count
     }
 
     private func reveal() {
@@ -861,8 +871,7 @@ struct LyricsView: View {
                 owed = !bring(new, of: lyrics, jump: first)
                 if !owed { first = false }
             }
-            let resting = glides.last.map { $0.start + Glide.length < .now } ?? true
-            if resting, !glides.isEmpty { glides = [] }
+            let resting = places.lastMove + Glide.length < .now
             // Not on top of a line change: one thing moves at a time.
             if resting, controls, player.playing, !voiceOver, !Touch.busy, Touch.last + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
             try? await Task.sleep(for: .milliseconds(50))
@@ -874,28 +883,25 @@ struct LyricsView: View {
         let line = Self.first(new, lyrics)
         // Counted up rather than measured: during a glide the lines are still on their way.
         var target: CGFloat? = line < built ? 0 : nil
-        for i in 0..<line where !lyrics.lines[i].text.isEmpty { target = places.heights[i].flatMap { height in target.map { $0 + height } } }
+        for i in 0..<line { target = places.heights[i].flatMap { height in target.map { $0 + height } } }
         guard let target else {
             if new != current { withAnimation(Glide.curve) { current = new } }
             return false
         }
         if jump {
             current = new
-            scroll.scrollTo(y: target)
+            scrollY = target
         } else {
-            let distance = target - (places.target ?? places.offset)
-            if !still, distance > 1, distance < 1000 {
-                glides = glides.filter { $0.start + Glide.length > .now } + [Glide(start: .now, distance: distance, line: line)]
-            }
+            let distance = target - scrollY
+            if abs(distance) > 1 { places.lastMove = .now }
             // One curve for the page, the light and the adlibs' room, so nothing pulls against the rest.
             if still || abs(distance) >= 1000 {
-                glides = []
                 current = new
-                scroll.scrollTo(y: target)
+                scrollY = target
             } else {
                 withAnimation(Glide.curve) {
                     current = new
-                    scroll.scrollTo(y: target)
+                    scrollY = target
                 }
             }
         }
@@ -904,44 +910,10 @@ struct LyricsView: View {
     }
 }
 
-/// One scroll to the next line. The page itself glides, and every line hangs back
-/// a little: the old line leaves first, the new one follows a moment later, and
-/// those below one after another. That is only ever added to the page's own
-/// movement, from nothing to nothing, so a late frame can't make a line jump.
-private struct Glide: Equatable {
-    private static let time = 0.6
-    static let curve = Animation.spring(duration: time, bounce: 0)
-    /// After this long nothing moves any more.
-    static let length = 1.6
-    var start: Date
-    var distance: CGFloat
-    /// The line being brought up.
-    var line: Int
-
-    /// How much of the way is left; the same movement as `curve`.
-    private static func left(_ seconds: Double) -> Double {
-        let pace = 2 * Double.pi / time * max(0, seconds)
-        return (1 + pace) * exp(-pace)
-    }
-
-    func lag(_ i: Int, at date: Date) -> CGFloat {
-        guard i >= line else { return 0 }
-        let since = date.timeIntervalSince(start), late = 0.05 + 0.03 * Double(min(8, i - line))
-        return distance * CGFloat(Self.left(since - late) - Self.left(since))
-    }
-}
-
-private struct Trailing: ViewModifier {
-    var line: Int
-    var glides: [Glide]
-
-    func body(content: Content) -> some View {
-        // Lines far off the screen needn't move.
-        let near = glides.last.map { abs($0.line - line) < 14 } ?? false
-        TimelineView(.animation(paused: !near)) { context in
-            content.offset(y: near ? glides.reduce(CGFloat(0)) { $0 + $1.lag(line, at: context.date) } : 0)
-        }
-    }
+/// Timing shared by the scrolling position and lyric highlighting.
+private enum Glide {
+    static let curve = Animation.timingCurve(0.22, 0.8, 0.25, 1, duration: 0.55)
+    static let length = 0.55
 }
 
 private struct LineView: View {
@@ -951,7 +923,7 @@ private struct LineView: View {
     var active: Bool
     var passed: Bool
     var dim: Double
-    /// Told the height without the adlib.
+    /// Reports the stable row height used to position the lyrics.
     var measured: (CGFloat) -> Void
     @Environment(Player.self) private var player
     private static let gap: CGFloat = 26
@@ -966,20 +938,19 @@ private struct LineView: View {
                 let singing = Singing(now: now, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words).textRenderer(singing)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
                     if let adlib = line.background {
                         // There only while its line is lit, and without its brackets.
                         Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
-                            .frame(height: active ? nil : 0, alignment: .top)
                             .opacity(active ? 0.7 : 0)
                     }
                 }
                 .padding(.bottom, Self.gap)
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0) }
         .font(.system(size: 34, weight: .bold))
         .multilineTextAlignment(line.trailing ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: line.trailing ? .trailing : .leading)
@@ -1001,7 +972,7 @@ private struct LineView: View {
             }
         }
         .scaleEffect(breath, anchor: .leading)
-        .frame(height: active ? 14 + Self.gap : 0, alignment: .top)
+        .frame(height: 14 + Self.gap, alignment: .top)
         .opacity(active ? 1 : 0)
     }
 
