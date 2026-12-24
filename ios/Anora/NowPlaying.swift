@@ -211,20 +211,8 @@ struct NowPlayingView: View {
 
     private func title(large: Bool) -> some View {
         HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: large ? 1 : 0) {
-                SongSwipe(leads: true) { track in
-                    Marquee {
-                        HStack(spacing: 6) {
-                            Text(track?.title ?? "Not Playing").font(large ? .title3.weight(.semibold) : .callout.weight(.semibold))
-                            if track?.explicit == true { ExplicitBadge() }
-                        }
-                    }
-                }
-                SongSwipe(leads: true, identity: { $0?.artistLine ?? "" }) { track in
-                    Marquee { Text(track?.artistLine ?? "").font(large ? .title3 : .subheadline).opacity(0.6) }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            PlayingDetails(large: large)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.track {
                 let saved = library.has(track)
                 Button(saved ? "Remove from Library" : "Add to Library", systemImage: saved ? "star.fill" : "star") {
@@ -828,7 +816,6 @@ struct LyricsView: View {
                     LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
                              active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
                 }
-                .transaction { $0.animation = nil }
                 .buttonStyle(.plain)
                 .disabled(!lyrics.synced)
                 .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
@@ -1036,9 +1023,9 @@ private struct Singing: TextRenderer {
     var lit: Double
     var dim: Double
 
-    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-        get { AnimatablePair(now, AnimatablePair(lit, dim)) }
-        set { now = newValue.first; lit = newValue.second.first; dim = newValue.second.second }
+    var animatableData: AnimatablePair<Double, Double> {
+        get { AnimatablePair(lit, dim) }
+        set { lit = newValue.first; dim = newValue.second }
     }
 
     var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0) }
