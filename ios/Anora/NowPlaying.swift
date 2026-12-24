@@ -354,11 +354,13 @@ struct SkipButton: View {
         let step = size * 0.86
         Button {
             taps += 1
+            print("SkipButton", name, "tap", taps)
             action()
         } label: {
             Color.clear
                 .frame(width: step * 2, height: size)
                 .keyframeAnimator(initialValue: 0.0, trigger: taps) { base, moved in
+                    let _ = print("SkipButton", name, "progress", moved)
                     base.overlay {
                         ForEach(-1..<2, id: \.self) { i in
                             Image(systemName: "play.fill")
@@ -378,6 +380,8 @@ struct SkipButton: View {
                 .contentShape(.rect)
         }
         .accessibilityLabel(name)
+        .onAppear { print("SkipButton", name, "appeared") }
+        .onDisappear { print("SkipButton", name, "disappeared") }
     }
 }
 
