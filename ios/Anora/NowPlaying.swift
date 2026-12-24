@@ -965,9 +965,7 @@ private struct LineView: View {
             } else {
                 let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
-                    Text(verbatim: line.text)
-                        .foregroundStyle(.white)
-                        .opacity(active ? 1 : dim)
+                    Self.text(line.text, line.words).textRenderer(singing)
                     if let adlib = line.background {
                         // There only while its line is lit, and without its brackets.
                         Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
