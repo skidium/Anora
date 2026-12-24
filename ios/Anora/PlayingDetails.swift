@@ -31,7 +31,7 @@ struct PlayingDetails: View {
                     if abs(value.translation.width) > abs(value.translation.height), abs(x) > 100 {
                         let id = player.track?.videoId
                         if x < 0 { player.next() } else { player.back() }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak driver] in
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak driver = driver] in
                             if driver?.trackID == id { driver?.cancelPreview() }
                         }
                     } else {
@@ -50,6 +50,10 @@ private struct DetailsSurface: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> DetailsController { controller }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiViewController: DetailsController, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 200, height: large ? 50 : 38)
+    }
+
     func updateUIViewController(_ controller: DetailsController, context: Context) {
         controller.configure(track, forward: forward, large: large, still: still)
     }
@@ -58,34 +62,35 @@ private struct DetailsSurface: UIViewControllerRepresentable {
 private final class DetailsController: UIViewController {
     private let titleRow = SlidingRow()
     private let artistRow = SlidingRow()
-    private let stack = UIStackView()
     private(set) var trackID: String?
     private var initialized = false
     private var still = false
+    private var large = false
 
     override func loadView() {
         view = UIView()
+        view.backgroundColor = .clear
         view.clipsToBounds = true
-        stack.axis = .vertical
-        stack.alignment = .fill
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        stack.addArrangedSubview(titleRow)
-        stack.addArrangedSubview(artistRow)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: view.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
+        view.addSubview(titleRow)
+        view.addSubview(artistRow)
         titleRow.isAccessibilityElement = false
         artistRow.isAccessibilityElement = false
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let bounds = view.bounds
+        let spacing: CGFloat = large ? 1 : 0
+        let height = max(0, (bounds.height - spacing) / 2)
+        titleRow.frame = CGRect(x: 0, y: 0, width: bounds.width, height: height)
+        artistRow.frame = CGRect(x: 0, y: height + spacing, width: bounds.width, height: height)
     }
 
     func configure(_ track: Track?, forward: Bool, large: Bool, still: Bool) {
         loadViewIfNeeded()
         self.still = still
-        stack.spacing = large ? 1 : 0
+        self.large = large
+        view.setNeedsLayout()
         titleRow.font = .systemFont(ofSize: large ? 20 : 16, weight: .semibold)
         artistRow.font = .systemFont(ofSize: large ? 20 : 15)
         artistRow.ink = .white.withAlphaComponent(0.6)
