@@ -73,8 +73,6 @@ private struct PullDown: UIGestureRecognizerRepresentable {
 
     final class Judge: NSObject, UIGestureRecognizerDelegate {
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            // Leave scrolling and other controls below the close handle to their own gestures.
-            guard touch.location(in: recognizer.view).y < 40 else { return false }
             var view = touch.view
             while let here = view {
                 if here is UIScrollView { return false }

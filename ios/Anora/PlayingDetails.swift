@@ -91,6 +91,7 @@ private final class DetailsController: UIViewController {
         self.still = still
         self.large = large
         view.setNeedsLayout()
+        view.layoutIfNeeded()
         titleRow.font = .systemFont(ofSize: large ? 20 : 16, weight: .semibold)
         artistRow.font = .systemFont(ofSize: large ? 20 : 15)
         artistRow.ink = .white.withAlphaComponent(0.6)
@@ -189,6 +190,7 @@ private final class SlidingRow: UIView {
             style(old, text: text, explicit: explicit)
             return
         }
+        layoutIfNeeded()
         freeze(old)
         // Stop the previous transition before installing the next pair of labels.
         for view in subviews where view !== old && view !== incoming {
@@ -221,6 +223,8 @@ private final class SlidingRow: UIView {
                 slide.fromValue = from
                 slide.toValue = to
                 slide.duration = 0.45
+                slide.beginTime = label.layer.convertTime(CACurrentMediaTime(), from: nil)
+                slide.fillMode = .backwards
                 slide.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.75, 0.25, 1)
                 label.layer.add(slide, forKey: "songSlide")
             }
