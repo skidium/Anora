@@ -209,14 +209,17 @@ struct MiniRow: View {
             Button(action: router.showPlayer) {
                 HStack(spacing: 10) {
                     Artwork(url: player.track?.thumbnail, size: 32, radius: 6).opacity(cover ? 1 : 0)
-                    SongSwipe { track in
-                        VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        SongSwipe { track in
                             Text(track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
-                            if let track, !track.artistLine.isEmpty { Text(track.artistLine).font(.caption) }
+                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        SongSwipe(identity: { $0?.artistLine ?? "" }) { track in
+                            Text(track?.artistLine ?? "").font(.caption)
+                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .contentShape(.rect)
             }
