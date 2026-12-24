@@ -451,15 +451,24 @@ private struct SkipArrows: UIViewRepresentable {
             arrows = (0..<3).map { _ in CAShapeLayer() }
             let w = size * 0.86
             let h = size
-            let r = min(1.4, size * 0.06)
+            // Trim each vertex by the same distance and join the edges with
+            // tangent curves, like the rounded triangles in the system player.
+            let vertices = [CGPoint(x: 0, y: 0), CGPoint(x: w, y: h/2), CGPoint(x: 0, y: h)]
+            let trim = min(w, h) * 0.19
+            func towards(_ point: CGPoint, _ other: CGPoint) -> CGPoint {
+                let dx = other.x - point.x
+                let dy = other.y - point.y
+                let length = hypot(dx, dy)
+                return CGPoint(x: point.x + dx * trim / length, y: point.y + dy * trim / length)
+            }
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: r, y: r))
-            path.addQuadCurve(to: CGPoint(x: 2*r, y: r), controlPoint: .zero)
-            path.addLine(to: CGPoint(x: w-r, y: h/2-r))
-            path.addQuadCurve(to: CGPoint(x: w-r, y: h/2+r), controlPoint: CGPoint(x: w+r/2, y: h/2))
-            path.addLine(to: CGPoint(x: 2*r, y: h-r))
-            path.addQuadCurve(to: CGPoint(x: r, y: h-r), controlPoint: CGPoint(x: 0, y: h))
-            path.addLine(to: CGPoint(x: r, y: r))
+            for index in vertices.indices {
+                let vertex = vertices[index]
+                let entry = towards(vertex, vertices[(index + 2) % 3])
+                let exit = towards(vertex, vertices[(index + 1) % 3])
+                if index == 0 { path.move(to: entry) } else { path.addLine(to: entry) }
+                path.addQuadCurve(to: exit, controlPoint: vertex)
+            }
             path.close()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
