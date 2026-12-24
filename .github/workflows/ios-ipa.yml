@@ -1,4 +1,4 @@
-# Build the unsigned .ipa on a supported Apple Silicon macOS runner.
+# Build the unsigned .ipa on Intel, installing XcodeGen's universal release binary.
 name: iOS app file
 
 on:
@@ -20,7 +20,7 @@ env:
 
 jobs:
   ipa:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -28,7 +28,12 @@ jobs:
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
-      - run: brew install xcodegen && cd ios && xcodegen
+      - name: Install XcodeGen and generate the project
+        run: |
+          curl --fail --location --retry 3 https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip --output xcodegen.zip
+          unzip -q xcodegen.zip
+          sudo ./xcodegen/install.sh
+          cd ios && xcodegen
       - run: cargo build --release -p mobile --target aarch64-apple-ios
       - run: >
           xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
