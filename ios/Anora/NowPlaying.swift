@@ -777,9 +777,14 @@ struct LyricsView: View {
                                     scrollY = min(maximum, max(0, dragBase - value.translation.height))
                                     if value.translation.height > 0 { reveal() }
                                 }
-                                .onEnded { _ in
+                                .onEnded { value in
+                                    let extra = value.predictedEndTranslation.height - value.translation.height
+                                    let maximum = max(0, places.heights.values.reduce(0, +) + rest + 460 - geometry.size.height)
+                                    withAnimation(.timingCurve(0.15, 0.7, 0.25, 1, duration: 0.55)) {
+                                        scrollY = min(maximum, max(0, scrollY - extra))
+                                    }
                                     dragging = false
-                                    places.browsingUntil = .now + 4
+                                    places.browsingUntil = .now + 8
                                 })
                             .simultaneousGesture(TapGesture().onEnded { reveal() })
                     }
@@ -963,19 +968,23 @@ private struct LineView: View {
                 let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words).textRenderer(singing)
-                    if let adlib = line.background {
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
+                    if let adlib = line.background, active {
                         // There only while its line is lit, and without its brackets.
                         Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
-                            .opacity(active ? 0.7 : 0)
+                            .opacity(0.7)
+                            .transition(.opacity)
                     }
                 }
                 .padding(.bottom, Self.gap)
             }
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+            if line.text.isEmpty { measured($0) }
+        }
         .font(.system(size: 34, weight: .bold))
         .multilineTextAlignment(line.trailing ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: line.trailing ? .trailing : .leading)
