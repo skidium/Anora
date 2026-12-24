@@ -398,46 +398,115 @@ private final class SkipDiagnostics: @unchecked Sendable {
     }
 }
 
-/// The two arrows run on: one shrinks away ahead while a new one grows in behind.
+/// Skip controls keep their hit area steady while the arrows animate.
+private struct SkipTransportStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(width: 72, height: 72)
+            .background(.white.opacity(configuration.isPressed ? 0.10 : 0), in: .circle)
+            .contentShape(.circle)
+            .onChange(of: configuration.isPressed) { Touch.busy = $1 }
+    }
+}
+
 struct SkipButton: View {
     var name: String
     var size: CGFloat
     var back = false
     var action: @MainActor () -> Void
     @State private var taps = 0
+    @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        let step = size * 0.86
         Button {
             taps += 1
-            SkipDiagnostics.shared.record("SkipButton \(name) tap \(taps)")
             action()
         } label: {
-            Color.clear
-                .frame(width: step * 2, height: size)
-                .keyframeAnimator(initialValue: 0.0, trigger: taps) { base, moved in
-                    let _ = SkipDiagnostics.shared.record("SkipButton \(name) progress \(moved)")
-                    base.overlay {
-                        ForEach(-1..<2, id: \.self) { i in
-                            Image(systemName: "play.fill")
-                                .resizable()
-                                .frame(width: step, height: size)
-                                .scaleEffect(i < 0 ? moved : i > 0 ? 1 - moved : 1, anchor: i < 0 ? .leading : .trailing)
-                                .offset(x: (i < 0 ? -0.5 : i > 0 ? 0.5 : moved - 0.5) * step)
-                        }
-                    }
-                } keyframes: { _ in
-                    KeyframeTrack {
-                        MoveKeyframe(0.0)
-                        SpringKeyframe(1.0, duration: 0.4, spring: .init(duration: 0.35, bounce: 0.2))
-                    }
-                }
+            SkipArrows(size: size, trigger: taps, still: still)
+                .frame(width: size * 1.72, height: size)
                 .scaleEffect(x: back ? -1 : 1)
-                .contentShape(.rect)
+                .accessibilityHidden(true)
         }
+        .buttonStyle(SkipTransportStyle())
         .accessibilityLabel(name)
-        .onAppear { SkipDiagnostics.shared.record("SkipButton \(name) appeared") }
-        .onDisappear { SkipDiagnostics.shared.record("SkipButton \(name) disappeared") }
+    }
+}
+
+/// The model layers always contain the resting icon. Each tap adds a fresh
+/// animation with explicit start and end values, including during rapid taps.
+private struct SkipArrows: UIViewRepresentable {
+    var size: CGFloat
+    var trigger: Int
+    var still: Bool
+
+    final class ArrowsView: UIView {
+        private var arrows: [CAShapeLayer] = []
+        private var side: CGFloat = 0
+        var lastTrigger = 0
+
+        func configure(size: CGFloat) {
+            guard side != size else { return }
+            side = size
+            arrows.forEach { $0.removeFromSuperlayer() }
+            arrows = (0..<3).map { _ in CAShapeLayer() }
+            let w = size * 0.86
+            let h = size
+            let r = min(1.4, size * 0.06)
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: r, y: r))
+            path.addQuadCurve(to: CGPoint(x: 2*r, y: r), controlPoint: .zero)
+            path.addLine(to: CGPoint(x: w-r, y: h/2-r))
+            path.addQuadCurve(to: CGPoint(x: w-r, y: h/2+r), controlPoint: CGPoint(x: w+r/2, y: h/2))
+            path.addLine(to: CGPoint(x: 2*r, y: h-r))
+            path.addQuadCurve(to: CGPoint(x: r, y: h-r), controlPoint: CGPoint(x: 0, y: h))
+            path.addLine(to: CGPoint(x: r, y: r))
+            path.close()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            for (index, arrow) in arrows.enumerated() {
+                arrow.bounds = CGRect(x: 0, y: 0, width: w, height: h)
+                arrow.path = path.cgPath
+                arrow.fillColor = UIColor.white.cgColor
+                arrow.position = CGPoint(x: (CGFloat(index) - 0.5) * w, y: h/2)
+                arrow.transform = CATransform3DMakeScale(index == 0 ? 0 : 1, index == 0 ? 0 : 1, 1)
+                layer.addSublayer(arrow)
+            }
+            CATransaction.commit()
+        }
+
+        func boost() {
+            let w = side * 0.86
+            for (index, arrow) in arrows.enumerated() {
+                arrow.removeAnimation(forKey: "boost")
+                let slide = CABasicAnimation(keyPath: "position.x")
+                slide.fromValue = (CGFloat(index) - 0.5) * w
+                slide.toValue = (CGFloat(index) + 0.5) * w
+                let scale = CABasicAnimation(keyPath: "transform.scale")
+                scale.fromValue = index == 0 ? 0 : 1
+                scale.toValue = index == 2 ? 0 : 1
+                let group = CAAnimationGroup()
+                group.animations = [slide, scale]
+                group.duration = 0.38
+                group.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.75, 0.25, 1)
+                arrow.add(group, forKey: "boost")
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ArrowsView {
+        let view = ArrowsView()
+        view.isUserInteractionEnabled = false
+        view.clipsToBounds = true
+        view.lastTrigger = trigger
+        view.configure(size: size)
+        return view
+    }
+
+    func updateUIView(_ view: ArrowsView, context: Context) {
+        view.configure(size: size)
+        guard view.lastTrigger != trigger else { return }
+        view.lastTrigger = trigger
+        if !still { view.boost() }
     }
 }
 
