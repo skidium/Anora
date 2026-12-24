@@ -476,7 +476,8 @@ private struct SkipArrows: UIViewRepresentable {
                 arrow.bounds = CGRect(x: 0, y: 0, width: w, height: h)
                 arrow.path = path.cgPath
                 arrow.fillColor = UIColor.white.cgColor
-                arrow.position = CGPoint(x: (CGFloat(index) - 0.5) * w, y: h/2)
+                arrow.position = CGPoint(x: (index == 2 ? 1.5 : 0.5) * w, y: h/2)
+                arrow.opacity = index == 0 ? 0 : 1
                 arrow.transform = CATransform3DMakeScale(index == 0 ? 0 : 1, index == 0 ? 0 : 1, 1)
                 layer.addSublayer(arrow)
             }
@@ -488,14 +489,30 @@ private struct SkipArrows: UIViewRepresentable {
             for (index, arrow) in arrows.enumerated() {
                 arrow.removeAnimation(forKey: "boost")
                 let slide = CABasicAnimation(keyPath: "position.x")
-                slide.fromValue = (CGFloat(index) - 0.5) * w
-                slide.toValue = (CGFloat(index) + 0.5) * w
+                switch index {
+                case 0: // Grow from the leading edge.
+                    slide.fromValue = 0
+                    slide.toValue = 0.5 * w
+                case 1: // The existing leading arrow moves to the trailing slot.
+                    slide.fromValue = 0.5 * w
+                    slide.toValue = 1.5 * w
+                default: // Shrink toward the trailing edge.
+                    slide.fromValue = 1.5 * w
+                    slide.toValue = 2 * w
+                }
                 let scale = CABasicAnimation(keyPath: "transform.scale")
                 scale.fromValue = index == 0 ? 0 : 1
                 scale.toValue = index == 2 ? 0 : 1
+                var animations: [CAAnimation] = [slide, scale]
+                if index != 1 {
+                    let fade = CABasicAnimation(keyPath: "opacity")
+                    fade.fromValue = index == 0 ? 0 : 1
+                    fade.toValue = index == 0 ? 1 : 0
+                    animations.append(fade)
+                }
                 let group = CAAnimationGroup()
-                group.animations = [slide, scale]
-                group.duration = 0.38
+                group.animations = animations
+                group.duration = 0.42
                 group.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.75, 0.25, 1)
                 arrow.add(group, forKey: "boost")
             }
