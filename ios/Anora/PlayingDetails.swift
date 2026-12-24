@@ -128,6 +128,7 @@ private final class SlidingRow: UIView {
     private var incoming: UILabel?
     private var incomingKey = ""
     private var previewDirection: CGFloat = 1
+    private var animator: UIViewPropertyAnimator?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -190,6 +191,12 @@ private final class SlidingRow: UIView {
             return
         }
         freeze(old)
+        // Stop the previous transition before installing the next pair of labels.
+        animator?.stopAnimation(true)
+        animator = nil
+        for view in subviews where view !== old && view !== incoming {
+            view.removeFromSuperview()
+        }
         let next: UILabel
         if let incoming, incomingKey == key {
             next = incoming
@@ -209,11 +216,15 @@ private final class SlidingRow: UIView {
         if animated {
             let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.20, y: 0.75),
                                                  controlPoint2: CGPoint(x: 0.25, y: 1))
-            let animator = UIViewPropertyAnimator(duration: 0.45, timingParameters: timing)
-            animator.isUserInteractionEnabled = true
-            animator.addAnimations(finish)
-            animator.addCompletion { _ in old.removeFromSuperview() }
-            animator.startAnimation()
+            let transition = UIViewPropertyAnimator(duration: 0.45, timingParameters: timing)
+            transition.isUserInteractionEnabled = true
+            transition.addAnimations(finish)
+            transition.addCompletion { [weak self, weak transition] _ in
+                old.removeFromSuperview()
+                if self?.animator === transition { self?.animator = nil }
+            }
+            animator = transition
+            transition.startAnimation()
         } else {
             finish()
             old.removeFromSuperview()
@@ -236,6 +247,11 @@ private final class SlidingRow: UIView {
             previewDirection = direction
         }
         let x = max(-bounds.width, min(bounds.width, offset))
+        if animator != nil {
+            animator?.stopAnimation(true)
+            animator = nil
+            for view in subviews where view !== current && view !== incoming { view.removeFromSuperview() }
+        }
         current.layer.removeAllAnimations()
         current.transform = CGAffineTransform(translationX: x, y: 0)
         incoming?.transform = CGAffineTransform(translationX: direction * bounds.width + x, y: 0)
