@@ -214,21 +214,45 @@ final class MobileStore {
     }
 }
 
-struct MobileLibraryLinks: View {
-    @Environment(Library.self) private var library
-    @State private var creating = false
-    @State private var name = ""
+/// Shared appearance for every destination in the Library.
+struct LibraryRowLabel: View {
+    var title: String
+    var icon: String
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            NavigationLink { PersonalPlaylistsView() } label: { Label("Anora Playlists", systemImage: "music.note.list") }
-            NavigationLink { MobileTracksView(kind: .files) } label: { Label("Local Files", systemImage: "folder") }
-            NavigationLink { MobileTracksView(kind: .history) } label: { Label("Listening History", systemImage: "clock") }
-            NavigationLink { WrappedView() } label: { Label("Wrapped", systemImage: "sparkles") }
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Image(systemName: icon).foregroundStyle(.accent).frame(width: 30)
+                Text(title)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.title3)
+            .frame(height: 50)
+            Divider().padding(.leading, 44)
         }
-        .font(.title3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 16)
-        .tint(.primary)
+        .contentShape(.rect)
+    }
+}
+
+struct MobileLibraryLinks: View {
+    var body: some View {
+        Group {
+            link("Anora Playlists", "music.note.list") { PersonalPlaylistsView() }
+            link("Local Files", "folder") { MobileTracksView(kind: .files) }
+            link("Listening History", "clock") { MobileTracksView(kind: .history) }
+            link("Wrapped", "sparkles") { WrappedView() }
+        }
+    }
+
+    private func link<Destination: View>(_ title: String, _ icon: String,
+                                         @ViewBuilder destination: () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            LibraryRowLabel(title: title, icon: icon)
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -299,6 +323,7 @@ struct MobileTracksView: View {
     @State private var importing = false
     @State private var error: String?
     @State private var confirm = false
+    @State private var removing: Track?
     var body: some View {
         let tracks = kind == .files ? library.mobile.files : library.mobile.listens.map(\.track)
         let source = QueueSource(title: kind == .files ? "Local Files" : "History", kind: "library")
@@ -306,6 +331,19 @@ struct MobileTracksView: View {
             PlayButtons(tracks: tracks, source: source)
             ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
                 TrackRow(track: track) { player.play(tracks, from: tracks.firstIndex(of: track) ?? 0, source: source) }
+                    .swipeActions {
+                        if kind == .files {
+                            Button("Delete", role: .destructive) { removing = track }
+                        }
+                    }
+            }
+        }
+        .confirmationDialog("Delete local audio?", isPresented: Binding {
+            removing != nil
+        } set: { if !$0 { removing = nil } }, titleVisibility: .visible) {
+            Button("Delete Audio", role: .destructive) {
+                if let removing { library.mobile.removeFile(removing) }
+                removing = nil
             }
         }
         .navigationTitle(source.title)
@@ -338,10 +376,34 @@ struct WrappedView: View {
         let listens = library.mobile.listens.filter { Calendar.current.component(.year, from: $0.date) == year }
         let artists = Dictionary(grouping: listens, by: { $0.track.artistLine }).mapValues(\.count).sorted { $0.value > $1.value }
         let songs = Dictionary(grouping: listens, by: { $0.track.videoId }).values.sorted { $0.count > $1.count }
+        let albums = Dictionary(grouping: listens.filter { $0.track.album != nil }, by: { $0.track.album?.name ?? "" })
+            .mapValues(\.count).sorted { $0.value > $1.value }
+        let calendar = Calendar.current
+        let months = Dictionary(grouping: listens, by: { calendar.component(.month, from: $0.date) })
+            .mapValues(\.count).sorted { $0.value > $1.value }
+        let days = Set(listens.map { calendar.startOfDay(for: $0.date) }).sorted()
+        var longest = 0
+        var streak = 0
+        var previous: Date?
+        for day in days {
+            if let previous, calendar.date(byAdding: .day, value: 1, to: previous) == day { streak += 1 }
+            else { streak = 1 }
+            longest = max(longest, streak)
+            previous = day
+        }
         List {
             Section("Your year in music") {
                 LabeledContent("Plays", value: "\(listens.count)")
                 LabeledContent("Estimated minutes", value: "\(listens.compactMap { $0.track.durationSec }.reduce(0, +) / 60)")
+                LabeledContent("Longest streak", value: "\(longest) days")
+                if let month = months.first, (1...12).contains(month.key) {
+                    LabeledContent("Biggest month", value: calendar.monthSymbols[month.key - 1])
+                }
+            }
+            Section("Top Albums") {
+                ForEach(albums.prefix(10), id: \.key) { album in
+                    LabeledContent(album.key, value: "\(album.value) plays")
+                }
             }
             Section("Top Artists") {
                 ForEach(artists.prefix(10), id: \.key) { artist in LabeledContent(artist.key, value: "\(artist.value) plays") }

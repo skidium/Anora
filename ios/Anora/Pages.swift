@@ -373,10 +373,9 @@ struct LibraryView: View {
                 row("Artists", "music.microphone", .saved("Artists", "artist"))
                 row("Albums", "square.stack", .saved("Albums", "album"))
                 row("Songs", "music.note", .savedSongs)
+                MobileLibraryLinks()
             }
             .padding(.horizontal, 20)
-            MobileLibraryLinks()
-                .padding(.horizontal, 20)
             if library.items.isEmpty {
                 ContentUnavailableView("Your Library Is Empty", systemImage: "music.note.square.stack",
                                        description: Text("Albums, playlists and artists you add show up here."))
@@ -395,18 +394,7 @@ struct LibraryView: View {
 
     private func row(_ title: String, _ icon: String, _ route: Route) -> some View {
         NavigationLink(value: route) {
-            VStack(spacing: 0) {
-                HStack(spacing: 14) {
-                    Image(systemName: icon).foregroundStyle(.accent).frame(width: 30)
-                    Text(title)
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                }
-                .font(.title3)
-                .frame(height: 50)
-                Divider().padding(.leading, 44)
-            }
-            .contentShape(.rect)
+            LibraryRowLabel(title: title, icon: icon)
         }
         .buttonStyle(.plain)
     }
