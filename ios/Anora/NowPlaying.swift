@@ -116,9 +116,14 @@ struct NowPlayingView: View {
     /// Under the lyrics the controls leave after a while.
     @State private var controls = true
     @State private var showDiagnostics = false
+    @State private var editing: TrackEditRequest?
     private let margin: CGFloat = 32
 
     var body: some View {
+        content.sheet(item: $editing) { request in EditTrackView(track: request.track) }
+    }
+
+    private var content: some View {
         VStack(spacing: 0) {
             Button(action: router.hidePlayer) {
                 Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(.rect)
@@ -255,7 +260,7 @@ struct NowPlayingView: View {
                 }
                 .contentTransition(.symbolEffect(.replace))
                 .modifier(RoundButton())
-                Menu { TrackMenu(track: track) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }.buttonStyle(.plain)
+                Menu { TrackMenu(track: track, edit: { editing = TrackEditRequest(track: track) }) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }.buttonStyle(.plain)
             }
         }
     }

@@ -27,7 +27,9 @@ final class MobileStore {
         var disabledLyrics: Set<String>?
         var lyricOverrides: [String: String]?
         var preferSyllables: Bool?
+        var edits: [String: Track]?
     }
+    private static let disk = DispatchQueue(label: "anora.mobile-library", qos: .utility)
     private static let file = URL.applicationSupportDirectory.appending(path: "mobile-library.json")
     static let audio = URL.documentsDirectory.appending(path: "Audio", directoryHint: .isDirectory)
     private(set) var playlists: [PersonalPlaylist] = []
@@ -44,7 +46,8 @@ final class MobileStore {
         ("youtube-captions", "YouTube captions"), ("youtube-music", "YouTube Music"),
         ("kugou", "KuGou"), ("lrclib", "LRCLIB"), ("genius", "Genius")
     ]
-    var lyricOrder: [String] = MobileStore.lyricProviders.map { $0.0 } { didSet { save() } }
+    private(set) var edits: [String: Track] = [:]
+    var lyricOrder: [String] = MobileStore.lyricProviders.map(\.0) { didSet { save() } }
     var disabledLyrics: Set<String> = [] { didSet { save() } }
     var lyricOverrides: [String: String] = [:] { didSet { save() } }
     var preferSyllables = false { didSet { save() } }
@@ -60,6 +63,7 @@ final class MobileStore {
         guard let data = try? Data(contentsOf: Self.file),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
         playlists = saved.playlists
+        edits = saved.edits ?? [:]
         files = saved.files
         listens = saved.listens
         playback = saved.playback
@@ -80,12 +84,24 @@ final class MobileStore {
 
     private func save() {
         let saved = Saved(playlists: playlists, files: files, listens: listens, playback: playback, privateSession: privateSession,
-                          lyricOrder: lyricOrder, disabledLyrics: disabledLyrics, lyricOverrides: lyricOverrides, preferSyllables: preferSyllables)
-        do {
-            try FileManager.default.createDirectory(at: Self.file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(saved).write(to: Self.file, options: .atomic)
-        } catch { NSLog("Could not save mobile library: %@", error.localizedDescription) }
+                          lyricOrder: lyricOrder, disabledLyrics: disabledLyrics, lyricOverrides: lyricOverrides, preferSyllables: preferSyllables, edits: edits)
+        let file = Self.file
+        Self.disk.async {
+            do {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(saved).write(to: file, options: .atomic)
+            } catch { NSLog("Could not save mobile library: %@", error.localizedDescription) }
+        }
     }
+
+    func edited(_ track: Track) -> Track {
+        var result = edits[track.videoId] ?? track
+        if let local = files.first(where: { $0.videoId == track.videoId }) { result.localPath = local.localPath }
+        return result
+    }
+
+    func saveEdit(_ track: Track) { edits[track.videoId] = track; save() }
+    func revertEdit(_ id: String) { edits.removeValue(forKey: id); save() }
 
     func create(_ name: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -366,7 +382,11 @@ struct MobileSettingsView: View {
             Section("Equalizer") {
                 Toggle("Enable Equalizer", isOn: $store.playback.equalizer.enabled)
                 if store.playback.equalizer.enabled {
-                    Button("Reset Bands") { store.playback.equalizer.bandsDb = Array(repeating: 0, count: 10) }
+                    Menu("Equalizer Preset") {
+                        ForEach(EQChoices.all, id: \.name) { preset in
+                            Button(preset.name) { store.playback.equalizer.bandsDb = preset.bands }
+                        }
+                    }
                     ForEach(0..<10) { i in
                         let hz = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
                         LabeledContent("\(hz[i]) Hz", value: store.playback.equalizer.bandsDb[i].formatted(.number.precision(.fractionLength(1))) + " dB")
@@ -383,6 +403,9 @@ struct MobileSettingsView: View {
                     Text(sleepEnd, style: .timer)
                     Button("Cancel Timer") { store.cancelSleep() }
                 }
+            }
+            Section("Library") {
+                NavigationLink("Edited Songs") { EditedSongsView() }
             }
             Section("Lyrics") {
                 NavigationLink("Lyric Sources") { LyricSourcesView() }
@@ -417,4 +440,97 @@ struct LyricSourcesView: View {
         .navigationTitle("Lyric Sources")
         .toolbar { EditButton() }
     }
+}
+
+struct TrackEditRequest: Identifiable {
+    var track: Track
+    var id: String { track.videoId }
+}
+
+struct EditTrackView: View {
+    @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
+    @Environment(\.dismiss) private var dismiss
+    let original: Track
+    @State private var title: String
+    @State private var artists: String
+    @State private var album: String
+
+    init(track: Track) {
+        original = track
+        _title = State(initialValue: track.title)
+        _artists = State(initialValue: track.artists.map(\.name).joined(separator: ", "))
+        _album = State(initialValue: track.album?.name ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Title", text: $title)
+                TextField("Artists, separated by commas", text: $artists)
+                TextField("Album", text: $album)
+            }
+            .navigationTitle("Edit Song Info")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        var track = original
+                        track.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let names = artists.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                        track.artists = names.map { name in
+                            original.artists.first(where: { $0.name == name }) ?? ArtistRef(name: name)
+                        }
+                        let name = album.trimmingCharacters(in: .whitespacesAndNewlines)
+                        track.album = name.isEmpty ? nil : AlbumRef(name: name, id: original.album?.name == name ? original.album?.id : nil)
+                        library.mobile.saveEdit(track)
+                        if player.track?.videoId == track.videoId { player.reloadLyrics() }
+                        dismiss()
+                    }
+                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
+
+struct EditedSongsView: View {
+    @Environment(Library.self) private var library
+    @State private var editing: TrackEditRequest?
+    var body: some View {
+        List {
+            ForEach(library.mobile.edits.values.sorted { $0.title < $1.title }, id: \.videoId) { track in
+                HStack {
+                    Button { editing = TrackEditRequest(track: track) } label: {
+                        VStack(alignment: .leading) {
+                            Text(track.title)
+                            Text(track.artistLine).font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Revert", role: .destructive) { library.mobile.revertEdit(track.videoId) }
+                }
+            }
+        }
+        .navigationTitle("Edited Songs")
+        .sheet(item: $editing) { request in EditTrackView(track: request.track) }
+    }
+}
+
+/// The same band gains as the desktop equalizer presets.
+struct EQChoices {
+    var name: String
+    var bands: [Double]
+    static let all: [Self] = [
+        .init(name: "Flat", bands: Array(repeating: 0, count: 10)),
+        .init(name: "Bass Booster", bands: [6, 5, 4, 2.5, 1, 0, 0, 0, 0, 0]),
+        .init(name: "Treble Booster", bands: [0, 0, 0, 0, 0, 1, 2.5, 4, 5, 6]),
+        .init(name: "Vocal Booster", bands: [-2, -2, -1, 1, 3, 3.5, 3, 1.5, 0, -1]),
+        .init(name: "Rock", bands: [4.5, 3.5, 2, 0.5, -1, -0.5, 1, 2.5, 3.5, 4]),
+        .init(name: "Pop", bands: [-1, 0, 1.5, 3, 3.5, 2.5, 1, 0, -0.5, -1]),
+        .init(name: "Jazz", bands: [3, 2, 1, 1.5, -1, -1, 0, 1, 2, 3]),
+        .init(name: "Classical", bands: [4, 3, 2, 1, -1, -1, 0, 2, 3, 3.5]),
+        .init(name: "Electronic", bands: [4.5, 4, 1, 0, -2, 2, 1, 1.5, 4, 5]),
+        .init(name: "Loudness", bands: [6, 4, 0, 0, -2, 0, -1, -5, 5, 1])
+    ]
 }

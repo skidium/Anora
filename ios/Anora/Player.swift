@@ -168,6 +168,7 @@ final class Player {
 
     private func refresh() async {
         guard var new: PlayerState = try? await Core.call(Command(cmd: "state"), on: Core.player) else { return }
+        if let track = new.track { new.track = library?.mobile.edited(track) ?? track }
         let old = state
         sampled = new.position
         sampledAt = .now

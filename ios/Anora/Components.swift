@@ -147,6 +147,7 @@ struct Loading<Value, Content: View>: View {
 
 struct TrackMenu: View {
     var track: Track
+    var edit: (() -> Void)? = nil
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
 
@@ -158,6 +159,7 @@ struct TrackMenu: View {
                 ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up.fill") }
             }
         }
+        if let edit { Button("Edit Song Info", systemImage: "pencil", action: edit) }
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue([track], next: true) }
         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
         Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
@@ -243,8 +245,11 @@ struct TrackRow: View {
     var showArtist = true
     var play: () -> Void
     @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+    @State private var editing: TrackEditRequest?
 
     var body: some View {
+        let track = library.mobile.edited(self.track)
         let current = player.track?.videoId == track.videoId
         HStack(spacing: 12) {
             Button(action: play) {
@@ -275,14 +280,15 @@ struct TrackRow: View {
             .buttonStyle(.plain)
             .disabled(!track.playable)
             .opacity(track.playable ? 1 : 0.4)
-            Menu { TrackMenu(track: track) } label: {
+            Menu { TrackMenu(track: track, edit: { editing = TrackEditRequest(track: track) }) } label: {
                 Image(systemName: "ellipsis").frame(width: 32, height: 40).contentShape(.rect)
             }
             .tint(.primary)
             .accessibilityLabel("More")
         }
         .padding(.vertical, 6)
-        .contextMenu { TrackMenu(track: track) }
+        .contextMenu { TrackMenu(track: track, edit: { editing = TrackEditRequest(track: track) }) }
+        .sheet(item: $editing) { request in EditTrackView(track: request.track) }
         .accessibilityIdentifier("track")
     }
 
