@@ -174,12 +174,18 @@ final class MobileStore {
 
     func importAudio(_ urls: [URL]) async throws {
         try FileManager.default.createDirectory(at: Self.audio, withIntermediateDirectories: true)
-        for url in urls {
+        let sidecars = urls.filter { $0.pathExtension.lowercased() == "lrc" }
+        for url in urls where url.pathExtension.lowercased() != "lrc" {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             let name = UUID().uuidString + "." + url.pathExtension
             let dest = Self.audio.appending(path: name)
             try FileManager.default.copyItem(at: url, to: dest)
+            if let sidecar = sidecars.first(where: { $0.deletingPathExtension().lastPathComponent == url.deletingPathExtension().lastPathComponent }) {
+                let sidecarAccess = sidecar.startAccessingSecurityScopedResource()
+                defer { if sidecarAccess { sidecar.stopAccessingSecurityScopedResource() } }
+                try? FileManager.default.copyItem(at: sidecar, to: dest.deletingPathExtension().appendingPathExtension("lrc"))
+            }
             let asset = AVURLAsset(url: dest)
             let duration = try? await asset.load(.duration)
             let metadata = (try? await asset.load(.commonMetadata)) ?? []
@@ -201,6 +207,7 @@ final class MobileStore {
     func removeFile(_ track: Track) {
         guard let path = track.localPath else { return }
         try? FileManager.default.removeItem(atPath: path)
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: path).deletingPathExtension().appendingPathExtension("lrc"))
         files.removeAll { $0.videoId == track.videoId }
         for i in playlists.indices { playlists[i].tracks.removeAll { $0.videoId == track.videoId } }
         save()
@@ -309,7 +316,7 @@ struct MobileTracksView: View {
                 Button("Clear", role: .destructive) { confirm = true }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, UTType(filenameExtension: "lrc") ?? .plainText], allowsMultipleSelection: true) { result in
             Task {
                 do { try await library.mobile.importAudio(result.get()) }
                 catch { self.error = error.localizedDescription }
