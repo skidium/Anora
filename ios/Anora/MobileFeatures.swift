@@ -371,6 +371,18 @@ struct MobileTracksView: View {
 
 struct WrappedView: View {
     @Environment(Library.self) private var library
+    private static func longestStreak(_ days: [Date], calendar: Calendar) -> Int {
+        var longest = 0
+        var streak = 0
+        var previous: Date?
+        for day in days {
+            if let previous, calendar.date(byAdding: .day, value: 1, to: previous) == day { streak += 1 }
+            else { streak = 1 }
+            longest = max(longest, streak)
+            previous = day
+        }
+        return longest
+    }
     var body: some View {
         let year = Calendar.current.component(.year, from: .now)
         let listens = library.mobile.listens.filter { Calendar.current.component(.year, from: $0.date) == year }
@@ -382,15 +394,7 @@ struct WrappedView: View {
         let months = Dictionary(grouping: listens, by: { calendar.component(.month, from: $0.date) })
             .mapValues(\.count).sorted { $0.value > $1.value }
         let days = Set(listens.map { calendar.startOfDay(for: $0.date) }).sorted()
-        var longest = 0
-        var streak = 0
-        var previous: Date?
-        for day in days {
-            if let previous, calendar.date(byAdding: .day, value: 1, to: previous) == day { streak += 1 }
-            else { streak = 1 }
-            longest = max(longest, streak)
-            previous = day
-        }
+        let longest = Self.longestStreak(days, calendar: calendar)
         List {
             Section("Your year in music") {
                 LabeledContent("Plays", value: "\(listens.count)")
