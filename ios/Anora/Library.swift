@@ -3,6 +3,8 @@ import Foundation
 /// What the listener saved and played, kept in one file on the phone.
 @MainActor @Observable
 final class Library {
+    let mobile = MobileStore()
+
     private struct Saved: Codable {
         var songs: [Track] = []
         var items: [MusicItem] = []
@@ -58,6 +60,8 @@ final class Library {
     }
 
     func played(_ track: Track) {
+        guard !mobile.privateSession else { return }
+        mobile.record(track)
         recent = Array(([track] + recent.filter { $0.videoId != track.videoId }).prefix(50))
     }
 

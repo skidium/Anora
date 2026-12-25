@@ -19,6 +19,10 @@ struct Command: Encodable {
     var index: Int?
     var from: Int?
     var to: Double?
+    var settings: PlaybackOptions?
+    var gain: Double?
+    var sources: [String]?
+    var preferSyllables: Bool?
 }
 
 struct CoreError: LocalizedError {
@@ -100,6 +104,7 @@ struct Track: Codable, Hashable {
     var plays: String?
     var unavailable: String?
     var video: Bool?
+    var localPath: String?
 
     var artistLine: String { artists.line }
     var playable: Bool { unavailable == nil || unavailable == "greyed" }
@@ -277,4 +282,25 @@ struct Lyrics: Codable {
     var label: String
     var synced: Bool
     var lines: [LyricLine]
+}
+
+
+/// The mobile subset of the shared playback settings. Missing fields use Rust defaults.
+struct PlaybackOptions: Codable, Equatable {
+    var volume: Double = 1
+    var muted = false
+    var speed: Double = 1
+    var keepPitch = true
+    var skipSilence = false
+    var normalize = true
+    var crossfadeSec: Double = 0
+    var automix = false
+    var automixBars = 16
+    var equalizer = EqualizerOptions()
+}
+
+struct EqualizerOptions: Codable, Equatable {
+    var enabled = false
+    var bandsDb = Array(repeating: 0.0, count: 10)
+    var preampDb: Double = 0
 }

@@ -27,6 +27,12 @@ struct HomeView: View {
         }
         .navigationTitle("Home")
         .toolbarTitleDisplayMode(.inlineLarge)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink { MobileSettingsView() } label: { Label("Settings", systemImage: "gearshape") }
+            }
+        }
+        .task { await library.mobile.applyPlayback() }
     }
 }
 
@@ -369,6 +375,8 @@ struct LibraryView: View {
                 row("Songs", "music.note", .savedSongs)
             }
             .padding(.horizontal, 20)
+            MobileLibraryLinks()
+                .padding(.horizontal, 20)
             if library.items.isEmpty {
                 ContentUnavailableView("Your Library Is Empty", systemImage: "music.note.square.stack",
                                        description: Text("Albums, playlists and artists you add show up here."))

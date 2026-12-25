@@ -161,6 +161,25 @@ struct TrackMenu: View {
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue([track], next: true) }
         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
         Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
+        if !library.mobile.playlists.isEmpty {
+            Menu("Add to Anora Playlist", systemImage: "music.note.list") {
+                ForEach(library.mobile.playlists) { list in
+                    Button(list.name) { library.mobile.add(track, to: list.id) }
+                }
+            }
+        }
+        Menu("Lyrics Source", systemImage: "text.quote") {
+            Button("Automatic") {
+                library.mobile.lyricOverrides.removeValue(forKey: track.videoId)
+                if player.track?.videoId == track.videoId { player.reloadLyrics() }
+            }
+            ForEach(MobileStore.lyricProviders, id: \.0) { source in
+                Button(source.1) {
+                    library.mobile.lyricOverrides[track.videoId] = source.0
+                    if player.track?.videoId == track.videoId { player.reloadLyrics() }
+                }
+            }
+        }
         Divider()
         GoTo(track: track)
     }

@@ -47,7 +47,8 @@ final class Player {
     /// Smooth between the samples taken four times a second.
     func position(at date: Date = .now) -> Double {
         guard state.status == "playing" else { return sampled }
-        let now = sampled + max(0, date.timeIntervalSince(sampledAt))
+        let speed = library?.mobile.playback.speed ?? 1
+        let now = sampled + max(0, date.timeIntervalSince(sampledAt)) * speed
         return duration > 0 ? min(now, duration) : now
     }
 
@@ -210,11 +211,17 @@ final class Player {
         shownPosition = sampled
     }
 
+    func reloadLyrics() {
+        if let track { loadLyrics(track) }
+    }
+
     private func loadLyrics(_ track: Track) {
         lyrics = nil
         lyricsLoading = true
         Task {
-            let found: Lyrics? = try? await Core.call(Command(cmd: "lyrics", track: track))
+            let sources = library?.mobile.sources(for: track)
+            let prefer = library?.mobile.preferSyllables
+            let found: Lyrics? = try? await Core.call(Command(cmd: "lyrics", track: track, sources: sources, preferSyllables: prefer))
             guard state.track?.videoId == track.videoId else { return }
             lyrics = found
             lyricsLoading = false

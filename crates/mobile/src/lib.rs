@@ -32,7 +32,9 @@ enum Command {
     Playlist { id: String },
     Artist { id: String },
     Search { q: String },
-    Lyrics { track: Track },
+    Lyrics { track: Track, sources: Option<Vec<String>>, prefer_syllables: Option<bool> },
+    Configure { settings: state::PlaybackSettings },
+    SleepGain { gain: f32 },
     // Playing
     PlayTracks { tracks: Vec<Track>, start: usize, source: QueueSource, #[serde(default)] shuffle: Option<bool> },
     PlayTrack { track: Track, source: QueueSource },
@@ -108,17 +110,18 @@ fn line_json(l: &LyricLine, lit_from: usize) -> Value {
     })
 }
 
-fn lyrics(core: &Core, track: &Track) -> Value {
+fn lyrics(core: &Core, track: &Track, sources: Option<Vec<String>>, prefer_syllables: Option<bool>) -> Value {
     let q = LyricsTrack {
         video_id: track.video_id.clone(),
         title: track.title.clone(),
         artist: track.artist_line(),
         duration_ms: track.duration_sec.unwrap_or(0) as u64 * 1000,
         album: track.album.as_ref().map(|a| a.name.clone()),
-        local_path: None,
+        local_path: track.local_path.clone(),
     };
     let settings = state::settings::Settings::default().lyrics;
-    let found = providers::lyrics::lookup(core.yt.clone(), &q, &settings.enabled_sources(), settings.prefer_syllables, |_, _| {});
+    let sources = sources.unwrap_or_else(|| settings.enabled_sources());
+    let found = providers::lyrics::lookup(core.yt.clone(), &q, &sources, prefer_syllables.unwrap_or(settings.prefer_syllables), |_, _| {});
     found.map_or(Value::Null, |r| json!({ "label": r.label, "synced": r.synced, "lines": r.lines.iter().zip(lit_from(&r.lines)).map(|(l, first)| line_json(l, first)).collect::<Vec<_>>() }))
 }
 
@@ -137,7 +140,9 @@ fn run(core: &Arc<Core>, request: &str) -> Result<Value> {
         Command::Playlist { id } => serde_json::to_value(yt.playlist(&id)?)?,
         Command::Artist { id } => serde_json::to_value(yt.artist(&id)?)?,
         Command::Search { q } => serde_json::to_value(search(yt, &q)?)?,
-        Command::Lyrics { track } => lyrics(core, &track),
+        Command::Lyrics { track, sources, prefer_syllables } => lyrics(core, &track, sources, prefer_syllables),
+        Command::Configure { settings } => core.configure(settings),
+        Command::SleepGain { gain } => core.sleep_gain(gain),
         Command::PlayTracks { tracks, start, source, shuffle } => core.play_tracks(&tracks, start, source, shuffle)?,
         Command::PlayTrack { track, source } => core.play_track(track, source)?,
         Command::Radio { track } => core.radio(track)?,

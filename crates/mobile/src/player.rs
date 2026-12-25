@@ -12,6 +12,7 @@ use providers::youtube::YouTube;
 use serde_json::{Value, json};
 use state::player::{BackPlan, NextPlan, PlayerState};
 use state::queue::{QueueSource, Tier};
+use state::settings::PlaybackSettings;
 
 /// Songs in a row that may fail before playback stops trying the next one.
 const MAX_FAILURES: u32 = 3;
@@ -41,6 +42,7 @@ pub struct Core {
     /// Opened by the first song: iOS wants the audio session active first.
     pub(crate) engine: Mutex<Option<Arc<Engine>>>,
     inner: Mutex<Inner>,
+    settings: Mutex<PlaybackSettings>,
 }
 
 impl Core {
@@ -50,7 +52,7 @@ impl Core {
             return Ok(e.clone());
         }
         let engine = Arc::new(Engine::new(None)?);
-        engine.set_dsp(Dsp { normalize: true, ..Default::default() });
+        Self::apply_settings(&engine, &self.settings.lock());
         *slot = Some(engine.clone());
         let (core, events) = (self.clone(), engine.events().clone());
         thread::Builder::new().name("player-events".into()).spawn(move || {
@@ -59,6 +61,31 @@ impl Core {
             }
         })?;
         Ok(engine)
+    }
+
+    fn apply_settings(engine: &Engine, p: &PlaybackSettings) {
+        engine.set_volume(if p.muted { 0.0 } else { p.volume.clamp(0.0, 1.0) });
+        engine.set_dsp(Dsp {
+            speed: p.speed.clamp(0.5, 2.0), keep_pitch: p.keep_pitch,
+            skip_silence: p.skip_silence, normalize: p.normalize,
+        });
+        engine.set_transition(if p.automix {
+            audio::Transition::Automix { bars: p.automix_bars, fallback_sec: if p.crossfade_sec > 0.0 { p.crossfade_sec } else { 6.0 } }
+        } else if p.crossfade_sec > 0.0 {
+            audio::Transition::Crossfade(p.crossfade_sec.clamp(0.0, 12.0))
+        } else { audio::Transition::Gapless });
+        engine.set_equalizer(p.equalizer.enabled, &state::EQ_BANDS_HZ, &p.equalizer.bands_db, p.equalizer.preamp_db);
+    }
+
+    pub fn configure(&self, settings: PlaybackSettings) -> Value {
+        *self.settings.lock() = settings.clone();
+        if let Some(engine) = self.engine.lock().as_ref() { Self::apply_settings(engine, &settings); }
+        Value::Null
+    }
+
+    pub fn sleep_gain(&self, gain: f32) -> Value {
+        if let Some(engine) = self.engine.lock().as_ref() { engine.set_sleep_gain(gain); }
+        Value::Null
     }
 
     // ---- Commands ------------------------------------------------------------------
@@ -324,6 +351,12 @@ impl Core {
 
     /// The song's stream, and the song itself when the track was its video.
     fn resolve(&self, track: &Track, attempt: usize) -> Result<(Option<Track>, TrackSpec)> {
+        if let Some(path) = track.local_path.as_ref() {
+            return Ok((None, TrackSpec {
+                key: String::new(), media: Media::File(path.into()), start_sec: 0.0,
+                loudness_db: None, duration_hint: track.duration_sec.map(f64::from),
+            }));
+        }
         let song = if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
         let id = &song.as_ref().unwrap_or(track).video_id;
         let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id)? };
