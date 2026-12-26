@@ -23,6 +23,10 @@ struct Command: Encodable {
     var gain: Double?
     var sources: [String]?
     var preferSyllables: Bool?
+    var account: String?
+    var cookies: [LoginCookie]?
+    var key: String?
+    var secret: String?
 }
 
 struct CoreError: LocalizedError {

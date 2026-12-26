@@ -2,6 +2,7 @@
 //! JSON command and answers with JSON (`{"ok": …}` or `{"error": "…"}`).
 //! Commands block, so the app calls them off its main thread.
 
+mod accounts;
 mod player;
 
 use std::ffi::{CStr, CString, c_char};
@@ -15,9 +16,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use state::queue::QueueSource;
 
+use accounts::{Account, SPOTIFY};
 use player::Core;
 
-static CORE: LazyLock<Arc<Core>> = LazyLock::new(|| Arc::new(Core::default()));
+static CORE: LazyLock<Arc<Core>> = LazyLock::new(|| {
+    let core = Core::default();
+    core.accounts.restore(&core.yt);
+    Arc::new(core)
+});
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -35,6 +41,14 @@ enum Command {
     Lyrics { track: Track, sources: Option<Vec<String>>, prefer_syllables: Option<bool> },
     Configure { settings: state::PlaybackSettings },
     SleepGain { gain: f32 },
+    // Accounts
+    Accounts,
+    SignIn { account: Account, cookies: Vec<Value> },
+    SignOut { account: Account },
+    AccountPlaylists { account: Account },
+    LastfmStart { key: Option<String>, secret: Option<String> },
+    LastfmFinish,
+    Private { on: bool },
     // Playing
     PlayTracks { tracks: Vec<Track>, start: usize, source: QueueSource, #[serde(default)] shuffle: Option<bool> },
     PlayTrack { track: Track, source: QueueSource },
@@ -137,12 +151,29 @@ fn run(core: &Arc<Core>, request: &str) -> Result<Value> {
         Command::Moods => serde_json::to_value(yt.moods_and_genres()?)?,
         Command::Browse { id, params } => serde_json::to_value(yt.browse_page(&id, params.as_deref())?)?,
         Command::Album { id } => serde_json::to_value(yt.album(&id)?)?,
+        Command::Playlist { id } if id.starts_with(SPOTIFY) => serde_json::to_value(accounts::spotify_playlist(&id[SPOTIFY.len()..])?)?,
         Command::Playlist { id } => serde_json::to_value(yt.playlist(&id)?)?,
         Command::Artist { id } => serde_json::to_value(yt.artist(&id)?)?,
         Command::Search { q } => serde_json::to_value(search(yt, &q)?)?,
         Command::Lyrics { track, sources, prefer_syllables } => lyrics(core, &track, sources, prefer_syllables),
         Command::Configure { settings } => core.configure(settings),
         Command::SleepGain { gain } => core.sleep_gain(gain),
+        Command::Accounts => core.accounts.status(yt),
+        Command::SignIn { account, cookies } => {
+            core.accounts.sign_in(yt, account, &cookies)?;
+            Value::Null
+        }
+        Command::SignOut { account } => {
+            core.accounts.sign_out(yt, account);
+            Value::Null
+        }
+        Command::AccountPlaylists { account } => serde_json::to_value(accounts::playlists(yt, account)?)?,
+        Command::LastfmStart { key, secret } => core.accounts.lastfm_start(key, secret)?,
+        Command::LastfmFinish => core.accounts.lastfm_finish()?,
+        Command::Private { on } => {
+            core.accounts.set_private(on);
+            Value::Null
+        }
         Command::PlayTracks { tracks, start, source, shuffle } => core.play_tracks(&tracks, start, source, shuffle)?,
         Command::PlayTrack { track, source } => core.play_track(track, source)?,
         Command::Radio { track } => core.radio(track)?,

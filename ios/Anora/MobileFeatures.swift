@@ -241,6 +241,8 @@ struct MobileLibraryLinks: View {
     var body: some View {
         Group {
             link("Anora Playlists", "music.note.list") { PersonalPlaylistsView() }
+            link("YouTube Music Playlists", "play.circle") { AccountPlaylistsView(account: .youtube) }
+            link("Spotify Playlists", "waveform.circle") { AccountPlaylistsView(account: .spotify) }
             link("Local Files", "folder") { MobileTracksView(kind: .files) }
             link("Listening History", "clock") { MobileTracksView(kind: .history) }
             link("Wrapped", "sparkles") { WrappedView() }
@@ -437,6 +439,9 @@ struct MobileSettingsView: View {
     var body: some View {
         @Bindable var store = library.mobile
         Form {
+            Section("Accounts") {
+                NavigationLink("YouTube Music, Spotify and Last.fm") { SignInView() }
+            }
             Section("Playback") {
                 Toggle("Normalize Volume", isOn: $store.playback.normalize)
                 Toggle("Skip Silence", isOn: $store.playback.skipSilence)
@@ -486,7 +491,7 @@ struct MobileSettingsView: View {
             }
             Section("Privacy") {
                 Toggle("Private Session", isOn: $store.privateSession)
-                Text("Private plays are excluded from local listening history.").font(.footnote).foregroundStyle(.secondary)
+                Text("Private plays are excluded from local listening history and Last.fm.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Settings")

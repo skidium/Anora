@@ -9,6 +9,8 @@
 //! unseen on the profile to read the session cookies, and the profile is
 //! deleted. The session is then Anora's alone, so no other browser rotates
 //! its cookies. The password only ever goes to the service's page.
+//!
+//! The phone app shows the page itself and hands its cookies to `Service::save`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -47,7 +49,8 @@ impl Service {
         profile.join(format!("Default/IndexedDB/https_{}_0.indexeddb.leveldb", self.site())).exists()
     }
 
-    fn save(self, cookies: &[Value]) -> Result<()> {
+    /// Keeps the login in `cookies`, each with its `name`, `value`, `domain` and `path`.
+    pub fn save(self, cookies: &[Value]) -> Result<()> {
         match self {
             Self::YouTube => crate::google::use_window_cookies(&cookie_header(cookies, self.site())),
             Self::Spotify => {

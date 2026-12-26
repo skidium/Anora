@@ -170,6 +170,34 @@ const CHUNKED_PREFIX: &str = "bitchord-chunked:";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Secrets;
 
+/// The iPhone's keychain, which `keyring` turns away.
+#[cfg(target_os = "ios")]
+mod keyring {
+    use security_framework::base::{Error, Result};
+    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+    pub struct Entry(String, String);
+
+    impl Entry {
+        pub fn new(service: &str, key: &str) -> Result<Self> {
+            Ok(Self(service.into(), key.into()))
+        }
+
+        pub fn get_password(&self) -> Result<String> {
+            // -26275 is errSecDecode.
+            String::from_utf8(get_generic_password(&self.0, &self.1)?).map_err(|_| Error::from_code(-26275))
+        }
+
+        pub fn set_password(&self, value: &str) -> Result<()> {
+            set_generic_password(&self.0, &self.1, value.as_bytes())
+        }
+
+        pub fn delete_credential(&self) -> Result<()> {
+            delete_generic_password(&self.0, &self.1)
+        }
+    }
+}
+
 impl Secrets {
     fn entry(key: &str) -> Result<keyring::Entry> {
         // A test copy keeps its own sign-ins, as it does its own files.

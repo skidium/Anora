@@ -2,6 +2,8 @@ import SwiftUI
 
 struct HomeView: View {
     @Environment(Library.self) private var library
+    /// Another account has another home page.
+    @AppStorage("signIns") private var signIns = 0
 
     var body: some View {
         Loading { try await Core.page(Command(cmd: "home")) as HomePage } content: { page in
@@ -25,6 +27,7 @@ struct HomeView: View {
                 .padding(.vertical, 12)
             }
         }
+        .id(signIns)
         .navigationTitle("Home")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {

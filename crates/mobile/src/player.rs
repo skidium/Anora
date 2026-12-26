@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use audio::{Dsp, Engine, Event, Media, TrackSpec};
@@ -13,6 +14,8 @@ use serde_json::{Value, json};
 use state::player::{BackPlan, NextPlan, PlayerState};
 use state::queue::{QueueSource, Tier};
 use state::settings::PlaybackSettings;
+
+use crate::accounts::{Accounts, SPOTIFY, song_for};
 
 /// Songs in a row that may fail before playback stops trying the next one.
 const MAX_FAILURES: u32 = 3;
@@ -29,7 +32,7 @@ struct Inner {
     /// Counts loads, so a slow one can't replace a newer one.
     seq: u64,
     prepared: Option<String>,
-    /// The entry whose stream was refused, and how many retries it had.
+    /// The entry whose stream was refused or cut off, and how many retries it had.
     retry: Option<(String, usize)>,
     failures: u32,
     /// Goes up whenever the queue changes, so the app knows to fetch it.
@@ -39,6 +42,7 @@ struct Inner {
 #[derive(Default)]
 pub struct Core {
     pub yt: Arc<YouTube>,
+    pub accounts: Accounts,
     /// Opened by the first song: iOS wants the audio session active first.
     pub(crate) engine: Mutex<Option<Arc<Engine>>>,
     inner: Mutex<Inner>,
@@ -109,6 +113,7 @@ impl Core {
 
     pub fn radio(self: &Arc<Self>, track: Track) -> Result<Value> {
         self.engine()?;
+        let track = if track.video_id.starts_with(SPOTIFY) { song_for(&self.yt, &track)? } else { track };
         let mut s = self.inner.lock();
         if s.player.start_radio(&track) {
             s.revision += 1;
@@ -245,6 +250,9 @@ impl Core {
         } else {
             "paused"
         };
+        let duration = current.and_then(|e| e.track.duration_sec).map(f64::from).or(snap.duration_sec.filter(|_| ours));
+        self.accounts.heard(current.map(|e| (e.entry_id.as_str(), &e.track, duration.unwrap_or(0.0) as u32)), status == "playing");
+        self.accounts.renew_when_due(&self.yt);
         json!({
             "status": status,
             "want_play": s.want_play,
@@ -253,7 +261,7 @@ impl Core {
             "track": current.map(|e| &e.track),
             "position": if ours { snap.position_sec } else { s.start_sec },
             // YouTube's own figure: the container of a fragmented file can claim more.
-            "duration": current.and_then(|e| e.track.duration_sec).map(f64::from).or(snap.duration_sec.filter(|_| ours)),
+            "duration": duration,
             "shuffle": s.player.shuffle,
             "repeat": s.player.repeat,
             "autoplay": s.player.autoplay,
@@ -285,7 +293,10 @@ impl Core {
 
     fn advance(self: &Arc<Self>, s: &mut Inner, auto: bool) -> Result<Value> {
         match s.player.plan_next(auto) {
-            NextPlan::RepeatOne => self.load(s, 0.0),
+            NextPlan::RepeatOne => {
+                self.accounts.play_over();
+                self.load(s, 0.0)
+            }
             plan @ NextPlan::Index(_) => {
                 if let Some(i) = s.player.apply_next(&plan) {
                     return self.begin(s, i, true);
@@ -357,7 +368,9 @@ impl Core {
                 loudness_db: None, duration_hint: track.duration_sec.map(f64::from),
             }));
         }
-        let song = if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
+        let song = if track.video_id.starts_with(SPOTIFY) {
+            Some(song_for(&self.yt, track)?)
+        } else if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
         let id = &song.as_ref().unwrap_or(track).video_id;
         let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id)? };
         let spec = TrackSpec {
@@ -467,14 +480,19 @@ impl Core {
                     self.failed(seq, message);
                 } else if s.prepared.as_ref() == Some(&key) {
                     s.prepared = None;
+                    // Not the broken one: it's found again when its turn comes.
+                    if let Some(e) = self.engine.lock().as_ref() {
+                        e.queue_next(None);
+                    }
                 }
             }
             _ => {}
         }
     }
 
-    /// The current song can't play: another try if YouTube refused the stream,
-    /// else the next song, unless it's the connection that is gone.
+    /// The current song can't play: another try from where it was if YouTube
+    /// refused the stream or the connection changed under it, else the next
+    /// song, unless it's the connection that is gone.
     fn failed(self: &Arc<Self>, seq: u64, message: String) {
         let refused = message.contains("status 403") || message.contains("status 401");
         let online = refused || providers::http::online();
@@ -484,9 +502,20 @@ impl Core {
         }
         let Some(entry) = s.player.current().cloned() else { return };
         let tries = s.retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map_or(0, |(_, n)| *n);
-        if refused && tries < 2 {
+        let lost = online && providers::http::connection_lost(&message);
+        if (refused || lost) && tries < providers::http::MAX_TRIES as usize {
             s.retry = Some((entry.entry_id, tries + 1));
-            self.yt.renew_player_visitor();
+            if refused {
+                self.yt.renew_player_visitor();
+            } else {
+                s.loading = true;
+                drop(s);
+                thread::sleep(Duration::from_secs(1));
+                s = self.inner.lock();
+                if s.seq != seq {
+                    return;
+                }
+            }
             let at = s.start_sec;
             return self.load(&mut s, at);
         }
@@ -496,7 +525,7 @@ impl Core {
         }
         s.loading = false;
         s.failures += 1;
-        s.error = Some(if online { message } else { "You're offline. Press play once your connection is back.".into() });
+        s.error = Some(if lost { "The connection keeps dropping.".into() } else if online { message } else { "You're offline. Press play once your connection is back.".into() });
         if online && s.want_play && s.failures < MAX_FAILURES && matches!(s.player.plan_next(false), NextPlan::Index(_)) {
             let _ = self.advance(&mut s, false);
         } else if let Some(e) = self.engine.lock().as_ref() {
@@ -507,7 +536,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use super::*;
 
@@ -594,6 +623,12 @@ mod tests {
         core.reopen_output(true).unwrap();
         let v = wait(&core, "the new output", playing);
         assert!(v["position"].as_f64().unwrap() > 59.5, "{v}");
+        // A connection cut by a VPN or another network: the same song, from there.
+        let key = v["entry_id"].as_str().unwrap().to_string();
+        let message = "the audio couldn't be fetched (os error 10053)".into();
+        core.on_event(Event::Error { key, message });
+        let again = wait(&core, "the reconnection", playing);
+        assert!(again["entry_id"] == v["entry_id"] && again["position"].as_f64().unwrap() > 59.5, "{again}");
         // The last song ends the queue; Play starts it over.
         core.edit(|p| {
             p.set_autoplay(false);

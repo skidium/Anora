@@ -17,6 +17,7 @@ struct AnoraApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .modifier(AccountsStart())
                 .environment(player)
                 .environment(library)
                 .environment(router)

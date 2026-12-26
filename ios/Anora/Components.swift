@@ -155,7 +155,7 @@ struct TrackMenu: View {
         let saved = library.has(track)
         ControlGroup {
             Button(saved ? "Remove" : "Add", systemImage: saved ? "minus.circle.fill" : "plus.circle.fill") { library.toggle(track) }
-            if let link = URL(string: "https://music.youtube.com/watch?v=\(track.videoId)") {
+            if let link = track.link {
                 ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up.fill") }
             }
         }

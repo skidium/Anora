@@ -6,6 +6,7 @@ final class AnoraUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true
+        app.launchArguments = ["-askedToSignIn", "YES"]
         app.launch()
     }
 
@@ -58,9 +59,38 @@ final class AnoraUITests: XCTestCase {
         shot("5 Library")
     }
 
+    /// The first start offers to sign in, on each service's own page.
+    func testSignIn() {
+        app.terminate()
+        app.launchArguments = ["-askedToSignIn", "NO"]
+        app.launch()
+        XCTAssert(element("sign-in-youtube").waitForExistence(timeout: 20), "The sign-in screen didn't open")
+        shot("30 Sign in")
+        for service in ["youtube", "spotify"] {
+            element("sign-in-\(service)").tap()
+            let field = app.webViews.textFields.firstMatch
+            XCTAssert(field.waitForExistence(timeout: 40), "No sign-in page for \(service)")
+            sleep(2)
+            shot("30 Sign in to \(service)")
+            app.buttons["Cancel"].firstMatch.tap()
+            sleep(1)
+        }
+        element("sign-in-lastfm").tap()
+        XCTAssert(element("lastfm-key").waitForExistence(timeout: 5), "No fields for a Last.fm key")
+        element("lastfm-key").tap()
+        element("lastfm-key").typeText("abc")
+        element("lastfm-secret").tap()
+        element("lastfm-secret").typeText("abc")
+        element("lastfm-connect").tap()
+        XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
+        shot("30 Last.fm key")
+        app.buttons["Not Now"].firstMatch.tap()
+        XCTAssert(element("top-pick").waitForExistence(timeout: 40), "Home didn't load")
+    }
+
     /// A misspelt icon is an empty space, and nothing else reports it.
     func testIcons() {
-        for name in ["airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
+        for name in ["play.circle", "waveform.circle", "dot.radiowaves.left.and.right", "airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
                      "plus.circle.fill", "minus.circle.fill", "badge.plus.radiowaves.right", "music.microphone", "square.stack", "music.note.square.stack.fill",
                      "text.line.first.and.arrowtriangle.forward", "text.line.last.and.arrowtriangle.forward"] {
             XCTAssertNotNil(UIImage(systemName: name), "No icon is called \(name)")

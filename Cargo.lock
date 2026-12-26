@@ -4987,10 +4987,11 @@ dependencies = [
 
 [[package]]
 name = "mobile"
-version = "1.8.1"
+version = "1.9.0"
 dependencies = [
  "anyhow",
  "audio",
+ "auth",
  "log",
  "model",
  "parking_lot 0.13.0",
@@ -4998,6 +4999,7 @@ dependencies = [
  "serde",
  "serde_json",
  "state",
+ "storage",
 ]
 
 [[package]]
@@ -7547,6 +7549,7 @@ dependencies = [
  "model",
  "parking_lot 0.13.0",
  "rusqlite",
+ "security-framework",
  "serde",
  "serde_json",
  "state",
