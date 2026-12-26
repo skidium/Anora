@@ -740,7 +740,7 @@ struct LyricsView: View {
                             places.owed = true
                             reveal()
                         } label: {
-                            LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
+                            LineView(line: line, until: !lyrics.synced ? line.start : i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
                                      active: active, passed: i < first, dim: active || browsing ? 0.39 : 0.15) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
@@ -934,7 +934,7 @@ private struct LineView: View {
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, lit: active ? 1 : 0, dim: dim)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words)
                         .animation(Glide.light) { $0.textRenderer(singing) }
@@ -1001,49 +1001,74 @@ private struct WordTime: TextAttribute {
     var end: Double
 }
 
-/// Draws a lyric line with its words filling from left to right as they are sung.
+/// Draws a lyric line with white sliding over it from left to right as it is sung.
+/// The words themselves never move.
 private struct Singing: TextRenderer {
-    /// In milliseconds.
+    /// Playback times in milliseconds.
     var now: Double
-    /// 1 on the line being sung, 0 on the others.
+    var start: Double
+    var end: Double
     var lit: Double
     var dim: Double
 
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(lit, dim) }
-        set { (lit, dim) = (newValue.first, newValue.second) }
+        set { lit = newValue.first; dim = newValue.second }
     }
 
     /// None at the sides: lines set to the right would move out by it.
     var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0) }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                let word = run[WordTime.self]
-                let length = word.map { max(1, $0.end - $0.start) } ?? 1
-                let sung = word.map { min(1, max(0, (now - $0.start) / length)) } ?? 1
-                var under = context
-                // Sung words sit a touch higher.
-                if word != nil { under.translateBy(x: 0, y: -2 * min(1, sung * 3) * lit) }
-                var over = under
-                under.opacity = dim
-                under.draw(run)
-                guard sung > 0, lit > 0 else { continue }
-                over.opacity = lit
-                // A long held word glows.
-                if length > 1200, sung < 1 { over.addFilter(.shadow(color: .white.opacity(0.6 * sin(sung * .pi)), radius: 8)) }
-                if sung < 1 {
-                    let box = run.typographicBounds.rect
-                    let soft = min(10, box.width * 0.5)
-                    let edge = box.minX + (box.width + soft) * sung
-                    over.clipToLayer { mask in
-                        mask.fill(Path(box.insetBy(dx: -12, dy: -12)),
-                                  with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: edge - soft, y: 0), endPoint: CGPoint(x: edge, y: 0)))
-                    }
-                }
-                over.draw(run)
+        // Map word timing to distance across the entire layout, including wrapped rows.
+        let rows = layout.map { Array($0) }
+        let runs = rows.flatMap { $0 }
+        let widths = runs.map { max(0, $0.typographicBounds.rect.width) }
+        let total = widths.reduce(0, +)
+        var distance: CGFloat = 0
+        var cursor: CGFloat = 0
+        let timed = runs.contains { $0[WordTime.self] != nil }
+        for (index, run) in runs.enumerated() {
+            let width = widths[index]
+            let fraction: Double
+            if let word = run[WordTime.self] {
+                fraction = min(1, max(0, (now - word.start) / max(1, word.end - word.start)))
+            } else if !timed {
+                fraction = min(1, max(0, (now - start) / max(1, end - start)))
+                distance = total * fraction
+                break
+            } else {
+                fraction = now >= end ? 1 : 0
             }
+            if fraction > 0 { distance = cursor + width * fraction }
+            cursor += width
+        }
+        var traversed: CGFloat = 0
+        for row in rows {
+            for run in row {
+                var base = context
+                base.opacity = dim
+                base.draw(run)
+            }
+            guard lit > 0, let first = row.first, let last = row.last else { continue }
+            let box = first.typographicBounds.rect.union(last.typographicBounds.rect)
+            let rowWidth = row.reduce(CGFloat(0)) { $0 + max(0, $1.typographicBounds.rect.width) }
+            let amount = min(rowWidth, max(0, distance - traversed))
+            traversed += rowWidth
+            guard amount > 0 else { continue }
+            var white = context
+            white.opacity = lit
+            if amount < rowWidth {
+                let edge = box.minX + amount
+                let feather: CGFloat = min(14, amount)
+                white.clipToLayer { mask in
+                    mask.fill(Path(box.insetBy(dx: -4, dy: -8)),
+                              with: .linearGradient(Gradient(colors: [.black, .clear]),
+                                                    startPoint: CGPoint(x: edge - feather, y: 0),
+                                                    endPoint: CGPoint(x: edge + 1, y: 0)))
+                }
+            }
+            for run in row { white.draw(run) }
         }
     }
 }

@@ -324,7 +324,8 @@ struct SkipButton: View {
             Color.clear
                 .frame(width: size * 1.748, height: size)
                 .keyframeAnimator(initialValue: 1.0, trigger: taps) { base, time in
-                    base.overlay { Self.arrows(time, size, count) }
+                    // Any other animation going on would hold the arrows back from their own.
+                    base.overlay { Self.arrows(time, size, count).transaction { $0.animation = nil } }
                 } keyframes: { _ in
                     KeyframeTrack {
                         MoveKeyframe(0.0)
@@ -365,8 +366,7 @@ private struct SkipStyle: ButtonStyle {
         let sink = Animation.interpolatingSpring(duration: 0.6, bounce: 0.26)
         let press = Animation.interpolatingSpring(duration: 0.3, bounce: 0.16)
         configuration.label
-            .scaleEffect(down ? 0.667 : 1)
-            .animation(down ? sink : sink.delay(0.068), value: down)
+            .animation(down ? sink : sink.delay(0.068)) { $0.scaleEffect(down ? 0.667 : 1) }
             .frame(width: side, height: side)
             .background {
                 Circle().fill(.white)
@@ -377,8 +377,7 @@ private struct SkipStyle: ButtonStyle {
                         }
                     }
                     .frame(width: 62, height: 62)
-                    .scaleEffect(down ? 0.9 : 1)
-                    .animation(down ? press : press.delay(0.056), value: down)
+                    .animation(down ? press : press.delay(0.056)) { $0.scaleEffect(down ? 0.9 : 1) }
             }
             .contentShape(.circle)
             .onChange(of: down) { Touch.busy = $1 }
