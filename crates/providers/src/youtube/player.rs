@@ -81,6 +81,10 @@ const AGE_GATE: [&str; 4] = ["confirm your age", "age-restricted", "inappropriat
 /// Why a refusal is about the track, not the client (resolver.ts permanentReason).
 fn permanent_reason(status: &str, reason: &str) -> Option<(String, bool)> {
     let text = reason.to_lowercase();
+    // "Sign in to confirm you're not a bot" is about the network, not the song.
+    if text.contains("not a bot") {
+        return None;
+    }
     if AGE_GATE.iter().any(|p| text.contains(p)) {
         return Some(("This track is age-restricted. Sign in to YouTube Music to play it.".into(), true));
     }
@@ -121,6 +125,16 @@ pub fn pick_audio(response: &Value) -> Option<(Value, String)> {
     let f = best?.clone();
     let mime = f["mimeType"].as_str().unwrap_or("").to_string();
     Some((f, mime))
+}
+
+/// Whether the server hands out the stream's last bytes; `None` if it can't be told.
+fn gives_the_end(s: &ResolvedStream) -> Option<bool> {
+    let last = s.content_length?.checked_sub(1)?;
+    match http::agent().get(&s.url).set("Range", &format!("bytes={last}-{last}")).call() {
+        Ok(_) => Some(true),
+        Err(ureq::Error::Status(401 | 403, _)) => Some(false),
+        Err(_) => None,
+    }
 }
 
 fn codec_of(mime: &str) -> String {
@@ -215,34 +229,59 @@ impl YouTube {
     }
 
     /// A playable audio URL, served from the short-lived cache when available.
-    /// Avoids a serial pre-flight `served()` probe; the audio source's actual
-    /// first range request detects any 401/403 and triggers `resolve_stream_fresh`.
+    /// Only a new visitor id costs a check first; later refusals are met by the
+    /// audio source's own requests, which trigger `resolve_stream_fresh`.
     pub fn resolve_stream(&self, video_id: &str) -> Result<ResolvedStream> {
         if let Some(s) = self.cached_stream(video_id) {
             return Ok(s);
         }
-        let s = self.resolve_with(video_id, &CLIENTS)?;
+        let s = self.resolve_whole(video_id)?;
         self.store_stream(video_id, &s);
         Ok(s)
     }
 
-    /// Bypasses the stream cache and tries clients starting at `skip_clients`
-    /// (used after googlevideo refused a URL with 401/403).
-    pub fn resolve_stream_fresh(&self, video_id: &str, skip_clients: usize) -> Result<ResolvedStream> {
+    /// Bypasses the stream cache (used after googlevideo refused a URL with
+    /// 401/403, with a renewed visitor id). VISIONOS stays first: ANDROID_VR's
+    /// URLs were refused past the song's start every time (2026-12-23).
+    pub fn resolve_stream_fresh(&self, video_id: &str) -> Result<ResolvedStream> {
         self.invalidate_stream(video_id);
-        let skip = skip_clients.min(CLIENTS.len() - 1);
-        let s = self.resolve_with(video_id, &CLIENTS[skip..])?;
-        self.store_stream(video_id, &s);
-        Ok(s)
+        self.resolve_stream(video_id)
+    }
+
+    /// Some visitor ids are only given the first MiB of a song (403 past it,
+    /// for every song but a few): asks as another until one gets it all.
+    fn resolve_whole(&self, video_id: &str) -> Result<ResolvedStream> {
+        for _ in 0..5 {
+            let visitor = self.player_visitor()?;
+            let s = self.resolve_with(video_id, &visitor)?;
+            // The other client's streams are always cut, whoever asks.
+            if s.client != CLIENTS[0].name || self.whole_visitor.read().as_ref() == Some(&visitor) {
+                return Ok(s);
+            }
+            match gives_the_end(&s) {
+                Some(true) => {
+                    *self.whole_visitor.write() = Some(visitor);
+                    return Ok(s);
+                }
+                None => return Ok(s),
+                Some(false) => {
+                    log::info!("this visitor id only gets the start of {video_id}; trying another");
+                    let mut current = self.player_visitor.write();
+                    if current.as_ref() == Some(&visitor) {
+                        *current = None;
+                    }
+                }
+            }
+        }
+        self.resolve_with(video_id, &self.player_visitor()?)
     }
 
     /// Walks the clients until one answers with a playable audio URL.
-    fn resolve_with(&self, video_id: &str, clients: &[PlayerClient]) -> Result<ResolvedStream> {
-        let visitor = self.player_visitor()?;
+    fn resolve_with(&self, video_id: &str, visitor: &str) -> Result<ResolvedStream> {
         let mut last = String::from("No YouTube client would play this track");
         let mut permanent: Option<(String, bool)> = None;
-        for client in clients {
-            let resp = match self.player_request(client, video_id, &visitor) {
+        for client in &CLIENTS {
+            let resp = match self.player_request(client, video_id, visitor) {
                 Ok(r) => r,
                 Err(e) => {
                     last = format!("{}: {e:#}", client.name);
@@ -290,8 +329,22 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "live: asks YouTube for songs"]
+    fn whole_songs_live() {
+        for round in 0..8 {
+            // A new one each round, as on every start of the app.
+            let yt = YouTube::new("en", "US");
+            for id in ["lMlBwi-PS-Y", "KCsex2tGXrs", "cYIf9_bdx-w"] {
+                let s = yt.resolve_stream(id).unwrap();
+                assert_eq!(gives_the_end(&s), Some(true), "round {round}: {id}");
+            }
+        }
+    }
+
+    #[test]
     fn verdicts() {
         assert!(permanent_reason("LOGIN_REQUIRED", "Sign in to confirm your age").unwrap().1);
+        assert_eq!(permanent_reason("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot"), None);
         assert_eq!(permanent_reason("UNPLAYABLE", "The page needs to be reloaded."), None);
         assert!(permanent_reason("UNPLAYABLE", "Not available in your country").is_some());
     }

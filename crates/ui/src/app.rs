@@ -196,6 +196,8 @@ pub struct Accounts {
     pub google_cancel: Option<Arc<AtomicBool>>,
     pub spotify_name: Option<String>,
     pub spotify_busy: bool,
+    /// The open sign-in window: whose it is, and how to end it.
+    pub sign_in: Option<(auth::window::Service, Arc<auth::window::Control>)>,
     pub lastfm_user: Option<String>,
     pub listenbrainz_user: Option<String>,
     /// The OAuth refresh loop runs once, however often accounts reconnect.
@@ -226,6 +228,7 @@ pub struct Anora {
     pub nerd_stats_open: bool,
     /// The first-run guide's step, while it is open.
     pub onboarding: Option<usize>,
+    pub sign_in_screen: Option<crate::views::sign_in::SignInScreen>,
     /// The page whose list search is open; another page shows it closed.
     pub list_search_for: Option<Route>,
     /// Counts openings, so each one plays the widening again.
@@ -558,6 +561,7 @@ impl Anora {
             full_screen: None,
             nerd_stats_open: false,
             onboarding: None,
+            sign_in_screen: None,
             list_search_for: None,
             list_search_opened: 0,
             private_session: false,
@@ -678,6 +682,10 @@ impl Anora {
         // Development aid: `ANORA_DEV_ONBOARDING=<step>` opens the guide at that step.
         if let Some(step) = std::env::var("ANORA_DEV_ONBOARDING").ok().and_then(|v| v.parse().ok()) {
             app.onboarding = Some(step);
+        }
+        // `ANORA_DEV_ROUTE=sign-in` (or `sign-in-extension`) opens the sign-in screen.
+        if let Some(way) = std::env::var("ANORA_DEV_ROUTE").ok().filter(|r| r.starts_with("sign-in")) {
+            app.open_sign_in_screen(way == "sign-in-extension", cx);
         }
         app.restore_session();
         if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| app.wrapped_seen < Some(*y) && app.wrapped_hidden != Some(*y)) {

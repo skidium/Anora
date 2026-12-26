@@ -122,6 +122,8 @@ pub struct YouTube {
     /// pairing that with anonymous stream requests can get every stream of
     /// the session refused (403) until Anora restarts.
     pub(crate) player_visitor: RwLock<Option<String>>,
+    /// The visitor id seen to be given whole songs (see `resolve_whole`).
+    pub(crate) whole_visitor: RwLock<Option<String>>,
     /// Short-lived cache of resolved stream URLs so replaying or jumping back
     /// skips the `player` round-trip. Evicted immediately on 401/403.
     pub(crate) stream_cache: RwLock<HashMap<String, (Instant, player::ResolvedStream)>>,
@@ -141,6 +143,7 @@ impl YouTube {
             gl: RwLock::new(String::new()),
             visitor_data: RwLock::new(None),
             player_visitor: RwLock::new(None),
+            whole_visitor: RwLock::new(None),
             stream_cache: RwLock::new(HashMap::new()),
             credentials: RwLock::new(None),
         };

@@ -1,21 +1,20 @@
 //! First-run guide: a card over the window that walks through what Anora
-//! needs (the browser extension, pairing, Last.fm) and what it does on its
+//! needs (signing in, Last.fm) and what it does on its
 //! own. Every button calls the same action as its twin in Settings, and each
 //! step shows the live state, so a finished step says so. Shown until it is
 //! finished or skipped once; Settings › Desktop opens it again.
 
-use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use auth::window::Service;
 use state::ui::Route;
 
 use crate::app::Anora;
 use crate::theme::{TypeExt as _, ty};
 use super::widgets::*;
 
-const STEPS: usize = 6;
-const LASTFM_CREATE: &str = "https://www.last.fm/api/account/create";
+const STEPS: usize = 4;
 
 impl Anora {
     pub fn open_onboarding(&mut self, cx: &mut Context<Self>) {
@@ -39,10 +38,8 @@ impl Anora {
         let p = self.palette;
         let (title, body) = match step {
             0 => self.onboarding_welcome(),
-            1 => self.onboarding_extension(cx),
-            2 => self.onboarding_pair(cx),
-            3 => self.onboarding_lastfm(cx),
-            4 => self.onboarding_more(),
+            1 => self.onboarding_sign_in(cx),
+            2 => self.onboarding_more(),
             _ => self.onboarding_done(),
         };
         let last = step + 1 == STEPS;
@@ -62,7 +59,12 @@ impl Anora {
                     .child(if last {
                         pill_button("onb-done", None, "Start Listening", true, self, |a, _, cx| a.finish_onboarding(cx), cx)
                     } else {
-                        pill_button("onb-next", None, if step == 0 { "Get Started" } else { "Next" }, true, self, move |a, _, cx| a.onboarding_go(step + 1, cx), cx)
+                        pill_button("onb-next", None, if step == 0 { "Get Started" } else { "Next" }, true, self, move |a, _, cx| {
+                            a.onboarding_go(step + 1, cx);
+                            if step == 0 {
+                                a.open_sign_in_screen(false, cx);
+                            }
+                        }, cx)
                     }),
             );
         // A scrim over the whole window, the card in its middle.
@@ -98,23 +100,12 @@ impl Anora {
             .into_any_element()
     }
 
-    fn para(&self, text: impl Into<SharedString>) -> AnyElement {
+    pub(crate) fn para(&self, text: impl Into<SharedString>) -> AnyElement {
         div().w_full().whitespace_normal().ty(ty::BODY_TALL).text_color(self.palette.secondary).child(text.into()).into_any_element()
     }
 
-    /// A numbered instruction.
-    fn step_line(&self, n: usize, text: impl Into<SharedString>) -> AnyElement {
-        let p = self.palette;
-        div()
-            .flex()
-            .gap(px(10.0))
-            .child(div().flex_none().size(px(20.0)).rounded_full().bg(p.shelf_bg).flex().items_center().justify_center().ty(ty::CALLOUT_EMPHASIZED).text_color(p.key).child(n.to_string()))
-            .child(div().flex_1().min_w_0().whitespace_normal().ty(ty::BODY_TALL).text_color(p.primary).child(text.into()))
-            .into_any_element()
-    }
-
     /// A finished step: a green check and what is now true.
-    fn done_line(&self, text: impl Into<SharedString>) -> AnyElement {
+    pub(crate) fn done_line(&self, text: impl Into<SharedString>) -> AnyElement {
         let p = self.palette;
         div()
             .flex()
@@ -128,10 +119,6 @@ impl Anora {
             .into_any_element()
     }
 
-    fn buttons(&self, items: Vec<Stateful<Div>>) -> AnyElement {
-        div().flex().flex_wrap().gap(px(8.0)).children(items).into_any_element()
-    }
-
     fn onboarding_welcome(&mut self) -> (String, Vec<AnyElement>) {
         let logo = img(crate::assets::logo()).size(px(52.0)).into_any_element();
         (
@@ -139,123 +126,20 @@ impl Anora {
             vec![
                 logo,
                 self.para("Anora plays YouTube Music, your Spotify playlists and your own files, with lyrics that keep time word by word."),
-                self.para("A few minutes of setup gets you signed in with the accounts your browser already uses, and scrobbling to Last.fm if you want it. You can change all of it later in Settings."),
+                self.para("Next, sign in to the services you use. You can skip any of it and change it later in Settings."),
             ],
         )
     }
 
-    fn onboarding_extension(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
-        let paired = auth::bridge::paired();
-        let mut body = vec![self.para(
-            "Anora signs in through a small browser extension that hands it your browser's YouTube Music and Spotify sessions. No passwords, keys or client IDs.",
-        )];
-        if paired {
-            body.push(self.done_line("The extension is installed and paired"));
-        }
-        body.extend([
-            self.step_line(1, "Click Show Folder. Anora puts the extension in a folder and opens it."),
-            self.step_line(2, "Chrome, Edge or Brave: open chrome://extensions (edge://extensions, brave://extensions), turn on Developer mode, click Load unpacked and pick that folder."),
-            self.step_line(3, "Firefox: open about:debugging, choose This Firefox, click Load Temporary Add-on and pick manifest.json in that folder."),
-            self.step_line(4, "Pin the Anora extension to the toolbar so it's easy to reach."),
-        ]);
-        let folder = pill_button(
-            "onb-folder",
-            Some("folder-open"),
-            "Show Folder",
-            true,
-            self,
-            |a, _, cx| match crate::services::export_extension() {
-                Ok(dir) => {
-                    let path = dir.to_string_lossy().into_owned();
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                    a.toast(format!("Extension folder: {path} (copied to clipboard)"));
-                }
-                Err(e) => a.toast_error(format!("Couldn't write the extension: {e:#}")),
-            },
-            cx,
-        );
-        body.push(self.buttons(vec![folder]));
-        ("Add the browser extension".into(), body)
-    }
-
-    fn onboarding_pair(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
-        let mut body = Vec::new();
-        let request = self.bridge.as_ref().and_then(|b| b.pair_request());
-        let code = self.bridge.as_ref().and_then(|b| b.pairing_code());
-        if self.bridge.is_none() {
-            body.push(self.para(format!(
-                "Anora can't talk to the extension: it couldn't listen on 127.0.0.1:{}. Is another copy of Anora open? Close it and start Anora again.",
-                auth::bridge::PORT
-            )));
-        } else if let Some(browser) = request {
-            body.push(self.para(format!("{browser} wants to pair with Anora. Allow it to sign in with that browser's sessions.")));
-            let allow = pill_button("onb-allow", None, "Allow", true, self, |a, _, cx| a.allow_pairing(cx), cx);
-            let refuse = pill_button("onb-refuse", None, "Don't Allow", false, self, |a, _, cx| a.refuse_pairing(cx), cx);
-            body.push(self.buttons(vec![allow, refuse]));
-        } else if let Some(code) = code {
-            body.push(self.step_line(1, "Click the Anora extension in your browser's toolbar."));
-            body.push(self.step_line(2, format!("Enter {code}. The code works for five minutes.")));
-            let copy = code.clone();
-            let copy_btn = pill_button("onb-copy", Some("copy"), "Copy Code", true, self, move |a, _, cx| a.copy_pairing_code(copy.clone(), cx), cx);
-            let cancel = pill_button("onb-cancel", None, "Cancel", false, self, |a, _, cx| a.cancel_pairing(cx), cx);
-            body.push(self.buttons(vec![copy_btn, cancel]));
-        } else if auth::bridge::paired() {
-            body.push(self.done_line("Paired with your browser"));
-        } else {
-            body.push(self.step_line(1, "In that browser, sign in to music.youtube.com, and to open.spotify.com if you want your Spotify playlists."));
-            body.push(self.step_line(2, "Click Pair Extension, then click the Anora extension in the toolbar and enter the code it shows here."));
-            body.push(self.para("Opening the extension while Anora runs also works: it asks to pair, and you allow it here."));
-            let pair = pill_button("onb-pair", Some("link"), "Pair Extension", true, self, |a, _, cx| a.begin_pairing(cx), cx);
-            body.push(self.buttons(vec![pair]));
-        }
-        match &self.accounts.youtube {
-            Some(acc) => body.push(self.done_line(format!("Signed in to YouTube Music as {}", acc.name))),
-            None if auth::bridge::paired() => body.push(self.para("Not signed in to YouTube Music yet. Sign in at music.youtube.com in your browser, then click Sync Now in the extension.")),
-            None => {}
-        }
-        if let Some(name) = self.accounts.spotify_name.clone() {
-            body.push(self.done_line(format!("Spotify playlists from {name}")));
-        }
-        ("Pair it with Anora".into(), body)
-    }
-
-    fn onboarding_lastfm(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
-        let mut body = vec![self.para("Optional. Anora scrobbles each song you play past halfway (or four minutes) to your Last.fm profile, and shows it as now playing there.")];
-        if let Some(user) = self.accounts.lastfm_user.clone() {
-            body.push(self.done_line(format!("Scrobbling to Last.fm as {user}")));
-        } else if crate::services::lastfm_client().is_some() {
-            body.push(self.step_line(1, "Click Connect. Last.fm opens in your browser."));
-            body.push(self.step_line(2, "Click Yes, allow access there, then come back. Anora connects on its own."));
-            let connect = pill_button("onb-lfm", Some("log-in"), "Connect", true, self, |a, _, cx| a.connect_lastfm(cx), cx);
-            body.push(self.buttons(vec![connect]));
-        } else {
-            body.push(self.step_line(1, "Last.fm needs a free API account. Click Create API Account and sign in to Last.fm."));
-            body.push(self.step_line(2, "Give it any name (\"Anora\" is fine) and leave the callback URL empty."));
-            body.push(self.step_line(3, "Paste the API key and the shared secret below, then click Save and Connect. They're kept in the system keychain."));
-            let p = self.palette;
-            for (key, label) in [("lastfm_key", "API key"), ("lastfm_secret", "Shared secret")] {
-                if let Some(f) = self.fields.get(key) {
-                    body.push(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().w(px(100.0)).flex_none().ty(ty::BODY).text_color(p.secondary).child(label))
-                            .child(div().flex_1().child(Input::new(f).cleanable(true)))
-                            .into_any_element(),
-                    );
-                }
+    fn onboarding_sign_in(&mut self, cx: &mut Context<Self>) -> (String, Vec<AnyElement>) {
+        let mut body = vec![self.para("The sign-in screen has YouTube Music, Spotify and Last.fm in one place. Sign in to the ones you use, then come back here. You can also search and play without any of them.")];
+        for (name, account) in [("YouTube Music", self.signed_in_as(Service::YouTube)), ("Spotify", self.signed_in_as(Service::Spotify)), ("Last.fm", self.accounts.lastfm_user.clone())] {
+            if let Some(account) = account {
+                body.push(self.done_line(format!("{name}: {account}")));
             }
-            let create = pill_button("onb-lfm-create", Some("external-link"), "Create API Account", false, self, |a, _, _| {
-                if let Err(e) = crate::services::open_url(LASTFM_CREATE) {
-                    a.toast_error(format!("{e:#}"));
-                }
-            }, cx);
-            let save = pill_button("onb-lfm-save", None, "Save and Connect", true, self, |a, w, cx| a.save_lastfm_api(w, cx), cx);
-            body.push(self.buttons(vec![create, save]));
         }
-        body.push(self.para("ListenBrainz works too: paste your user token in Settings › Scrobbling."));
-        ("Scrobble to Last.fm".into(), body)
+        body.push(div().flex().child(pill_button("onb-sign-in", Some("log-in"), "Open Sign-In", true, self, |a, _, cx| a.open_sign_in_screen(false, cx), cx)).into_any_element());
+        ("Sign in".into(), body)
     }
 
     fn onboarding_more(&mut self) -> (String, Vec<AnyElement>) {
@@ -298,7 +182,7 @@ impl Anora {
             missing.push("Last.fm");
         }
         if !missing.is_empty() {
-            body.push(self.para(format!("Not connected yet: {}. You can finish that any time in Settings › Account and Settings › Scrobbling, or open this guide again from Settings › Desktop.", missing.join(" and "))));
+            body.push(self.para(format!("Not connected yet: {}. You can sign in any time from Settings › Account.", missing.join(" and "))));
         }
         ("You're all set".into(), body)
     }

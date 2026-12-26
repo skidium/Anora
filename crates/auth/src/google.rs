@@ -134,6 +134,22 @@ pub fn use_cookies(cookie: &str, auth_user: u32) -> Result<()> {
     Ok(())
 }
 
+/// Keeps the login made in Anora's own sign-in window. A paired browser's
+/// logins are set aside from then on, so it can't swap the account.
+pub(crate) fn use_window_cookies(cookie: &str) -> Result<()> {
+    if !complete_login(cookie) {
+        bail!(crate::window::NOT_FINISHED);
+    }
+    // One retry, as in `use_browser_cookies`.
+    let auth_user = session_index(cookie).or_else(|| session_index(cookie)).unwrap_or(0);
+    use_cookies(cookie, auth_user)?;
+    Secrets.set_json(KEY_COOKIES, &serde_json::json!({ "cookie": cookie, "authUser": auth_user, "source": "window" }))?;
+    if crate::bridge::paired() {
+        Secrets.set(KEY_DECLINED, "1")?;
+    }
+    Ok(())
+}
+
 /// A desktop browser's agent, so music.youtube.com answers with its normal page.
 const BROWSER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
@@ -238,8 +254,9 @@ pub fn session() -> Session {
 
 // ---- Checking a browser session -------------------------------------------------------
 //
-// The app keeps an exact copy of the browser's Google cookies and never
-// rotates or rewrites them: rotating one session from two places (the app and
+// (A login made in Anora's own window has no other browser behind it: see
+// `renew_window_session`.) The app keeps an exact copy of the browser's Google
+// cookies and never rotates or rewrites them: rotating one session from two places (the app and
 // the browser) looks to Google like a stolen cookie, and it ends the session
 // everywhere. With the browser closed nothing changes the copy, so it keeps
 // working; when the browser runs, the extension hands over its newer cookies.
@@ -277,6 +294,60 @@ pub fn session_alive() -> Option<bool> {
     }
 }
 
+/// Renews the login made in Anora's own window, as an open YouTube tab does for
+/// its own. Returns whether newer cookies were saved. Blocks.
+// shortcut: Google decides which cookies it renews; where Chrome ties the login
+// to the PC, `__Secure-1PSIDTS` may stay as it was. Renew inside a kept browser
+// profile if such logins turn out to end early.
+pub fn renew_window_session() -> Result<bool> {
+    let kept = || Secrets.get_json::<serde_json::Value>(KEY_COOKIES).filter(|v| v["source"] == "window");
+    let Some(mut stored) = kept() else { return Ok(false) };
+    let old = stored["cookie"].as_str().unwrap_or_default().to_string();
+    let new = renewed(&old)?;
+    // Signed out, or in again, while Google was answering: leave that alone.
+    if new == old || !complete_login(&new) || kept().as_ref() != Some(&stored) {
+        return Ok(false);
+    }
+    stored["cookie"] = new.into();
+    Secrets.set_json(KEY_COOKIES, &stored)?;
+    Ok(true)
+}
+
+/// The cookies after asking Google for newer ones, the way YouTube's pages do.
+fn renewed(cookie: &str) -> Result<String> {
+    const PAGE: &str = "https://accounts.youtube.com/RotateCookiesPage?origin=https://music.youtube.com&yt_pid=1";
+    let page = crate::agent().get(PAGE).set("Cookie", cookie).set("User-Agent", BROWSER_AGENT).set("Referer", "https://music.youtube.com/").call()?;
+    let cookie = with_newer(cookie, &page.all("set-cookie"));
+    let html = page.into_string()?;
+    let re = regex::Regex::new(r"init\('(-?\d+)'").expect("static regex");
+    let Some(token) = re.captures(&html).map(|c| c[1].to_string()) else { bail!("Google's renewal page has changed") };
+    let answer = crate::agent()
+        .post("https://accounts.youtube.com/RotateCookies")
+        .set("Cookie", &cookie)
+        .set("User-Agent", BROWSER_AGENT)
+        .set("Origin", "https://accounts.youtube.com")
+        .set("Referer", PAGE)
+        .set("Content-Type", "application/json")
+        .send_string(&format!("[null,\"{token}\",1]"))?;
+    Ok(with_newer(&cookie, &answer.all("set-cookie")))
+}
+
+/// A `Cookie` header with the values some `Set-Cookie` headers give. One that
+/// only clears a cookie is passed over, so an answer can't empty the login.
+fn with_newer(cookie: &str, set: &[&str]) -> String {
+    let mut pairs: Vec<(&str, &str)> = cookie.split(';').filter_map(|kv| kv.trim().split_once('=')).collect();
+    for (name, value) in set.iter().filter_map(|h| h.split(';').next()?.trim().split_once('=')) {
+        if value.is_empty() || value == "EXPIRED" {
+            continue;
+        }
+        match pairs.iter_mut().find(|(n, _)| *n == name) {
+            Some(pair) => pair.1 = value,
+            None => pairs.push((name, value)),
+        }
+    }
+    pairs.iter().map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+}
+
 /// Stops using the account. The user stays signed in to Google itself.
 pub fn sign_out() {
     Secrets.delete(KEY_TOKENS);
@@ -285,7 +356,26 @@ pub fn sign_out() {
 
 #[cfg(test)]
 mod cookie_tests {
-    use super::complete_login;
+    use super::{complete_login, with_newer};
+
+    #[test]
+    fn newer_cookies_replace_the_old_and_never_clear_them() {
+        let set = ["SIDCC=new=; Domain=.youtube.com; Path=/", "SID=EXPIRED; Max-Age=0", "SAPISID=; Max-Age=0", "__Secure-1PSIDTS=ts; Secure"];
+        assert_eq!(with_newer("SID=a; SAPISID=b==; SIDCC=old", &set), "SID=a; SAPISID=b==; SIDCC=new=; __Secure-1PSIDTS=ts");
+    }
+
+    /// Against a real sign-in in a test copy: `ANORA_DEV_DATA=<its folder>`.
+    #[test]
+    #[ignore = "needs a signed-in test copy"]
+    fn a_renewed_login_still_works() {
+        assert!(std::env::var_os("ANORA_DEV_DATA").is_some(), "never on the real library's account");
+        let mut v = storage::Secrets.get_json::<serde_json::Value>(super::KEY_COOKIES).expect("signed in");
+        assert_ne!(v["source"], "browser");
+        v["source"] = "window".into();
+        storage::Secrets.set_json(super::KEY_COOKIES, &v).unwrap();
+        assert!(super::renew_window_session().unwrap());
+        assert_eq!(super::session_alive(), Some(true));
+    }
 
     #[test]
     fn a_login_needs_its_first_party_cookies() {

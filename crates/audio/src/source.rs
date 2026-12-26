@@ -2,10 +2,10 @@
 //! requests (googlevideo, module files), or a list of segments (DASH / HLS
 //! from modules). All three are symphonia `MediaSource`s.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -36,6 +36,12 @@ fn http_err(e: ureq::Error) -> io::Error {
         ureq::Error::Status(code, _) => io::Error::other(format!("the server refused the audio (status {code})")),
         ureq::Error::Transport(t) => io::Error::other(format!("the audio couldn't be fetched ({})", t.kind())),
     }
+}
+
+/// A connection that broke off. Never `UnexpectedEof`, which TLS reports for a
+/// cut connection and the decoder takes for the end of the song.
+fn cut_off(e: io::Error) -> io::Error {
+    io::Error::other(format!("the audio couldn't be fetched ({e})"))
 }
 
 /// googlevideo throttles long single reads; 1 MiB windows stream at line rate.
@@ -77,6 +83,86 @@ fn cache_put_frag(url: &str, frag: FragIndex) {
     c.push_back((url.to_string(), frag));
     while c.len() > 8 {
         c.pop_front();
+    }
+}
+
+/// Larger files than this are only read as they play.
+const LOAD_MAX: u64 = 64 << 20;
+
+/// The parts of one HTTP file already here, by `CHUNK` number.
+struct Loaded {
+    url: String,
+    len: u64,
+    parts: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
+}
+
+impl Loaded {
+    /// The parts of `url`, kept for the last few songs so a seek or a repeat
+    /// doesn't fetch them again.
+    fn of(url: &str, len: u64) -> Arc<Self> {
+        static RECENT: OnceLock<Mutex<VecDeque<Arc<Loaded>>>> = OnceLock::new();
+        let mut recent = RECENT.get_or_init(Default::default).lock();
+        let found = recent.iter().position(|l| l.url == url && l.len == len).and_then(|i| recent.remove(i));
+        let song = found.unwrap_or_else(|| Arc::new(Self { url: url.into(), len, parts: Default::default() }));
+        recent.push_back(song.clone());
+        while recent.len() > 3 {
+            recent.pop_front();
+        }
+        song
+    }
+
+    fn part(&self, pos: u64) -> Option<Arc<Vec<u8>>> {
+        self.parts.lock().get(&(pos / CHUNK)).cloned()
+    }
+
+    fn keep(&self, part: u64, bytes: Vec<u8>) {
+        if self.len <= LOAD_MAX {
+            self.parts.lock().insert(part, Arc::new(bytes));
+        }
+    }
+
+    /// Fetches the rest of the file in the background, from `pos` on and then
+    /// what is before it, waiting out a lost connection. Stops once `reader` is gone.
+    fn fetch_rest(self: Arc<Self>, pos: u64, reader: Weak<()>) {
+        let count = self.len.div_ceil(CHUNK);
+        if self.len > LOAD_MAX || self.parts.lock().len() as u64 == count {
+            return;
+        }
+        let _ = std::thread::Builder::new().name("song-loader".into()).spawn(move || {
+            // The reader's own first bytes come first.
+            std::thread::sleep(Duration::from_millis(500));
+            let first = pos / CHUNK + 1;
+            for part in (first..count).chain(0..first.min(count)) {
+                while !self.parts.lock().contains_key(&part) {
+                    if reader.strong_count() == 0 {
+                        return;
+                    }
+                    match self.fetch(part) {
+                        Ok(Some(bytes)) => self.keep(part, bytes),
+                        // Refused: the reader finds out when it gets there.
+                        Ok(None) => return,
+                        Err(_) => std::thread::sleep(Duration::from_secs(2)),
+                    }
+                }
+            }
+        });
+    }
+
+    /// One part; `None` if the server won't give it.
+    fn fetch(&self, part: u64) -> io::Result<Option<Vec<u8>>> {
+        let start = part * CHUNK;
+        let end = (start + CHUNK).min(self.len) - 1;
+        let resp = match agent().get(&self.url).set("Range", &format!("bytes={start}-{end}")).call() {
+            Ok(r) if r.status() == 206 => r,
+            Ok(_) | Err(ureq::Error::Status(400..=499, _)) => return Ok(None),
+            Err(e) => return Err(http_err(e)),
+        };
+        let mut bytes = Vec::with_capacity((end - start + 1) as usize);
+        resp.into_reader().take(end - start + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != end - start + 1 {
+            return Err(io::Error::other("cut short"));
+        }
+        Ok(Some(bytes))
     }
 }
 
@@ -201,10 +287,19 @@ pub struct HttpSource {
     prefix_pos: usize,
     /// Media timestamp (seconds) of the first byte returned by this source.
     start_offset: f64,
+    loaded: Arc<Loaded>,
+    /// Dropped with this source, which stops its background loading.
+    alive: Arc<()>,
 }
 
 impl HttpSource {
     pub fn open(url: &str, length: Option<u64>, start_sec: f64) -> io::Result<Self> {
+        let src = Self::open_at(url, length, start_sec)?;
+        src.loaded.clone().fetch_rest(src.pos, Arc::downgrade(&src.alive));
+        Ok(src)
+    }
+
+    fn open_at(url: &str, length: Option<u64>, start_sec: f64) -> io::Result<Self> {
         let agent = agent();
         let len = match length {
             Some(l) => l,
@@ -231,15 +326,21 @@ impl HttpSource {
             prefix: Vec::new(),
             prefix_pos: 0,
             start_offset: 0.0,
+            loaded: Loaded::of(url, len),
+            alive: Arc::new(()),
         };
         if len == 0 {
             return Ok(src);
         }
 
         // Fast path: seeking into a cached fragmented MP4 skips reading from 0.
-        if start_sec > 0.05 {
-            if let Some(frag) = cache_get_frag(url) {
+        if let Some(frag) = cache_get_frag(url) {
+            if start_sec > 0.05 {
                 return src.start_at_fragment(frag, start_sec);
+            }
+            if src.loaded.part(0).is_some() {
+                src.seekable = false;
+                return Ok(src);
             }
         }
 
@@ -251,7 +352,7 @@ impl HttpSource {
         while src.window.len() < want {
             let n = want.min(src.window.len() + scratch.len()) - src.window.len();
             let got = match src.active.as_mut() {
-                Some(r) => r.read(&mut scratch[..n])?,
+                Some(r) => r.read(&mut scratch[..n]).map_err(cut_off)?,
                 None => 0,
             };
             if got == 0 {
@@ -301,12 +402,15 @@ impl HttpSource {
         self.window_start = entry.offset;
         self.window_end = entry.offset;
         self.active = None;
-        self.open_window(entry.offset)?;
+        if self.loaded.part(entry.offset).is_none() {
+            self.open_window(entry.offset)?;
+        }
         Ok(self)
     }
 
     fn open_window(&mut self, start: u64) -> io::Result<()> {
-        let end = (start + CHUNK).min(self.len) - 1;
+        // Up to the end of its part, so whole parts can be kept.
+        let end = ((start / CHUNK + 1) * CHUNK).min(self.len) - 1;
         let mut attempt = 0;
         loop {
             let result = self.agent.get(&self.url).set("Range", &format!("bytes={start}-{end}")).call();
@@ -360,6 +464,15 @@ impl Read for HttpSource {
             return Ok(n);
         }
 
+        if let Some(part) = self.loaded.part(self.pos) {
+            let at = (self.pos % CHUNK) as usize;
+            let n = buf.len().min(part.len() - at);
+            buf[..n].copy_from_slice(&part[at..at + n]);
+            self.pos += n as u64;
+            self.active = None;
+            return Ok(n);
+        }
+
         let mut retries = 0u32;
         loop {
             let buffered_end = self.window_start + self.window.len() as u64;
@@ -402,7 +515,7 @@ impl Read for HttpSource {
                         std::thread::sleep(Duration::from_millis(200 * retries as u64));
                         continue;
                     }
-                    return Err(e);
+                    return Err(cut_off(e));
                 }
                 if self.active.is_none() {
                     continue;
@@ -418,7 +531,7 @@ impl Read for HttpSource {
                         return Ok(0);
                     }
                     if self.pos < self.window_end && retries >= 3 {
-                        return Ok(0);
+                        return Err(cut_off(io::Error::other("cut short")));
                     }
                     if self.pos < self.window_end {
                         retries += 1;
@@ -427,6 +540,9 @@ impl Read for HttpSource {
                 Ok(n) => {
                     self.window.extend_from_slice(&buf[..n]);
                     self.pos += n as u64;
+                    if self.window_start % CHUNK == 0 && self.window_start + self.window.len() as u64 == self.window_end {
+                        self.loaded.keep(self.window_start / CHUNK, self.window.clone());
+                    }
                     return Ok(n);
                 }
                 Err(e) => {
@@ -436,7 +552,7 @@ impl Read for HttpSource {
                         std::thread::sleep(Duration::from_millis(200 * retries as u64));
                         continue;
                     }
-                    return Err(e);
+                    return Err(cut_off(e));
                 }
             }
         }
@@ -496,7 +612,7 @@ impl Read for SegmentSource {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         loop {
             if let Some(r) = self.current.as_mut() {
-                let n = r.read(buf)?;
+                let n = r.read(buf).map_err(cut_off)?;
                 if n > 0 {
                     return Ok(n);
                 }
@@ -506,7 +622,7 @@ impl Read for SegmentSource {
             self.next += 1;
             let resp = self.agent.get(url).call().map_err(http_err)?;
             let mut bytes = Vec::new();
-            resp.into_reader().read_to_end(&mut bytes)?;
+            resp.into_reader().read_to_end(&mut bytes).map_err(cut_off)?;
             self.current = Some(Box::new(io::Cursor::new(bytes)));
         }
     }
@@ -565,6 +681,62 @@ pub fn open(media: &Media, start_sec: f64) -> io::Result<(Box<dyn MediaSource>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves `len` bytes (each its position mod 251) by range, for `answers`
+    /// requests; `cut` closes every connection halfway through its body.
+    fn serve(len: u64, answers: usize, cut: bool) -> String {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/song", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in server.incoming().take(answers) {
+                let mut conn = conn.unwrap();
+                let (mut head, mut b) = (Vec::new(), [0u8; 1]);
+                while !head.ends_with(b"\r\n\r\n") && conn.read(&mut b).unwrap_or(0) == 1 {
+                    head.push(b[0]);
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                let range = head.split("bytes=").nth(1).and_then(|r| r.lines().next()).unwrap();
+                let (from, to) = range.split_once('-').unwrap();
+                let (from, to): (u64, u64) = (from.parse().unwrap(), to.parse().unwrap());
+                let body: Vec<u8> = (from..=to).map(|i| (i % 251) as u8).collect();
+                let sent = if cut { body.len() / 2 } else { body.len() };
+                let _ = write!(conn, "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{to}/{len}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = conn.write_all(&body[..sent]);
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn a_cut_connection_is_an_error_not_the_end() {
+        let url = serve(1000, usize::MAX, true);
+        let mut src = HttpSource::open(&url, Some(1000), 0.0).unwrap();
+        // Each new request still brings half of what is left, until too little comes.
+        let e = src.read_to_end(&mut Vec::new());
+        assert!(e.as_ref().is_err_and(|e| e.kind() != io::ErrorKind::UnexpectedEof), "{e:?}");
+    }
+
+    #[test]
+    fn the_rest_loads_while_the_start_plays() {
+        let len = 3 * CHUNK + 500;
+        // One request for the reader, one for each part after the first.
+        let url = serve(len, 4, false);
+        let mut src = HttpSource::open(&url, Some(len), 0.0).unwrap();
+        let mut start = [0u8; 100];
+        src.read_exact(&mut start).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while src.loaded.parts.lock().len() < 3 {
+            assert!(std::time::Instant::now() < until, "the rest didn't load");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The server is gone by now: a reader further on needs nothing from it.
+        src.pos = 2 * CHUNK;
+        let mut rest = Vec::new();
+        src.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest.len() as u64, len - 2 * CHUNK);
+        assert!(rest.iter().enumerate().all(|(i, b)| *b as u64 == (2 * CHUNK + i as u64) % 251));
+    }
 
     fn box_of(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(8 + payload.len());

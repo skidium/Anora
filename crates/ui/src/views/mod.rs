@@ -4,6 +4,7 @@
 
 pub mod dialogs;
 pub mod onboarding;
+pub mod sign_in;
 pub mod pages;
 pub mod player;
 pub mod settings;
@@ -42,7 +43,10 @@ impl Render for Anora {
         }
         self.refresh_theme(window, cx);
         self.display_scale = window.scale_factor();
-        self.flush_toasts(window, cx);
+        // The sign-in screen shows them while it's open: its messages belong there.
+        if self.sign_in_screen.is_none() {
+            self.flush_toasts(window, cx);
+        }
         self.open_pending_dialog(window, cx);
         let p = self.palette;
         let font = gpui_kit::component::Theme::global(cx).font_family.clone();

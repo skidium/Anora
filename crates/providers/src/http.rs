@@ -25,6 +25,10 @@ pub fn describe(err: ureq::Error) -> anyhow::Error {
     match err {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
+            // Google's "Sorry…" page: it's the connection it refuses, not the request.
+            if body.contains("automated queries") {
+                return anyhow::anyhow!("HTTP {code}: Google is refusing requests from this internet connection for now. Try again later or on another connection.");
+            }
             let snippet: String = body.chars().take(300).collect();
             anyhow::anyhow!("HTTP {code}: {snippet}")
         }
@@ -36,6 +40,15 @@ pub fn describe(err: ureq::Error) -> anyhow::Error {
 /// songs can't be reached while it exists.
 pub fn dev_offline() -> bool {
     std::env::var_os("ANORA_DEV_OFFLINE").is_some_and(|f| std::path::Path::new(&f).exists())
+}
+
+/// Tries in a row at one song before it counts as unplayable.
+pub const MAX_TRIES: u32 = 5;
+
+/// Whether a song failed for its connection rather than for itself (worded by
+/// `audio::source` and ureq).
+pub fn connection_lost(message: &str) -> bool {
+    ["couldn't be fetched", "Network Error", "Connection Failed", "Dns Failed", "os error"].iter().any(|m| message.contains(m))
 }
 
 /// Whether the internet can be reached at all (blocks up to a few seconds).
@@ -104,5 +117,17 @@ pub fn redact(url: &str) -> String {
     match url::Url::parse(url) {
         Ok(u) => format!("{}://{}/…", u.scheme(), u.host_str().unwrap_or("?")),
         Err(_) => "<url>".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_connection_is_not_a_bad_song() {
+        assert!(connection_lost("https://music.youtube.com/…: Network Error: An established connection was aborted (os error 10053)"));
+        assert!(connection_lost("the audio couldn't be fetched (Connection Failed)"));
+        assert!(!connection_lost("This track is private") && !connection_lost("the server refused the audio (status 403)"));
     }
 }

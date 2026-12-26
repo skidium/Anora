@@ -10,6 +10,7 @@ use gpui_kit::*;
 
 use audio::{Event, Media, TrackSpec};
 use model::{StreamStats, Track};
+use providers::http::{MAX_TRIES, connection_lost};
 use providers::modules::{ModuleEntry, ModuleTrack, Transport};
 use providers::youtube::YouTube;
 use state::queue::Tier;
@@ -146,7 +147,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
         if stream_retry == 0 {
             yt.resolve_stream(id)
         } else {
-            yt.resolve_stream_fresh(id, (stream_retry - 1) as usize)
+            yt.resolve_stream_fresh(id)
         }
     };
     // Known audio songs (`video == Some(false)`) skip the `/next` round-trip
@@ -471,15 +472,14 @@ impl Anora {
     }
 
     fn on_unplayable(&mut self, message: String, play: bool, cx: &mut Context<Self>) {
-        // YouTube refusing a stream is about this session's visitor id or
-        // player client, not the song: retry with a fresh visitor id, then
-        // with the fallback client (ANDROID_VR), before giving up.
+        // YouTube refusing a stream is about this session's visitor id,
+        // not the song (or a new network's address): retry with a fresh one.
         if message.contains("status 403") || message.contains("status 401") {
             if let Some(entry) = self.player.current().cloned() {
                 let attempts = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map(|(_, n)| *n).unwrap_or(0);
-                if attempts < 2 {
+                if attempts < MAX_TRIES {
                     let next = attempts + 1;
-                    log::warn!("stream refused while playing; retry {next}/2 for {} with a new visitor id", entry.track.video_id);
+                    log::warn!("stream refused while playing; retry {next}/{MAX_TRIES} for {} with a new visitor id", entry.track.video_id);
                     self.stream_retry = Some((entry.entry_id, next));
                     self.yt.invalidate_stream(&entry.track.video_id);
                     self.yt.renew_player_visitor();
@@ -500,16 +500,47 @@ impl Anora {
         }
         // With no connection every song after this one would fail as well: wait for it.
         let seq = self.load_seq;
+        let at = self.player.position_sec;
         self.bg(cx, providers::http::online, move |this, online, cx| {
             if this.load_seq != seq {
                 return;
             }
             if online {
-                this.give_up(message, play, cx);
+                if !(connection_lost(&message) && this.reconnect(play, at, cx)) {
+                    this.give_up(message, play, cx);
+                }
             } else {
                 this.wait_for_connection(play, cx);
             }
         });
+    }
+
+    /// The connection changed under the song (another network, a VPN switched):
+    /// finds it again and goes on from `at`. False after `MAX_TRIES` in a row.
+    fn reconnect(&mut self, play: bool, at: f64, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.player.current().cloned() else { return false };
+        let tries = self.stream_retry.as_ref().filter(|(id, _)| *id == entry.entry_id).map_or(0, |(_, n)| *n);
+        if tries >= MAX_TRIES {
+            return false;
+        }
+        log::info!("the connection dropped at {at:.1} s; trying again ({}/{MAX_TRIES})", tries + 1);
+        self.stream_retry = Some((entry.entry_id, tries + 1));
+        self.player.status = PlayerStatus::Loading;
+        self.player.error = None;
+        let seq = self.load_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.load_seq == seq {
+                    // Pause may have been pressed meanwhile.
+                    let play = play && this.player.status == PlayerStatus::Loading;
+                    this.load_current(play, at, cx);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+        true
     }
 
     /// Plays the current song from where it was once the internet is back,
@@ -597,7 +628,9 @@ impl Anora {
 
     fn give_up(&mut self, message: String, play: bool, cx: &mut Context<Self>) {
         let title = self.player.current().map(|e| e.track.title.clone()).unwrap_or_default();
-        self.toast_error(format!("Couldn't play “{title}”: {message}"));
+        log::warn!("gave up on “{title}”: {message}");
+        let why = if connection_lost(&message) { "the connection keeps dropping" } else { message.as_str() };
+        self.toast_error(format!("Couldn't play “{title}”: {why}"));
         if !play {
             return;
         }
@@ -1225,6 +1258,11 @@ impl Anora {
                     self.on_unplayable(message, play, cx);
                 } else if self.prepared_next.as_deref() == Some(key.as_str()) {
                     self.prepared_next = None;
+                    // Not the broken one: it's found again when its turn comes.
+                    if let Some(e) = &self.engine {
+                        e.queue_next(None);
+                        e.standby(None);
+                    }
                 }
             }
             Event::Buffering { buffering: true, .. } if self.snapshot.position_sec > 1.0 => {

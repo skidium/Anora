@@ -1,7 +1,11 @@
 # Anora Desktop Sign-in (browser extension)
 
 Signs the Anora desktop app in to YouTube Music and Spotify with the
-accounts this browser already uses. No developer client IDs, no passwords.
+accounts this browser already uses.
+
+**You don't need this to sign in.** **Sign In** in Anora's sidebar
+is the easy way. Use the extension if you want Anora to follow your browser's
+accounts, or if you only have Firefox.
 
 ## Install
 
