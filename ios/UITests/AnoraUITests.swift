@@ -49,6 +49,8 @@ final class AnoraUITests: XCTestCase {
         app.swipeDown()
         sleep(1)
         shot("2 Large mini player")
+        // One swipe doesn't always bring the whole tab bar back; tapping what's left of it does.
+        if !app.tabBars.buttons["New"].waitForExistence(timeout: 3) { app.tabBars.buttons["Home"].tap() }
         app.tabBars.buttons["New"].tap()
         XCTAssert(element("card-album").waitForExistence(timeout: 30), "New didn't load")
         sleep(3)
@@ -80,8 +82,7 @@ final class AnoraUITests: XCTestCase {
         element("lastfm-key").tap()
         element("lastfm-key").typeText("abc")
         element("lastfm-secret").tap()
-        element("lastfm-secret").typeText("abc")
-        element("lastfm-connect").tap()
+        element("lastfm-secret").typeText("abc\n")
         XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
         shot("30 Last.fm key")
         app.buttons["Not Now"].firstMatch.tap()

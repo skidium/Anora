@@ -112,16 +112,14 @@ struct SignInView: View {
     @State private var page: Account?
     @State private var approval: URL?
     @State private var busy: Account?
-    @State private var problem: String?
+    /// What went wrong, shown in the service's own row: the keyboard can hide the rest.
+    @State private var problems: [Account: String] = [:]
     @State private var enteringKey = false
     @State private var key = ""
     @State private var secret = ""
 
     var body: some View {
         Form {
-            if let problem {
-                Section { Text(problem).foregroundStyle(.red) }
-            }
             Section {
                 row(.youtube)
                 row(.spotify)
@@ -170,7 +168,11 @@ struct SignInView: View {
             Image(systemName: account.icon).font(.title2).foregroundStyle(.accent).frame(width: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(account.name).font(.headline)
-                Text(line(login) ?? account.about).font(.footnote).foregroundStyle(.secondary)
+                if let problem = problems[account] {
+                    Text(problem).font(.footnote).foregroundStyle(.red)
+                } else {
+                    Text(line(login) ?? account.about).font(.footnote).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if busy == account || logins == nil {
@@ -207,13 +209,15 @@ struct SignInView: View {
             .textInputAutocapitalization(.never).autocorrectionDisabled()
         TextField("Shared secret", text: $secret).accessibilityIdentifier("lastfm-secret")
             .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .submitLabel(.go)
+            .onSubmit { if !key.isEmpty, !secret.isEmpty, busy == nil { connect(key: key, secret: secret) } }
         Button("Save and Connect") { connect(key: key, secret: secret) }
             .disabled(key.isEmpty || secret.isEmpty || busy != nil)
             .accessibilityIdentifier("lastfm-connect")
     }
 
     private func start(_ account: Account) {
-        problem = nil
+        problems[account] = nil
         if account != .lastfm {
             page = account
         } else if logins?.lastfmKey == true, !enteringKey {
@@ -233,17 +237,17 @@ struct SignInView: View {
     }
 
     private func run(_ account: Account, _ work: @escaping () async throws -> Void) {
-        problem = nil
+        problems[account] = nil
         busy = account
         Task {
-            do { try await work() } catch { problem = error.localizedDescription }
+            do { try await work() } catch { problems[account] = error.localizedDescription }
             await refresh()
             busy = nil
         }
     }
 
     private func refresh() async {
-        do { logins = try await Core.page(Command(cmd: "accounts")) as Logins } catch { problem = error.localizedDescription }
+        do { logins = try await Core.page(Command(cmd: "accounts")) as Logins } catch { problems[.youtube] = error.localizedDescription }
     }
 }
 
