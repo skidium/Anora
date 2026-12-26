@@ -55,6 +55,7 @@ fn main() {
         return;
     }
     init_logging();
+    std::thread::spawn(auth::window::clean_up);
     gpui_kit::application().with_assets(assets::AppAssets).run(|cx| {
         // DM Sans (the web's typeface, frozen at two optical sizes) and SF Pro
         // Display (its lyric face), bundled as the web bundles them.
@@ -77,12 +78,17 @@ fn main() {
             app_id: Some("app.anora.desktop".into()),
             ..Default::default()
         };
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::Anora::new(window, cx))).detach_and_log_err(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
+        gpui_kit::open_window(options, cx, |window, cx| {
+            // The sign-in screen doesn't keep Anora running on its own.
+            let main = window.window_handle().window_id();
+            cx.on_window_closed(move |cx, closed| {
+                if closed == main {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.new(|cx| app::Anora::new(window, cx))
         })
-        .detach();
+        .detach_and_log_err(cx);
     });
 }

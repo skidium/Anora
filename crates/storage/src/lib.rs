@@ -172,12 +172,26 @@ pub struct Secrets;
 
 impl Secrets {
     fn entry(key: &str) -> Result<keyring::Entry> {
-        keyring::Entry::new(KEYRING_SERVICE, key).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+        // A test copy keeps its own sign-ins, as it does its own files.
+        let service = match Self::test_folder() {
+            Some(dir) => format!("{KEYRING_SERVICE}.{dir}"),
+            None => KEYRING_SERVICE.into(),
+        };
+        keyring::Entry::new(&service, key).map_err(|e| anyhow::anyhow!("keychain: {e}"))
+    }
+
+    /// The name of the `ANORA_DEV_DATA` folder, in a test copy.
+    fn test_folder() -> Option<String> {
+        let dir = std::path::PathBuf::from(std::env::var_os("ANORA_DEV_DATA")?);
+        Some(dir.file_name().unwrap_or(dir.as_os_str()).to_string_lossy().into_owned())
     }
 
     fn get_one(key: &str) -> Option<String> {
         if let Some(value) = Self::entry(key).ok()?.get_password().ok() {
             return Some(value);
+        }
+        if Self::test_folder().is_some() {
+            return None;
         }
         // Saved before the rename: move it to Anora's service.
         let (legacy, value) = LEGACY_KEYRING_SERVICES

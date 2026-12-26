@@ -86,6 +86,17 @@ pub fn use_cookie(sp_dc: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Keeps the login made in Anora's own sign-in window. A paired browser's
+/// logins are set aside from then on, so it can't swap the account.
+pub(crate) fn use_window_cookie(sp_dc: &str) -> Result<()> {
+    Secrets.delete(KEY_DECLINED);
+    use_cookie(sp_dc)?;
+    if crate::bridge::paired() {
+        Secrets.set(KEY_DECLINED, "1")?;
+    }
+    Ok(())
+}
+
 const KEY_OFFERED: &str = "spotify.sp_dc.offered";
 const KEY_DECLINED: &str = "spotify.browser_declined";
 
@@ -309,10 +320,10 @@ pub fn access_token() -> Result<Option<String>> {
             continue;
         }
         if status == 401 {
-            bail!("Your Spotify session has expired. Sign in again at open.spotify.com.");
+            bail!("Your Spotify sign-in has expired. Sign out and in again in Settings › Account.");
         }
         if v["isAnonymous"].as_bool() == Some(true) {
-            bail!("Spotify treated the browser session as signed out. Sign in at open.spotify.com.");
+            bail!("Your Spotify sign-in has ended. Sign out and in again in Settings › Account.");
         }
         if let Some(token) = v["accessToken"].as_str() {
             let expires_at_ms = v["accessTokenExpirationTimestampMs"].as_i64().unwrap_or_else(|| now_ms() + 3_600_000);
@@ -367,7 +378,7 @@ fn client_token() -> Option<String> {
 /// A retired hash is looked up again once; an expired bearer is minted again once.
 pub fn gql(operation: &str, variables: serde_json::Value) -> Result<serde_json::Value> {
     for attempt in 0..2 {
-        let Some(bearer) = access_token()? else { bail!("Sign in to Spotify in your browser, then click Sync Now in the Anora extension") };
+        let Some(bearer) = access_token()? else { bail!("Sign in to Spotify in Settings › Account") };
         let player = web_player(false);
         let Some(hash) = player.hashes.get(operation) else { bail!("unknown Spotify query {operation}") };
         let body = serde_json::json!({

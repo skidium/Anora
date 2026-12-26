@@ -1,6 +1,9 @@
 //! Native sign-in, replacing the extension's use of the browser's own
 //! sessions (web: `extension/useYtAuth.ts`, `useSpotifyAuth.ts`).
 //!
+//! - **Sign-in window** (`window`, the default for YouTube Music and Spotify):
+//!   the service's own sign-in page in a browser window of Anora's; the app
+//!   keeps the session it leaves. Nothing to install or look up.
 //! - **YouTube Music**: Google's OAuth device flow (the TV / limited-input
 //!   flow ytmusicapi uses): the app shows a code, the user approves it at
 //!   google.com/device in their own browser. Or, as the web build did, the
@@ -22,6 +25,7 @@ pub mod google;
 pub mod pkce;
 pub mod spotify;
 pub mod spotify_web;
+pub mod window;
 
 use serde::{Deserialize, Serialize};
 

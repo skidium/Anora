@@ -96,7 +96,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Edit a song's info**: fix the title, artist or album of what's playing (player's … menu → Edit Song Info). Anora shows and scrobbles your version every time it plays; Settings › Edited Songs lists them to change or revert.
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
 - **Updates itself** on Windows when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
-- **Sign in from your browser**: the Anora extension hands over your YouTube Music and Spotify sessions, so there's no password to type into the app.
+- **Sign in with your name and password**: YouTube Music and Spotify open their own sign-in pages. Nothing to install, and Anora never sees your password.
 - **Collapsible sidebar**: slide it down to a strip of icons, or back.
 - **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
 
@@ -114,7 +114,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.8.1.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.9.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -132,9 +132,14 @@ On macOS and Linux, Anora doesn't update itself yet: download the new version fr
 
 ### Sign in
 
-The first time Anora opens, a short setup guide walks you through adding the browser extension, pairing it and connecting Last.fm. You can open it again from **Settings › Desktop**.
+Anora has one sign-in screen for everything. It opens from the setup guide the first time, and later from **Sign In** at the bottom of the sidebar or **Settings › Account**. At the top, pick **Name and Password** (recommended) or **Browser Extension**.
 
-To do it by hand, open **Settings › Account**. Either pair the browser extension in [`extension/`](extension/) (load it unpacked in Chrome, Edge, Brave or Firefox) so Anora follows the YouTube Music and Spotify accounts you use there, or sign in with Google directly. Everything Anora keeps for an account goes in the system's keychain (Credential Manager on Windows, Keychain on macOS, the Secret Service on Linux), never in a file.
+- **YouTube Music and Spotify**: click **Sign In**. The service's own page opens in a window beside it (this uses your Chrome, Edge or Brave). Type your account name and password there. Once you're signed in, Anora notices, closes the window and keeps that sign-in fresh. If the window stays open, click **I'm Signed In**. Google and Spotify don't let other apps ask for your password, so Anora never sees it.
+- **Last.fm**: click **Create API Account** (free: any name, leave the callback empty), paste the API key and shared secret, click **Save & Connect**, and approve Anora on the Last.fm page that opens.
+
+Everything Anora keeps for an account goes in the system's keychain (Credential Manager on Windows, Keychain on macOS, the Secret Service on Linux), never in a file.
+
+Prefer the extension? Choose **Browser Extension** and follow the two steps there. Anora then follows the YouTube Music and Spotify accounts your browser uses. It's also the way in if you only have Firefox. **Settings › Account** also has sign-in through your own Google or Spotify developer app.
 
 ### Extensions
 
@@ -161,7 +166,7 @@ Some sign-ins need keys of your own, read at build time or at launch from the en
 
 | Variable | For |
 |---|---|
-| `ANORA_GOOGLE_CLIENT_ID`, `ANORA_GOOGLE_CLIENT_SECRET` | Signing in with Google without the extension |
+| `ANORA_GOOGLE_CLIENT_ID`, `ANORA_GOOGLE_CLIENT_SECRET` | Signing in through your own Google app |
 | `ANORA_SPOTIFY_CLIENT_ID` | Spotify's official API instead of the browser session |
 | `ANORA_LASTFM_API_KEY`, `ANORA_LASTFM_SECRET` | A built-in Last.fm app (otherwise you paste your own in Settings) |
 
@@ -174,7 +179,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.8.1.exe`.
+You get `target\installer\Anora-Setup-1.9.0.exe`.
 
 ---
 
@@ -187,7 +192,7 @@ Anora/
 │   ├── state/        # Queue, player state machine, settings, sleep timer, scrobble rules
 │   ├── audio/        # Decoding, decks, gapless, crossfade, Automix, EQ, speed
 │   ├── providers/    # YouTube Music, Spotify, lyrics, local files, downloads, scrobbling
-│   ├── auth/         # Browser-extension bridge, Google device sign-in, Spotify PKCE
+│   ├── auth/         # Sign-in window, browser-extension bridge, Google device sign-in, Spotify PKCE
 │   ├── storage/      # SQLite library, settings JSON, the OS keychain
 │   ├── discord_rpc/  # Rich presence over Discord's local pipe
 │   ├── model/        # Shared data types

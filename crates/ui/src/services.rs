@@ -40,19 +40,18 @@ pub fn spotify_client() -> Option<String> {
 const KEY_LASTFM_API: &str = "lastfm.api";
 pub const KEY_SPICY_LYRICS: &str = "spicy_lyrics.key";
 
-/// Last.fm's API key and secret: the build's (from its environment), or the
-/// user's own (free at last.fm/api/account/create), kept in the keychain.
+/// Last.fm's API key and secret: the user's own when they saved one (their
+/// session was made with it), else the build's, from its environment.
 /// The session key belongs to the user.
 pub fn lastfm_client() -> Option<providers::scrobble::LastFm> {
-    let built = std::env::var("ANORA_LASTFM_API_KEY")
-        .ok()
-        .or(option_env!("ANORA_LASTFM_API_KEY").map(String::from))
-        .zip(std::env::var("ANORA_LASTFM_SECRET").ok().or(option_env!("ANORA_LASTFM_SECRET").map(String::from)));
+    // A build given no key may still have the variables set, empty.
+    let var = |run: &str, build: Option<&str>| std::env::var(run).ok().or(build.map(String::from)).filter(|v| !v.is_empty());
+    let built = var("ANORA_LASTFM_API_KEY", option_env!("ANORA_LASTFM_API_KEY")).zip(var("ANORA_LASTFM_SECRET", option_env!("ANORA_LASTFM_SECRET")));
     let own = || {
         let v = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_API)?;
         Some((v["key"].as_str()?.to_string(), v["secret"].as_str()?.to_string()))
     };
-    let (api_key, secret) = built.or_else(own)?;
+    let (api_key, secret) = own().or(built)?;
     let session_key = Secrets.get_json::<serde_json::Value>(KEY_LASTFM_SESSION).and_then(|v| v["key"].as_str().map(String::from));
     Some(providers::scrobble::LastFm { api_key, secret, session_key })
 }
@@ -84,14 +83,14 @@ fn use_saved_cookies(yt: &YouTube) {
 /// paired browser is asked for its current one (it looks in every half minute)
 /// and the change is tried once more. Blocks: for background work only.
 pub fn with_fresh_login<T>(yt: &YouTube, change: impl Fn() -> Result<T>) -> Result<T> {
-    if !(auth::bridge::paired() && auth::google::from_browser()) {
-        return change();
-    }
     retry_refused(
         yt,
         change,
         || use_saved_cookies(yt),
         || {
+            if !(auth::bridge::paired() && auth::google::from_browser()) {
+                return false;
+            }
             auth::bridge::request_session();
             (0..40).any(|_| {
                 std::thread::sleep(Duration::from_secs(1));
@@ -117,7 +116,7 @@ fn retry_refused<T>(yt: &YouTube, change: impl Fn() -> Result<T>, reload: impl F
         res = change();
     }
     if refused(&res) {
-        return Err(anyhow!("YouTube didn't accept the sign-in. Open your browser, check you're signed in at music.youtube.com, and try again."));
+        return Err(anyhow!("YouTube didn't accept the sign-in. Sign out and in again in Settings › Account, then try again."));
     }
     res
 }
@@ -211,8 +210,8 @@ impl Anora {
             return;
         }
         // OAuth access tokens last an hour: refresh them in the background.
-        // (A browser session's cookies are never refreshed here: see
-        // `auth::google`. The kept copy works with the browser closed.)
+        // So are the cookies of a login made in Anora's own window; a browser
+        // session's never are: see `auth::google`.
         cx.spawn(async move |this, cx| {
             let mut tick: u32 = 0;
             loop {
@@ -239,6 +238,26 @@ impl Anora {
                 },
                 |_, _, _| {},
             ),
+            auth::google::Session::Cookies { .. } => {
+                let missing = self.accounts.youtube.is_none();
+                self.bg(
+                    cx,
+                    move || {
+                        match auth::google::renew_window_session() {
+                            Ok(true) => use_saved_cookies(&yt),
+                            Ok(false) => {}
+                            Err(e) => log::warn!("renewing the YouTube Music login: {e:#}"),
+                        }
+                        missing && auth::google::session_alive() == Some(true)
+                    },
+                    // Offline when it was last checked: the login itself still works.
+                    |this, back, cx| {
+                        if back && this.accounts.youtube.is_none() {
+                            this.connect_accounts(cx);
+                        }
+                    },
+                )
+            }
             _ => {}
         }
     }
@@ -338,7 +357,10 @@ impl Anora {
             match e {
                 auth::bridge::Event::Paired => self.toast("Browser extension paired"),
                 auth::bridge::Event::PairRequested(browser) => {
-                    self.dialog = Some(crate::views::dialogs::DialogRequest::PairExtension(browser));
+                    // The sign-in screen asks in place when it's open.
+                    if self.sign_in_screen.is_none() {
+                        self.dialog = Some(crate::views::dialogs::DialogRequest::PairExtension(browser));
+                    }
                 }
                 auth::bridge::Event::YouTubeSignedIn => {
                     self.toast("Signed in to YouTube Music from your browser");
@@ -373,6 +395,38 @@ impl Anora {
         if reconnect {
             self.connect_accounts(cx);
         }
+        cx.notify();
+    }
+
+    // ---- The sign-in window -----------------------------------------------------------
+
+    /// Opens the service's own sign-in page in a browser window and keeps the
+    /// session the person leaves there.
+    pub fn open_sign_in(&mut self, service: auth::window::Service, window: &Window, cx: &mut Context<Self>) {
+        if self.accounts.sign_in.is_some() {
+            self.toast("Finish or cancel the sign-in window that's open first");
+            return;
+        }
+        let control = Arc::new(auth::window::Control::default());
+        self.accounts.sign_in = Some((service, control.clone()));
+        // Beside the sign-in screen, so its buttons stay in view.
+        let beside = self.sign_in_screen.is_some().then(|| {
+            let b = window.bounds();
+            (f32::from(b.right()) as i32, f32::from(b.top()) as i32)
+        });
+        self.bg(cx, move || auth::window::sign_in(service, beside, &control), move |this, res, cx| {
+            this.accounts.sign_in = None;
+            match res {
+                Ok(true) => {
+                    this.pages.retain(|k, _| !k.starts_with("Spotify"));
+                    this.connect_accounts(cx);
+                    this.ensure_page(cx);
+                    this.toast("Signed in");
+                }
+                Ok(false) => {}
+                Err(e) => this.toast_error(format!("{e:#}")),
+            }
+        });
         cx.notify();
     }
 
@@ -638,10 +692,10 @@ impl Anora {
 
     // ---- scrobbling services ---------------------------------------------------------
 
-    /// Keeps the user's own Last.fm API key and secret, then connects.
-    pub fn save_lastfm_api(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.field_value("lastfm_key", cx).trim().to_string();
-        let secret = self.field_value("lastfm_secret", cx).trim().to_string();
+    /// Keeps the user's own Last.fm API key and secret (typed in the fields
+    /// `boxes`), then asks for approval on last.fm.
+    pub fn save_lastfm_api(&mut self, boxes: [&'static str; 2], window: &mut Window, cx: &mut Context<Self>) {
+        let [key, secret] = boxes.map(|b| self.field_value(b, cx).trim().to_string());
         let hex32 = |v: &str| v.len() == 32 && v.chars().all(|c| c.is_ascii_hexdigit());
         if !hex32(&key) || !hex32(&secret) {
             self.toast_error("A Last.fm API key and shared secret are each 32 letters and digits");
@@ -651,8 +705,9 @@ impl Anora {
             self.toast_error(format!("{e:#}"));
             return;
         }
-        self.clear_field("lastfm_key", window, cx);
-        self.clear_field("lastfm_secret", window, cx);
+        for b in boxes {
+            self.clear_field(b, window, cx);
+        }
         self.connect_lastfm(cx);
     }
 
@@ -691,6 +746,21 @@ impl Anora {
         Secrets.get(KEY_LASTFM_API).is_some()
     }
 
+    fn finish_lastfm(&mut self, res: Result<(String, String)>, cx: &mut Context<Self>) {
+        let saved = res.and_then(|(key, name)| {
+            Secrets.set_json(KEY_LASTFM_SESSION, &serde_json::json!({ "key": key, "name": name }))?;
+            Ok(name)
+        });
+        match saved {
+            Ok(name) => {
+                self.toast(format!("Scrobbling to Last.fm as {name}"));
+                self.accounts.lastfm_user = Some(name);
+                self.update_settings(cx, |s| s.scrobble.lastfm_enabled = true);
+            }
+            Err(e) => self.toast_error(format!("{e:#}")),
+        }
+    }
+
     pub fn connect_lastfm(&mut self, cx: &mut Context<Self>) {
         let Some(fm) = lastfm_client() else {
             self.toast_error("Add a Last.fm API key first");
@@ -711,15 +781,7 @@ impl Anora {
                 }
                 Err(anyhow!("Last.fm approval timed out"))
             },
-            |this, res, cx| match res {
-                Ok((key, name)) => {
-                    let _ = Secrets.set_json(KEY_LASTFM_SESSION, &serde_json::json!({ "key": key, "name": name }));
-                    this.toast(format!("Scrobbling to Last.fm as {name}"));
-                    this.accounts.lastfm_user = Some(name);
-                    this.update_settings(cx, |s| s.scrobble.lastfm_enabled = true);
-                }
-                Err(e) => this.toast_error(format!("{e:#}")),
-            },
+            |this, res, cx| this.finish_lastfm(res, cx),
         );
     }
 
@@ -2202,7 +2264,7 @@ pub fn spotify_library(client: Option<&str>) -> Result<Box<dyn providers::spotif
     if auth::spotify_web::signed_in() {
         return Ok(Box::new(WebLibrary::new(Box::new(|op, vars| auth::spotify_web::gql(op, vars)))));
     }
-    Err(anyhow!("Sign in to Spotify to import your playlists: pair the Anora browser extension in Settings › Account, or sign in there with a client ID."))
+    Err(anyhow!("Sign in to Spotify in Settings › Account to see your playlists."))
 }
 
 #[cfg(test)]

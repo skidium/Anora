@@ -127,6 +127,16 @@ pub fn pick_audio(response: &Value) -> Option<(Value, String)> {
     Some((f, mime))
 }
 
+/// Whether the server hands out the stream's last bytes; `None` if it can't be told.
+fn gives_the_end(s: &ResolvedStream) -> Option<bool> {
+    let last = s.content_length?.checked_sub(1)?;
+    match http::agent().get(&s.url).set("Range", &format!("bytes={last}-{last}")).call() {
+        Ok(_) => Some(true),
+        Err(ureq::Error::Status(401 | 403, _)) => Some(false),
+        Err(_) => None,
+    }
+}
+
 fn codec_of(mime: &str) -> String {
     mime.split("codecs=\"").nth(1).and_then(|c| c.split('"').next()).map(|c| {
         if c.starts_with("mp4a") { "aac".to_string() } else { c.split('.').next().unwrap_or(c).to_string() }
@@ -219,13 +229,13 @@ impl YouTube {
     }
 
     /// A playable audio URL, served from the short-lived cache when available.
-    /// Avoids a serial pre-flight `served()` probe; the audio source's actual
-    /// first range request detects any 401/403 and triggers `resolve_stream_fresh`.
+    /// Only a new visitor id costs a check first; later refusals are met by the
+    /// audio source's own requests, which trigger `resolve_stream_fresh`.
     pub fn resolve_stream(&self, video_id: &str) -> Result<ResolvedStream> {
         if let Some(s) = self.cached_stream(video_id) {
             return Ok(s);
         }
-        let s = self.resolve_with(video_id)?;
+        let s = self.resolve_whole(video_id)?;
         self.store_stream(video_id, &s);
         Ok(s)
     }
@@ -238,13 +248,40 @@ impl YouTube {
         self.resolve_stream(video_id)
     }
 
+    /// Some visitor ids are only given the first MiB of a song (403 past it,
+    /// for every song but a few): asks as another until one gets it all.
+    fn resolve_whole(&self, video_id: &str) -> Result<ResolvedStream> {
+        for _ in 0..5 {
+            let visitor = self.player_visitor()?;
+            let s = self.resolve_with(video_id, &visitor)?;
+            // The other client's streams are always cut, whoever asks.
+            if s.client != CLIENTS[0].name || self.whole_visitor.read().as_ref() == Some(&visitor) {
+                return Ok(s);
+            }
+            match gives_the_end(&s) {
+                Some(true) => {
+                    *self.whole_visitor.write() = Some(visitor);
+                    return Ok(s);
+                }
+                None => return Ok(s),
+                Some(false) => {
+                    log::info!("this visitor id only gets the start of {video_id}; trying another");
+                    let mut current = self.player_visitor.write();
+                    if current.as_ref() == Some(&visitor) {
+                        *current = None;
+                    }
+                }
+            }
+        }
+        self.resolve_with(video_id, &self.player_visitor()?)
+    }
+
     /// Walks the clients until one answers with a playable audio URL.
-    fn resolve_with(&self, video_id: &str) -> Result<ResolvedStream> {
-        let visitor = self.player_visitor()?;
+    fn resolve_with(&self, video_id: &str, visitor: &str) -> Result<ResolvedStream> {
         let mut last = String::from("No YouTube client would play this track");
         let mut permanent: Option<(String, bool)> = None;
         for client in &CLIENTS {
-            let resp = match self.player_request(client, video_id, &visitor) {
+            let resp = match self.player_request(client, video_id, visitor) {
                 Ok(r) => r,
                 Err(e) => {
                     last = format!("{}: {e:#}", client.name);
@@ -290,6 +327,19 @@ impl YouTube {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "live: asks YouTube for songs"]
+    fn whole_songs_live() {
+        for round in 0..8 {
+            // A new one each round, as on every start of the app.
+            let yt = YouTube::new("en", "US");
+            for id in ["lMlBwi-PS-Y", "KCsex2tGXrs", "cYIf9_bdx-w"] {
+                let s = yt.resolve_stream(id).unwrap();
+                assert_eq!(gives_the_end(&s), Some(true), "round {round}: {id}");
+            }
+        }
+    }
 
     #[test]
     fn verdicts() {

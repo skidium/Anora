@@ -232,9 +232,9 @@ impl Anora {
                 .ty(ty::BODY_EMPHASIZED)
                 .text_color(p.primary)
                 .hover(move |d| d.bg(p.quinary))
-                .child(img(crate::assets::web_icon("brand-google")).size(px(18.0)).flex_none())
-                .map(|d| if slim { d.tooltip(tip("Connect YouTube Music".into())) } else { d.child("Connect YouTube Music") })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.navigate(Route::SettingsPage { section: SettingsSection::Account }, cx)))
+                .child(svg_icon("log-in", 16.0, p.primary))
+                .map(|d| if slim { d.tooltip(tip("Sign In".into())) } else { d.child("Sign In") })
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.open_sign_in_screen(false, cx)))
                 .into_any_element(),
         };
 

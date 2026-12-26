@@ -9,6 +9,8 @@ use state::ui::{Route, SettingsSection};
 use state::{ActivityKind, DownloadQuality, EqPreset, FullScreenTheme, LyricsSize, ThemePreference};
 
 use super::widgets::*;
+use auth::window::Service;
+
 use crate::app::{Anora, Knob};
 use crate::theme::{TypeExt as _, size, ty};
 
@@ -88,12 +90,162 @@ fn text(app: &Anora, s: impl Into<SharedString>) -> AnyElement {
     div().ty(ty::BODY).text_color(app.palette.secondary).child(s.into()).into_any_element()
 }
 
+/// How to add the browser extension.
+pub(crate) const GET_EXTENSION: &str = "Chrome, Edge or Brave: open chrome://extensions, turn on Developer mode, choose Load unpacked and pick this folder. Firefox: about:debugging › This Firefox › Load Temporary Add-on › manifest.json.";
+
 impl Anora {
     pub(crate) fn field(&self, key: &'static str, width: f32) -> AnyElement {
         match self.fields.get(key) {
             Some(f) => div().w(px(width)).child(Input::new(f).cleanable(true)).into_any_element(),
             None => div().into_any_element(),
         }
+    }
+
+    /// What to do next to sign in to a service, in the words its row shows.
+    pub(crate) fn sign_in_hint(&self, service: Service, idle: &'static str) -> &'static str {
+        match &self.accounts.sign_in {
+            Some((s, control)) if *s == service && !control.finishing() => {
+                "Type your account name and password in the window that opened. It closes by itself once you're signed in. If it stays open, click I'm Signed In."
+            }
+            Some((s, _)) if *s == service => "Finishing the sign-in…",
+            _ => idle,
+        }
+    }
+
+    /// The Sign In button, or what ends the sign-in window while it's open.
+    pub(crate) fn sign_in_buttons(&self, service: Service, cx: &mut Context<Self>) -> AnyElement {
+        let id = |what: &'static str| (what, service as usize);
+        match &self.accounts.sign_in {
+            Some((s, control)) if *s == service => {
+                let (finish, cancel) = (control.clone(), control.clone());
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .when(!control.finishing(), |d| {
+                        d.child(pill_button(id("sign-in-cancel"), None, "Cancel", false, self, move |_, _, _| cancel.cancel(), cx)).child(pill_button(
+                            id("sign-in-finish"),
+                            Some("check"),
+                            "I'm Signed In",
+                            true,
+                            self,
+                            move |_, _, cx| {
+                                finish.finish();
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    })
+                    .into_any_element()
+            }
+            _ => pill_button(id("sign-in"), Some("log-in"), "Sign In", true, self, move |a, w, cx| a.open_sign_in(service, w, cx), cx).into_any_element(),
+        }
+    }
+
+    /// Where pairing with the browser extension stands: a title, what to do, and its buttons.
+    pub(crate) fn extension_pairing(&self, cx: &mut Context<Self>) -> (String, String, AnyElement) {
+        let Some(bridge) = &self.bridge else {
+            return (
+                "Browser extension unavailable".into(),
+                format!("Anora couldn't listen on 127.0.0.1:{} ({}). Is another copy open?", auth::bridge::PORT, self.bridge_error.clone().unwrap_or_default()),
+                div().into_any_element(),
+            );
+        };
+        let buttons = div().flex().flex_wrap().gap(px(8.0));
+        if let Some(browser) = bridge.pair_request() {
+            return (
+                format!("{browser} wants to pair"),
+                "The Anora extension is asking to sign Anora in with that browser's sessions.".into(),
+                buttons
+                    .child(pill_button("ext-refuse", None, "Don't Allow", false, self, |a, _, cx| a.refuse_pairing(cx), cx))
+                    .child(pill_button("ext-allow", None, "Allow", true, self, |a, _, cx| a.allow_pairing(cx), cx))
+                    .into_any_element(),
+            );
+        }
+        if let Some(code) = bridge.pairing_code() {
+            return (
+                format!("Enter {code} in the extension"),
+                "Click the Anora extension in your browser's toolbar and paste or type this code. It works for five minutes.".into(),
+                buttons
+                    .child(pill_button("ext-copy", Some("copy"), "Copy Code", true, self, move |a, _, cx| a.copy_pairing_code(code.clone(), cx), cx))
+                    .child(pill_button("ext-cancel", None, "Cancel", false, self, |a, _, cx| a.cancel_pairing(cx), cx))
+                    .into_any_element(),
+            );
+        }
+        if auth::bridge::paired() {
+            return (
+                "Paired with your browser".into(),
+                "Anora signs in with your browser's YouTube Music and Spotify sessions, and follows when you sign in, out, or switch accounts there.".into(),
+                buttons
+                    .when(self.accounts.youtube.is_none() && auth::google::browser_declined(), |d| {
+                        d.child(pill_button("yt-browser", None, "Use Its YouTube Music", false, self, |a, _, cx| a.use_browser_session(false, cx), cx))
+                    })
+                    .when(self.accounts.spotify_name.is_none() && auth::spotify_web::declined(), |d| {
+                        d.child(pill_button("sp-browser", None, "Use Its Spotify", false, self, |a, _, cx| a.use_browser_session(true, cx), cx))
+                    })
+                    .child(pill_button("ext-repair", None, "Pair Again", false, self, |a, _, cx| a.begin_pairing(cx), cx))
+                    .child(pill_button("ext-unpair", None, "Unpair", false, self, |a, _, cx| a.unpair_extension(cx), cx))
+                    .into_any_element(),
+            );
+        }
+        (
+            "Pair it with Anora".into(),
+            "Click Pair Extension, then type the code it shows into the Anora extension in your browser. After that, Anora uses the accounts your browser is signed in to and switches when it does.".into(),
+            pill_button("ext-pair", Some("link"), "Pair Extension", false, self, |a, _, cx| a.begin_pairing(cx), cx).into_any_element(),
+        )
+    }
+
+    pub(crate) fn extension_folder_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        pill_button(
+            "ext-folder",
+            Some("folder-open"),
+            "Show Folder",
+            false,
+            self,
+            |a, _, cx| match crate::services::export_extension() {
+                Ok(dir) => {
+                    let path = dir.to_string_lossy().into_owned();
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                    a.toast(format!("Extension folder: {path} (copied to clipboard)"));
+                    cx.notify();
+                }
+                Err(e) => a.toast_error(format!("Couldn't write the extension: {e:#}")),
+            },
+            cx,
+        )
+        .into_any_element()
+    }
+
+    /// Connecting Last.fm: an API key's two boxes (the fields `boxes`), or just
+    /// Connect once there is one.
+    pub(crate) fn lastfm_connect(&self, boxes: [&'static str; 2], cx: &mut Context<Self>) -> (&'static str, AnyElement) {
+        if crate::services::lastfm_client().is_some() {
+            let buttons = div()
+                .flex()
+                .gap(px(8.0))
+                .child(pill_button("lfm-in", Some("log-in"), "Connect", true, self, |a, _, cx| a.connect_lastfm(cx), cx))
+                .when(self.lastfm_api_is_own(), |d| d.child(pill_button("lfm-forget", None, "Forget API Key", false, self, |a, _, cx| a.forget_lastfm_api(cx), cx)));
+            return ("Approve Anora on last.fm in your browser", buttons.into_any_element());
+        }
+        let form = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(boxes.map(|b| self.field(b, 260.0)))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(pill_button("lfm-create", Some("external-link"), "Create API Account", false, self, |a, _, _| {
+                        if let Err(e) = crate::services::open_url("https://www.last.fm/api/account/create") {
+                            a.toast_error(format!("{e:#}"));
+                        }
+                    }, cx))
+                    .child(pill_button("lfm-save", Some("log-in"), "Save & Connect", true, self, move |a, w, cx| a.save_lastfm_api(boxes, w, cx), cx)),
+            );
+        (
+            "Last.fm signs scrobbles with an API key. Create one for free (any name; leave the callback empty), then paste the key and shared secret. They stay in the system keychain.",
+            form.into_any_element(),
+        )
     }
 
     pub fn render_settings(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -263,82 +415,12 @@ impl Anora {
         let has_google_client = crate::services::google_client().is_some();
         let has_spotify_client = crate::services::spotify_client().is_some();
 
-        // ---- Browser extension: the no-setup way in.
-        let mut ext_rows = Vec::new();
-        if let Some(browser) = self.bridge.as_ref().and_then(|b| b.pair_request()) {
-            ext_rows.push(row(
-                self,
-                &format!("{browser} wants to pair"),
-                "The Anora extension is asking to sign Anora in with that browser's sessions.",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(pill_button("ext-refuse", None, "Don't Allow", false, self, |a, _, cx| a.refuse_pairing(cx), cx))
-                    .child(pill_button("ext-allow", None, "Allow", true, self, |a, _, cx| a.allow_pairing(cx), cx))
-                    .into_any_element(),
-            ));
-        }
-        match (&self.bridge, self.bridge.as_ref().and_then(|b| b.pairing_code())) {
-            (None, _) => ext_rows.push(row(
-                self,
-                "Browser extension unavailable",
-                &format!("Anora couldn't listen on 127.0.0.1:{} ({}). Is another copy open?", auth::bridge::PORT, self.bridge_error.clone().unwrap_or_default()),
-                div().into_any_element(),
-            )),
-            (Some(_), Some(code)) => {
-                let copy = code.clone();
-                ext_rows.push(row(
-                    self,
-                    &format!("Enter {code} in the extension"),
-                    "Click the Anora extension in your browser's toolbar and paste or type this code. It works for five minutes.",
-                    div()
-                        .flex()
-                        .gap(px(8.0))
-                        .child(pill_button("ext-copy", Some("copy"), "Copy Code", true, self, move |a, _, cx| a.copy_pairing_code(copy.clone(), cx), cx))
-                        .child(pill_button("ext-cancel", None, "Cancel", false, self, |a, _, cx| a.cancel_pairing(cx), cx))
-                        .into_any_element(),
-                ))
-            }
-            (Some(_), None) if auth::bridge::paired() => ext_rows.push(row(
-                self,
-                "Paired with your browser",
-                "Anora signs in with your browser's YouTube Music and Spotify sessions, and follows when you sign in, out, or switch accounts there.",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(pill_button("ext-repair", None, "Pair Again", false, self, |a, _, cx| a.begin_pairing(cx), cx))
-                    .child(pill_button("ext-unpair", None, "Unpair", false, self, |a, _, cx| a.unpair_extension(cx), cx))
-                    .into_any_element(),
-            )),
-            (Some(_), None) => ext_rows.push(row(
-                self,
-                "Sign in with your browser",
-                "Install the Anora extension and open it while Anora runs: it asks to pair, and you allow it here. You're signed in to YouTube Music and Spotify with the accounts your browser uses. No client IDs or passwords.",
-                pill_button("ext-pair", Some("link"), "Pair Extension", true, self, |a, _, cx| a.begin_pairing(cx), cx).into_any_element(),
-            )),
-        }
-        ext_rows.push(row(
+        let screen = group(self, "Sign In", vec![row(
             self,
-            "Get the extension",
-            "Chrome, Edge or Brave: open chrome://extensions, turn on Developer mode, choose Load unpacked and pick this folder. Firefox: about:debugging › This Firefox › Load Temporary Add-on › manifest.json.",
-            pill_button(
-                "ext-folder",
-                Some("folder-open"),
-                "Show Folder",
-                false,
-                self,
-                |a, _, cx| match crate::services::export_extension() {
-                    Ok(dir) => {
-                        let path = dir.to_string_lossy().into_owned();
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                        a.toast(format!("Extension folder: {path} (copied to clipboard)"));
-                    }
-                    Err(e) => a.toast_error(format!("Couldn't write the extension: {e:#}")),
-                },
-                cx,
-            )
-            .into_any_element(),
-        ));
+            "All your accounts in one place",
+            "YouTube Music and Spotify with your name and password (recommended) or the browser extension, and Last.fm with an API key.",
+            pill_button("open-sign-in", Some("log-in"), "Open Sign-In", true, self, |a, _, cx| a.open_sign_in_screen(false, cx), cx).into_any_element(),
+        )]);
 
         // ---- YouTube Music
         let mut yt_rows = Vec::new();
@@ -374,22 +456,15 @@ impl Anora {
             (None, None) => {
                 yt_rows.push(row(
                     self,
-                    "Guest",
-                    if has_google_client {
-                        "Browse, search and play without an account. Sign in for your library, likes and personalised Home."
-                    } else {
-                        "Browse, search and play without an account. Pair the browser extension above to use your library, likes and personalised Home."
-                    },
-                    if auth::bridge::paired() && auth::google::browser_declined() {
-                        pill_button("yt-browser", Some("link"), "Use Browser Session", true, self, |a, _, cx| a.use_browser_session(false, cx), cx).into_any_element()
-                    } else if has_google_client {
-                        pill_button("yt-in", Some("log-in"), "Sign In with Google", true, self, |a, _, cx| a.begin_google_sign_in(cx), cx).into_any_element()
-                    } else {
-                        div().into_any_element()
-                    },
+                    "Not signed in",
+                    self.sign_in_hint(Service::YouTube, "Sign in with your Google account's name and password for your library, likes and personalised Home. Google's own page opens, and Anora never sees your password."),
+                    self.sign_in_buttons(Service::YouTube, cx),
                 ));
             }
         }
+
+        // Each group right after its rows: settings search counts the rows kept since the last group.
+        let youtube = group(self, "YouTube Music", yt_rows);
 
         // ---- Spotify
         let mut sp_rows = Vec::new();
@@ -397,46 +472,64 @@ impl Anora {
             Some(name) => sp_rows.push(row(
                 self,
                 &name,
-                if auth::spotify::signed_in() {
-                    "Your Spotify playlists appear under Spotify in the sidebar."
-                } else {
-                    "From your browser. Your Spotify playlists appear under Spotify in the sidebar."
-                },
+                "Your Spotify playlists appear under Spotify in the sidebar.",
                 pill_button("sp-out", None, "Sign Out", false, self, |a, _, cx| a.sign_out_spotify(cx), cx).into_any_element(),
             )),
             None => sp_rows.push(row(
                 self,
                 "Not signed in",
-                if has_spotify_client {
-                    "Signs in through your browser with your Spotify app's client ID."
-                } else {
-                    "Pair the browser extension above while signed in at open.spotify.com to import your playlists."
-                },
-                if auth::bridge::paired() && auth::spotify_web::declined() {
-                    pill_button("sp-browser", Some("link"), "Use Browser Session", true, self, |a, _, cx| a.use_browser_session(true, cx), cx).into_any_element()
-                } else if !has_spotify_client {
-                    div().into_any_element()
-                } else if self.accounts.spotify_busy {
-                    text(self, "Waiting for the browser…")
-                } else {
-                    pill_button("sp-in", Some("log-in"), "Sign In with Spotify", true, self, |a, _, cx| a.sign_in_spotify(cx), cx).into_any_element()
-                },
+                self.sign_in_hint(Service::Spotify, "Sign in with your Spotify name and password to see your playlists. Spotify's own page opens, and Anora never sees your password."),
+                self.sign_in_buttons(Service::Spotify, cx),
             )),
         }
+
+        let spotify = group(self, "Spotify", sp_rows);
+
+        let move_music = group(self, "Move Your Music to YouTube Music", vec![
+            row(
+                self,
+                "From Spotify, or an Anora playlist",
+                "Open the playlist and choose Copy to YouTube Music. Anora finds each song on YouTube Music and makes a private playlist of them in your account.",
+                div().into_any_element(),
+            ),
+            row(
+                self,
+                "From Apple Music, Amazon Music, Deezer, Tidal and others",
+                "TuneMyMusic moves playlists between services in your browser: pick the source, then YouTube Music as the destination.",
+                pill_button("tunemymusic", Some("external-link"), "Open TuneMyMusic", false, self, |a, _, _| {
+                    if let Err(e) = crate::services::open_url("https://www.tunemymusic.com/transfer") {
+                        a.toast_error(format!("{e:#}"));
+                    }
+                }, cx)
+                .into_any_element(),
+            ),
+        ]);
+
+        // ---- Browser extension: for people who want Anora to follow their browser.
+        let (title, detail, control) = self.extension_pairing(cx);
+        let ext_rows = vec![row(self, &title, &detail, control), row(self, "Get the extension", GET_EXTENSION, self.extension_folder_button(cx))];
+
+        let extension = group(self, "Browser Extension (Optional)", ext_rows);
 
         // ---- Advanced: the developer-credential routes, for people who prefer them.
         let mut adv_rows = Vec::new();
         adv_rows.push(row(
             self,
             "Google OAuth client",
-            if has_google_client { "Saved in the system keychain." } else { "Sign in without the extension using your own OAuth client (type: TVs and Limited Input devices)." },
+            if has_google_client { "Saved in the system keychain." } else { "Sign in with your own OAuth client (type: TVs and Limited Input devices)." },
             div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
                 .child(self.field("google_client_id", 260.0))
                 .child(self.field("google_client_secret", 260.0))
-                .child(pill_button("google-save", None, "Save", false, self, |a, _, cx| a.save_google_client(cx), cx))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .child(pill_button("google-save", None, "Save", false, self, |a, _, cx| a.save_google_client(cx), cx))
+                        .when(has_google_client && self.accounts.youtube.is_none(), |d| d.child(pill_button("yt-in", None, "Sign In with It", false, self, |a, _, cx| a.begin_google_sign_in(cx), cx))),
+                )
                 .into_any_element(),
         ));
         adv_rows.push(row(
@@ -462,32 +555,23 @@ impl Anora {
                     auth::spotify::redirect_uri(auth::spotify::DEFAULT_PORT)
                 )
             },
-            div().flex().gap(px(6.0)).child(self.field("spotify_client", 220.0)).child(pill_button("sp-save", None, "Save", false, self, |a, _, cx| a.save_spotify_client(cx), cx)).into_any_element(),
+            div().flex().gap(px(6.0)).child(self.field("spotify_client", 220.0)).child(pill_button("sp-save", None, "Save", false, self, |a, _, cx| a.save_spotify_client(cx), cx))
+                .when(has_spotify_client && self.accounts.spotify_name.is_none(), |d| {
+                    d.child(if self.accounts.spotify_busy {
+                        text(self, "Waiting for the browser…")
+                    } else {
+                        pill_button("sp-in", None, "Sign In with It", false, self, |a, _, cx| a.sign_in_spotify(cx), cx).into_any_element()
+                    })
+                })
+                .into_any_element(),
         ));
 
         vec![
-            group(self, "Browser Extension", ext_rows),
-            group(self, "YouTube Music", yt_rows),
-            group(self, "Spotify", sp_rows),
-            group(self, "Move Your Music to YouTube Music", vec![
-                row(
-                    self,
-                    "From Spotify, or an Anora playlist",
-                    "Open the playlist and choose Copy to YouTube Music. Anora finds each song on YouTube Music and makes a private playlist of them in your account.",
-                    div().into_any_element(),
-                ),
-                row(
-                    self,
-                    "From Apple Music, Amazon Music, Deezer, Tidal and others",
-                    "TuneMyMusic moves playlists between services in your browser: pick the source, then YouTube Music as the destination.",
-                    pill_button("tunemymusic", Some("external-link"), "Open TuneMyMusic", false, self, |a, _, _| {
-                        if let Err(e) = crate::services::open_url("https://www.tunemymusic.com/transfer") {
-                            a.toast_error(format!("{e:#}"));
-                        }
-                    }, cx)
-                    .into_any_element(),
-                ),
-            ]),
+            screen,
+            youtube,
+            spotify,
+            move_music,
+            extension,
             group(self, "Advanced Sign-in", adv_rows),
         ]
     }
@@ -631,7 +715,7 @@ impl Anora {
                 self,
                 "Artist pages",
                 match c.artist_art {
-                    state::ArtistArtSource::Spotify => "Photograph and colours from Spotify (needs Spotify signed in through the browser extension; otherwise YouTube Music's)",
+                    state::ArtistArtSource::Spotify => "Photograph and colours from Spotify (needs you signed in to Spotify; otherwise YouTube Music's)",
                     state::ArtistArtSource::YouTubeMusic => "Photograph and colours from YouTube Music",
                     _ => "Photograph and colours from this service, or YouTube Music's when it doesn't have the artist",
                 },
@@ -921,45 +1005,18 @@ impl Anora {
         let s = self.settings.scrobble.clone();
         let lastfm = match self.accounts.lastfm_user.clone() {
             Some(u) => row(self, &format!("Last.fm — {u}"), "Scrobbling", div().flex().gap(px(10.0)).child(switch("lfm-on", s.lastfm_enabled, self, |a, on, cx| a.update_settings(cx, |s| s.scrobble.lastfm_enabled = on), cx)).child(pill_button("lfm-out", None, "Disconnect", false, self, |a, _, cx| a.disconnect_lastfm(cx), cx)).into_any_element()),
-            None if crate::services::lastfm_client().is_some() => row(
-                self,
-                "Last.fm",
-                "Approve Anora on last.fm in your browser",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(pill_button("lfm-in", Some("log-in"), "Connect", true, self, |a, _, cx| a.connect_lastfm(cx), cx))
-                    .when(self.lastfm_api_is_own(), |d| d.child(pill_button("lfm-forget", None, "Forget API Key", false, self, |a, _, cx| a.forget_lastfm_api(cx), cx)))
-                    .into_any_element(),
-            ),
-            None => row(
-                self,
-                "Last.fm",
-                "Last.fm signs scrobbles with an API key. Create one for free at last.fm/api/account/create (any name; leave the callback empty), then paste the key and shared secret. They stay in the system keychain.",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(self.field("lastfm_key", 260.0))
-                    .child(self.field("lastfm_secret", 260.0))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(pill_button("lfm-create", Some("external-link"), "Get a Key", false, self, |_, _, _| {
-                                let _ = open::that("https://www.last.fm/api/account/create");
-                            }, cx))
-                            .child(pill_button("lfm-save", Some("log-in"), "Save & Connect", true, self, |a, w, cx| a.save_lastfm_api(w, cx), cx)),
-                    )
-                    .into_any_element(),
-            ),
+            None => {
+                let (detail, control) = self.lastfm_connect(["lastfm_key", "lastfm_secret"], cx);
+                row(self, "Last.fm", detail, control)
+            }
         };
         let lb = match self.accounts.listenbrainz_user.clone() {
             Some(u) => row(self, &format!("ListenBrainz — {u}"), "Submitting listens", div().flex().gap(px(10.0)).child(switch("lb-on", s.listenbrainz_enabled, self, |a, on, cx| a.update_settings(cx, |s| s.scrobble.listenbrainz_enabled = on), cx)).child(pill_button("lb-out", None, "Disconnect", false, self, |a, _, cx| a.disconnect_listenbrainz(cx), cx)).into_any_element()),
             None => row(self, "ListenBrainz", "Your user token from listenbrainz.org/settings", div().flex().gap(px(6.0)).child(self.field("listenbrainz", 240.0)).child(pill_button("lb-in", None, "Connect", true, self, |a, w, cx| a.connect_listenbrainz(w, cx), cx)).into_any_element()),
         };
+        let services = group(self, "Services", vec![lastfm, lb]);
         vec![
-            group(self, "Services", vec![lastfm, lb]),
+            services,
             group(self, "Privacy", vec![row(
                 self,
                 "Private session",
@@ -1123,7 +1180,7 @@ impl Anora {
             row(self, "Data folder", &dir.to_string_lossy(), pill_button("data-open", Some("folder-open"), "Open", false, self, move |_, _, _| {
                 let _ = crate::services::open_url(&open_dir.to_string_lossy());
             }, cx).into_any_element()),
-            row(self, "Setup guide", "Walk through the extension, sign-in and Last.fm again", pill_button("onb-again", None, "Show", false, self, |a, _, cx| a.onboarding_settings_row_action(cx), cx).into_any_element()),
+            row(self, "Setup guide", "Walk through signing in and Last.fm again", pill_button("onb-again", None, "Show", false, self, |a, _, cx| a.onboarding_settings_row_action(cx), cx).into_any_element()),
             row(self, "Debug", "Engine and connection details", pill_button("debug", None, "Open", false, self, |a, _, cx| a.navigate(Route::Debug, cx), cx).into_any_element()),
         ])])
         .collect()
