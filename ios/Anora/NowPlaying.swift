@@ -6,9 +6,45 @@ import UIKit
 // Sizes and timings here are measured from recordings of Apple Music on iOS 26.
 
 /// Whether a finger is on a control, and when one last was.
-@MainActor private enum Touch {
+@MainActor enum Touch {
     static var busy = false { didSet { last = .now } }
     static var last = Date.now
+}
+
+/// The player's movements, fitted to the recordings frame by frame.
+private enum Motion {
+    /// The card between the mini player and the screen.
+    static let card = Animation.spring(duration: 0.35, bounce: 0)
+    /// The way down for a flung card, which keeps the finger's speed. `speed` is in ways per second.
+    static func fall(_ speed: Double) -> Animation { .interpolatingSpring(duration: 0.34, bounce: 0.2, initialVelocity: speed) }
+    /// The cover between its big and its small place, and all that goes with it.
+    static let panel = Animation.spring(duration: 0.3, bounce: 0)
+    static let controls = Animation.spring(duration: 0.365, bounce: 0)
+    static let controlsFade = Animation.spring(duration: 0.2, bounce: 0)
+    static let leave = Animation.linear(duration: 0.11).delay(0.05)
+    static let arrive = Animation.linear(duration: 0.12).delay(0.09)
+}
+
+/// The cover's jump when the music starts, and its sinking back when it stops.
+private struct Beat: CustomAnimation {
+    var playing: Bool
+
+    func animate<V: VectorArithmetic>(value: V, time: TimeInterval, context: inout AnimationContext<V>) -> V? {
+        guard time < 1.05 else { return nil }
+        return value.scaled(by: playing ? jump(time) : sink(time))
+    }
+
+    /// A bouncy spring whose clock itself eases in and out.
+    private func jump(_ time: Double) -> Double {
+        Spring(duration: 0.51, bounce: 0.42).value(target: 1, initialVelocity: 0, time: 1.05 * UnitCurve.easeInOut.value(at: time / 1.05))
+    }
+
+    /// A spring without bounce, after a target that takes a tenth of a second to get there.
+    private func sink(_ time: Double) -> Double {
+        let ramp = 0.103, w = 2 * Double.pi / 0.434
+        func sum(_ t: Double) -> Double { t <= 0 ? 0 : t - 2 / w + exp(-w * t) * (t + 2 / w) }
+        return (sum(time) - sum(time - ramp)) / ramp
+    }
 }
 
 /// Now Playing as a card: it grows out of the mini player, follows the finger
@@ -17,40 +53,58 @@ struct PlayerCard: View {
     @Environment(Router.self) private var router
     @State private var folded = true
     @State private var pull: CGFloat = 0
+    /// Lying at the mini player's height. Apart from `folded`, because a flung card bounces only up and down.
+    @State private var down = true
+    /// How fast the finger let go, if it flung the card.
+    @State private var flung: CGFloat = 0
 
     var body: some View {
         GeometryReader { safe in
             let insets = safe.safeAreaInsets
             let full = CGSize(width: safe.size.width + insets.leading + insets.trailing, height: safe.size.height + insets.top + insets.bottom)
             let mini = router.miniFrame(in: full)
+            // As round as the screen itself, where the screen is round.
+            let miniGone = Animation.linear(duration: 0.1).delay(0.065), glassGone = Animation.linear(duration: 0.1).delay(0.35)
+            let corner = insets.top > 30 ? 55 : min(40, pull * 2)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(folded ? 0 : 0.35 * max(0, 1 - pull / full.height))
                 ZStack(alignment: .topLeading) {
+                    NowPlayingView(folded: folded, mini: mini.height, insets: insets).frame(width: full.width, height: full.height)
                     MiniRow(inline: mini.width < full.width * 0.75, cover: false)
                         .frame(width: mini.width, height: mini.height)
-                        .opacity(folded ? 1 : 0)
+                        // There at once when the card is let go, and gone before it is up.
+                        .animation(folded ? Animation.linear(duration: 0.03) : miniGone) { $0.opacity(folded ? 1 : 0) }
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
-                    NowPlayingView(folded: folded, mini: mini.height, insets: insets).frame(width: full.width, height: full.height)
                 }
                 .frame(width: folded ? mini.width : full.width, height: folded ? mini.height : full.height, alignment: .topLeading)
-                .background { Rectangle().fill(.ultraThinMaterial).opacity(folded ? 1 : 0) }
-                .clipShape(.rect(cornerRadius: folded ? mini.height / 2 : min(40, pull * 2), style: .continuous))
+                // Under the finished backdrop, glass would only cost work.
+                .background { Rectangle().fill(.ultraThinMaterial).animation(folded ? nil : glassGone) { $0.opacity(folded ? 1 : 0) } }
+                .clipShape(.rect(cornerRadius: folded ? mini.height / 2 : corner, style: .continuous))
                 .contentShape(.rect)
                 .gesture(PullDown { pan in follow(pan, height: full.height) })
-                .offset(x: folded ? mini.minX : 0, y: folded ? mini.minY : pull)
+                .offset(x: folded ? mini.minX : 0)
+                .offset(y: down ? mini.minY : pull)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .ignoresSafeArea()
+            .onChange(of: router.nowPlaying) { _, open in
+                guard !open else { return }
+                withAnimation(Motion.card) { folded = true }
+                withAnimation(flung > 0 ? Motion.fall(flung / max(1, mini.minY - pull)) : Motion.card) { down = true }
+                Task { @MainActor in
+                    // By now it lies on the mini player to the pixel.
+                    try? await Task.sleep(for: .milliseconds(520))
+                    router.playerFolded()
+                }
+            }
         }
         .task {
             Touch.busy = false
-            withAnimation(.spring(duration: 0.42, bounce: 0)) { folded = false }
-        }
-        .onChange(of: router.nowPlaying) { _, open in
-            guard !open else { return }
-            // Ends exactly on the mini player, a hair past it on the way.
-            withAnimation(.timingCurve(0.2, 1.05, 0.35, 1, duration: 0.42), completionCriteria: .logicallyComplete) { folded = true } completion: { router.playerFolded() }
+            withAnimation(Motion.card) {
+                folded = false
+                down = false
+            }
         }
         .accessibilityAction(.escape) { router.hidePlayer() }
         .modifier(ProblemAlert(active: true))
@@ -59,11 +113,14 @@ struct PlayerCard: View {
     private func follow(_ pan: UIPanGestureRecognizer, height: CGFloat) {
         guard router.nowPlaying else { return }
         let window = pan.view?.window
+        let speed = pan.velocity(in: window).y
         switch pan.state {
         case .began: pan.setTranslation(.zero, in: window)
         case .changed: pull = max(0, pan.translation(in: window).y)
-        case .ended where pull + pan.velocity(in: window).y * 0.15 > height * 0.3: router.hidePlayer()
-        default: withAnimation(.spring(duration: 0.4, bounce: 0.1)) { pull = 0 }
+        case .ended where pull + speed * 0.15 > height * 0.3:
+            flung = speed > 600 ? speed : 0
+            router.hidePlayer()
+        default: withAnimation(Motion.card) { pull = 0 }
         }
     }
 }
@@ -101,6 +158,38 @@ private struct PullDown: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) { moved(recognizer) }
 }
 
+/// What the mini player hasn't got comes with the card and leaves with it, a beat behind.
+private struct Unfold: ViewModifier {
+    var folded: Bool
+    var backdrop = false
+
+    func body(content: Content) -> some View {
+        let away: Animation = backdrop ? .linear(duration: 0.11).delay(0.045) : .linear(duration: 0.15).delay(0.08)
+        let here: Animation = backdrop ? .linear(duration: 0.17).delay(0.11) : .linear(duration: 0.16).delay(0.055)
+        content.animation(folded ? away : here) { $0.opacity(folded ? 0 : 1) }
+    }
+}
+
+/// The stage with the controls below it. When those leave, the stage grows into their place.
+private struct PlayerLayout: Layout {
+    /// 1 with the controls, 0 without.
+    var shown: CGFloat
+
+    var animatableData: CGFloat {
+        get { shown }
+        set { shown = newValue }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { proposal.replacingUnspecifiedDimensions() }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let controls = subviews[1].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil)).height
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: max(0, bounds.height - controls * shown)))
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.maxY - controls), proposal: ProposedViewSize(width: bounds.width, height: controls))
+    }
+}
+
 struct NowPlayingView: View {
     private enum Panel { case none, lyrics, queue }
 
@@ -115,7 +204,8 @@ struct NowPlayingView: View {
     @State private var panel = Panel.none
     /// Under the lyrics the controls leave after a while.
     @State private var controls = true
-    @State private var showDiagnostics = false
+    /// How far the queue has carried the playing song from its place.
+    @State private var carried: CGFloat = 0
     @State private var editing: TrackEditRequest?
     private let margin: CGFloat = 32
 
@@ -124,134 +214,139 @@ struct NowPlayingView: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
+        let away = !controls && panel == .lyrics
+        return VStack(spacing: 0) {
             Button(action: router.hidePlayer) {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).frame(maxWidth: .infinity, minHeight: 28).contentShape(.rect)
+                Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).padding(.top, 6).frame(maxWidth: .infinity, minHeight: 28, alignment: .top).contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .opacity(folded ? 0 : 1)
+            .modifier(Unfold(folded: folded))
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
-            .overlay(alignment: .trailing) {
-                Button { showDiagnostics = true } label: {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 16))
-                        .frame(width: 44, height: 28)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Diagnostic logs")
-                .opacity(folded ? 0 : 1)
-                .allowsHitTesting(!folded)
-            }
-            GeometryReader { stage($0.size) }
-            if controls || panel != .lyrics {
+            PlayerLayout(shown: away ? 0 : 1) {
+                GeometryReader { stage($0.size) }
+                // The rows leave by different ways, so they close up on each other.
                 VStack(spacing: 0) {
-                    Scrubber()
-                    transport.padding(.top, 24)
-                    VolumeRow().padding(.top, 30)
-                    bottom.padding(.top, 8)
+                    Scrubber().offset(y: away ? 224 : 0)
+                    transport.padding(.top, 26.5).offset(y: away ? 180 : 0)
+                    VolumeRow().padding(.horizontal, 10).padding(.top, 37).offset(y: away ? 132 : 0)
+                    bottom.padding(.top, 9).offset(y: away ? 42 : 0)
                 }
-                .padding(.horizontal, margin)
-                .padding(.top, 16)
-                .opacity(folded ? 0 : 1)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .padding(.horizontal, 24)
+                .padding(.top, 19)
+                .animation(away ? Motion.controlsFade : Motion.controls) { $0.opacity(away ? 0 : 1) }
+                .modifier(Unfold(folded: folded))
+                .allowsHitTesting(!away)
+                .accessibilityHidden(away)
             }
         }
         .padding(insets)
         .buttonStyle(Pressable())
         .foregroundStyle(.white)
-        .background { Backdrop(url: player.track?.thumbnail).opacity(folded ? 0 : 1) }
+        .background { Backdrop(url: player.track?.thumbnail).modifier(Unfold(folded: folded, backdrop: true)) }
         .environment(\.colorScheme, .dark)
-        .sheet(isPresented: $showDiagnostics) {
-            NavigationStack {
-                ScrollView {
-                    Text(SkipDiagnostics.shared.snapshot())
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .navigationTitle("Diagnostic logs")
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Close") { showDiagnostics = false }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Copy") {
-                            UIPasteboard.general.string = SkipDiagnostics.shared.snapshot()
-                        }
-                    }
-                }
-            }
-        }
     }
 
     // MARK: Cover, title and panels
 
-    /// Everything above the controls. The cover is one view that flies between its two places.
+    /// Everything above the controls. The cover is one view that flies between its two places,
+    /// and whatever comes or goes meanwhile hangs from its lower edge.
     private func stage(_ size: CGSize) -> some View {
         let compact = panel != .none
-        let big = max(100, min(size.width - 48, size.height - 72))
-        let side = folded ? 32 : compact ? 72 : big * (player.playing ? 1 : 0.73)
-        let shape = RoundedRectangle(cornerRadius: compact || folded ? 6 : 10, style: .continuous)
+        let big = max(100, min(size.width - 48, size.height - 72)) * (player.playing ? 1 : 0.73)
+        // From the small cover's lower edge to the big one's.
+        let fall = (size.height - 72) / 2 + big / 2 - 76.5
+        let shift = panel == .queue ? carried : 0
         return ZStack {
-            Group {
-                switch panel {
-                case .none: EmptyView()
-                case .lyrics: LyricsView(lyrics: player.lyrics, loading: player.lyricsLoading, controls: $controls).id(player.track?.videoId).transition(.opacity)
-                case .queue: QueueView()
+            if compact { panels(fall) }
+
+            ZStack {
+                if compact {
+                    title(large: false)
+                        .frame(height: 72)
+                        .padding(.leading, margin + 84)
+                        .padding(.trailing, margin)
+                        .padding(.top, 7.5)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .modifier(Unfold(folded: folded))
+                        .transition(hanging(fall))
+                } else {
+                    title(large: true)
+                        .padding(.horizontal, margin)
+                        .padding(.bottom, 1.5)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .modifier(Unfold(folded: folded))
+                        .transition(hanging(-fall))
                 }
-            }
-            .animation(.easeOut(duration: 0.3), value: player.track?.videoId)
-            .padding(.top, 86)
-            .opacity(folded ? 0 : 1)
-            .transition(.opacity)
 
-            if compact {
-                title(large: false)
-                    .frame(height: 72)
-                    .padding(.leading, margin + 84)
-                    .padding(.trailing, margin)
-                    .padding(.top, 6)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .opacity(folded ? 0 : 1)
-                    .transition(.opacity)
-            } else {
-                title(large: true)
-                    .padding(.horizontal, margin)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .opacity(folded ? 0 : 1)
-                    .transition(.offset(y: -160).combined(with: .opacity))
+                cover(size, big)
             }
-
-            Button { if compact { show(.none) } } label: {
-                Cover(url: player.track?.thumbnail)
-                    .frame(width: side, height: side)
-                    .clipShape(shape)
-                    // Cast by a plain shape, which is far cheaper than by a picture.
-                    .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
-            }
-            .buttonStyle(.plain)
-            .allowsHitTesting(compact)
-            .accessibilityHidden(!compact)
-            .accessibilityLabel("Show artwork")
-            // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
-            .position(x: folded ? 32 : compact ? margin + 36 : size.width / 2, y: folded ? mini / 2 - insets.top - 28 : compact ? 42 : (size.height - 60) / 2)
-            // The cover steps back while the music is paused.
-            .animation(.spring(duration: 0.5, bounce: 0.3), value: player.playing)
+            .offset(y: shift)
+            // Carried off by the queue, it goes under the edges of the stage.
+            .mask { Rectangle().padding(.horizontal, -60).padding(.vertical, shift == 0 ? -400 : 0) }
         }
     }
 
+    private func panels(_ fall: CGFloat) -> some View {
+        ZStack {
+            switch panel {
+            case .none: EmptyView()
+            case .lyrics:
+                ZStack {
+                    LyricsView(lyrics: player.lyrics, loading: player.lyricsLoading, controls: $controls).id(player.track?.videoId).transition(.opacity)
+                }
+                .animation(.easeOut(duration: 0.3), value: player.track?.videoId)
+                .padding(.top, 86)
+                .transition(.opacity)
+            case .queue:
+                // On its way out it would report where its rows went.
+                QueueView(carried: Binding { carried } set: { if panel == .queue { carried = $0 } }).transition(.opacity)
+            }
+        }
+        .modifier(Unfold(folded: folded))
+        // Light on the backdrop: dim words are as readable over a bright cover as over a dark one.
+        .blendMode(panel == .lyrics ? .plusLighter : .normal)
+        .transition(hanging(fall))
+    }
+
+    private func cover(_ size: CGSize, _ big: CGFloat) -> some View {
+        let compact = panel != .none
+        let side = folded ? 30 : compact ? 72 : big
+        let shape = RoundedRectangle(cornerRadius: compact || folded ? 6 : 10, style: .continuous)
+        let x = folded ? 31 : compact ? margin + 36 : size.width / 2
+        // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
+        let y = folded ? mini / 2 - insets.top - 28 : compact ? 40.5 : (size.height - 72) / 2
+        return Button { if compact { show(.none) } } label: {
+            Cover(url: player.track?.thumbnail)
+                .frame(width: side, height: side)
+                .clipShape(shape)
+                // Cast by a plain shape, which is far cheaper than by a picture.
+                .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(compact)
+        .accessibilityHidden(!compact)
+        .accessibilityLabel("Show artwork")
+        .position(x: x, y: y)
+        .animation(Animation(Beat(playing: player.playing)), value: player.playing)
+    }
+
+    private func hanging(_ way: CGFloat) -> AnyTransition {
+        .asymmetric(insertion: .offset(y: way).combined(with: .opacity.animation(Motion.arrive)),
+                    removal: .offset(y: way).combined(with: .opacity.animation(Motion.leave)))
+    }
+
     private func show(_ new: Panel) {
-        withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
+        withAnimation(Motion.panel) {
             controls = true
+            carried = 0
             panel = panel == new ? .none : new
         }
     }
 
     private func title(large: Bool) -> some View {
         HStack(spacing: 16) {
-            PlayingDetails(large: large)
+            SongName(style: large ? .large : .compact)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.track {
                 let saved = library.has(track)
@@ -268,13 +363,13 @@ struct NowPlayingView: View {
     // MARK: Buttons
 
     private var transport: some View {
-        HStack(spacing: 35) {
-            SkipButton(name: "Back", size: 23, back: true, action: player.back)
+        HStack(spacing: 39) {
+            SkipButton(name: "Back", back: true, action: player.back)
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
                 .font(.system(size: 44))
                 .contentTransition(.symbolEffect(.replace.downUp))
                 .accessibilityIdentifier("play-pause")
-            SkipButton(name: "Next", size: 23, action: player.next).accessibilityIdentifier("next-song")
+            SkipButton(name: "Next", action: player.next).accessibilityIdentifier("next-song")
         }
         .labelStyle(.iconOnly)
         .buttonStyle(TransportStyle())
@@ -289,7 +384,7 @@ struct NowPlayingView: View {
                     .frame(width: 44, height: 40)
                     // The system's own button does the work, unseen.
                     .overlay { RoutePicker() }
-                Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1)
+                Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1).padding(.top, 6)
             }
             .opacity(0.65)
             .frame(maxWidth: .infinity)
@@ -303,7 +398,8 @@ struct NowPlayingView: View {
                 }
                 .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, -4)
+        // The device's name reaches a little under the safe area.
+        .padding(.bottom, -7)
     }
 
     /// Lit up, the icon is cut out of a pale disc.
@@ -369,334 +465,22 @@ private struct Cover: View {
     }
 }
 
-/// A disc appears under the finger and the icon shrinks into it.
-private struct TransportStyle: ButtonStyle {
+/// A disc appears under the finger and the icon shrinks into it, then springs back a little too far.
+struct TransportStyle: ButtonStyle {
+    var side: CGFloat = 68
+    var disc = 0.1
+
     func makeBody(configuration: Configuration) -> some View {
+        let down = configuration.isPressed
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.75 : 1)
-            .frame(width: 72, height: 72)
-            .background(.white.opacity(configuration.isPressed ? 0.14 : 0), in: .circle)
+            .scaleEffect(down ? 0.86 : 1)
+            .animation(down ? .spring(duration: 0.25, bounce: 0) : .spring(duration: 0.37, bounce: 0.6), value: down)
+            .frame(width: side, height: side)
+            .background {
+                Circle().fill(.white).opacity(down ? disc : 0).animation(down ? .linear(duration: 0.02) : .easeOut(duration: 0.3), value: down)
+            }
             .contentShape(.circle)
-            .animation(.spring(duration: 0.3, bounce: 0.35), value: configuration.isPressed)
-            .onChange(of: configuration.isPressed) { Touch.busy = $1 }
-    }
-}
-
-/// Temporary in-app capture for testing repeated skip animations on a sideloaded device.
-private final class SkipDiagnostics: @unchecked Sendable {
-    static let shared = SkipDiagnostics()
-    private let lock = NSLock()
-    private var lines: [String] = []
-
-    func record(_ message: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        lines.append(message)
-        if lines.count > 3000 { lines.removeFirst(lines.count - 3000) }
-        print(message)
-    }
-
-    func snapshot() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return lines.isEmpty ? "No diagnostics recorded yet." : lines.joined(separator: "\n")
-    }
-}
-
-/// Skip controls keep their hit area steady while the arrows animate.
-private struct SkipTransportStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .frame(width: 72, height: 72)
-            .background(.white.opacity(configuration.isPressed ? 0.10 : 0), in: .circle)
-            .contentShape(.circle)
-            .onChange(of: configuration.isPressed) { Touch.busy = $1 }
-    }
-}
-
-struct SkipButton: View {
-    var name: String
-    var size: CGFloat
-    var back = false
-    var action: @MainActor () -> Void
-    @State private var taps = 0
-    @Environment(\.accessibilityReduceMotion) private var still
-
-    var body: some View {
-        Button {
-            taps += 1
-            action()
-        } label: {
-            SkipArrows(size: size, trigger: taps, still: still)
-                .frame(width: size * 1.72, height: size)
-                .scaleEffect(x: back ? -1 : 1)
-                .accessibilityHidden(true)
-        }
-        .buttonStyle(SkipTransportStyle())
-        .accessibilityLabel(name)
-    }
-}
-
-/// The model layers always contain the resting icon. Each tap adds a fresh
-/// animation with explicit start and end values, including during rapid taps.
-private struct SkipArrows: UIViewRepresentable {
-    var size: CGFloat
-    var trigger: Int
-    var still: Bool
-
-    final class ArrowsView: UIView {
-        private var arrows: [CAShapeLayer] = []
-        private var side: CGFloat = 0
-        var lastTrigger = 0
-
-        func configure(size: CGFloat) {
-            guard side != size else { return }
-            side = size
-            arrows.forEach { $0.removeFromSuperlayer() }
-            arrows = (0..<3).map { _ in CAShapeLayer() }
-            let w = size * 0.86
-            let h = size
-            // Trim each vertex by the same distance and join the edges with
-            // tangent curves, like the rounded triangles in the system player.
-            let vertices = [CGPoint(x: 0, y: 0), CGPoint(x: w, y: h/2), CGPoint(x: 0, y: h)]
-            let trim = min(w, h) * 0.19
-            func towards(_ point: CGPoint, _ other: CGPoint) -> CGPoint {
-                let dx = other.x - point.x
-                let dy = other.y - point.y
-                let length = hypot(dx, dy)
-                return CGPoint(x: point.x + dx * trim / length, y: point.y + dy * trim / length)
-            }
-            let path = UIBezierPath()
-            for index in vertices.indices {
-                let vertex = vertices[index]
-                let entry = towards(vertex, vertices[(index + 2) % 3])
-                let exit = towards(vertex, vertices[(index + 1) % 3])
-                if index == 0 { path.move(to: entry) } else { path.addLine(to: entry) }
-                path.addQuadCurve(to: exit, controlPoint: vertex)
-            }
-            path.close()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            for (index, arrow) in arrows.enumerated() {
-                arrow.bounds = CGRect(x: 0, y: 0, width: w, height: h)
-                arrow.path = path.cgPath
-                arrow.fillColor = UIColor.white.cgColor
-                arrow.position = CGPoint(x: (index == 2 ? 1.5 : 0.5) * w, y: h/2)
-                arrow.opacity = index == 0 ? 0 : 1
-                arrow.transform = CATransform3DMakeScale(index == 0 ? 0 : 1, index == 0 ? 0 : 1, 1)
-                layer.addSublayer(arrow)
-            }
-            CATransaction.commit()
-        }
-
-        func boost() {
-            let w = side * 0.86
-            for (index, arrow) in arrows.enumerated() {
-                arrow.removeAnimation(forKey: "boost")
-                let slide = CABasicAnimation(keyPath: "position.x")
-                switch index {
-                case 0: // Grow from the leading edge.
-                    slide.fromValue = 0
-                    slide.toValue = 0.5 * w
-                case 1: // The existing leading arrow moves to the trailing slot.
-                    slide.fromValue = 0.5 * w
-                    slide.toValue = 1.5 * w
-                default: // Shrink toward the trailing edge.
-                    slide.fromValue = 1.5 * w
-                    slide.toValue = 2 * w
-                }
-                let scale = CABasicAnimation(keyPath: "transform.scale")
-                scale.fromValue = index == 0 ? 0 : 1
-                scale.toValue = index == 2 ? 0 : 1
-                var animations: [CAAnimation] = [slide, scale]
-                if index != 1 {
-                    let fade = CABasicAnimation(keyPath: "opacity")
-                    fade.fromValue = index == 0 ? 0 : 1
-                    fade.toValue = index == 0 ? 1 : 0
-                    animations.append(fade)
-                }
-                let group = CAAnimationGroup()
-                for animation in animations { animation.duration = 0.42 }
-                group.animations = animations
-                group.duration = 0.42
-                group.timingFunction = CAMediaTimingFunction(controlPoints: 0.18, 0.75, 0.25, 1)
-                arrow.add(group, forKey: "boost")
-            }
-
-            // The system icon briefly grows as the arrows settle into place.
-            // Animate the whole icon about its center after the main movement.
-            layer.removeAnimation(forKey: "settle")
-            let settle = CAKeyframeAnimation(keyPath: "transform.scale")
-            settle.values = [1, 1.06, 1]
-            settle.keyTimes = [0, 0.45, 1]
-            settle.timingFunctions = [
-                CAMediaTimingFunction(name: .easeOut),
-                CAMediaTimingFunction(name: .easeInEaseOut)
-            ]
-            settle.beginTime = layer.convertTime(CACurrentMediaTime(), from: nil) + 0.27
-            settle.duration = 0.28
-            settle.fillMode = .backwards
-            layer.add(settle, forKey: "settle")
-        }
-    }
-
-    func makeUIView(context: Context) -> ArrowsView {
-        let view = ArrowsView()
-        view.isUserInteractionEnabled = false
-        view.clipsToBounds = true
-        view.lastTrigger = trigger
-        view.configure(size: size)
-        return view
-    }
-
-    func updateUIView(_ view: ArrowsView, context: Context) {
-        view.configure(size: size)
-        guard view.lastTrigger != trigger else { return }
-        view.lastTrigger = trigger
-        if !still { view.boost() }
-    }
-}
-
-/// A line that doesn't fit glides past, over and over.
-struct Marquee<Content: View>: View {
-    @ViewBuilder var content: Content
-    @State private var space: CGFloat = 0
-    @State private var width: CGFloat = 0
-    @State private var settled = false
-    @Environment(\.accessibilityReduceMotion) private var still
-    private let gap: CGFloat = 44
-
-    var body: some View {
-        let wide = width > space + 1 && space > 0
-        let long = wide && settled
-        content
-            .lineLimit(1)
-            .hidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { space = $0 }
-            .overlay(alignment: .leading) {
-                HStack(spacing: gap) {
-                    content.fixedSize().onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                    if long { content.fixedSize().accessibilityHidden(true) }
-                }
-                .keyframeAnimator(initialValue: CGFloat(0), repeating: long && !still) { line, x in
-                    line.offset(x: x)
-                } keyframes: { _ in
-                    KeyframeTrack {
-                        LinearKeyframe(CGFloat(0), duration: 2)
-                        LinearKeyframe(-(width + gap), duration: max(1, (width + gap) / 32))
-                    }
-                }
-                .id(long ? width : 0)
-            }
-            .mask {
-                LinearGradient(stops: [.init(color: .black, location: wide ? 0.88 : 1), .init(color: wide ? .clear : .black, location: 1)], startPoint: .leading, endPoint: .trailing)
-            }
-            // Not before the name has slid into place.
-            .task {
-                try? await Task.sleep(for: .seconds(1))
-                settled = true
-            }
-    }
-}
-
-/// A song's name. Swiping it skips, and the next name slides in behind it.
-struct SongSwipe<Content: View>: View {
-    /// Whether a tap offers the song's playlist, album and artist.
-    var leads = false
-    /// Determines which changes need a slide.
-    var identity: (Track?) -> String = { $0?.videoId ?? "" }
-    @ViewBuilder var content: (Track?) -> Content
-    @Environment(Player.self) private var player
-    @Environment(\.accessibilityReduceMotion) private var still
-    @State private var displayed: Track?
-    @State private var outgoing: Track?
-    @State private var direction: CGFloat = 1
-    @State private var progress: CGFloat = 1
-    @State private var startOffset: CGFloat = 0
-    @State private var drag: CGFloat = 0
-    @State private var width: CGFloat = 0
-    @State private var motion: Task<Void, Never>?
-    @State private var release: Task<Void, Never>?
-
-    var body: some View {
-        // The hidden copy fixes the row's size. Sliding copies never affect layout.
-        content(displayed ?? player.track)
-            .hidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) {
-                ZStack(alignment: .leading) {
-                    if let outgoing {
-                        content(outgoing)
-                            .offset(x: startOffset * (1 - progress) - direction * width * progress)
-                            .opacity(1 - progress)
-                            .accessibilityHidden(true)
-                    }
-                    content(displayed ?? player.track)
-                        .offset(x: (direction * width + startOffset) * (1 - progress))
-                        .opacity(progress)
-                        .accessibilityHidden(leads)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .offset(x: drag)
-            }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .onAppear { displayed = player.track }
-            .onDisappear { motion?.cancel(); release?.cancel() }
-            .onChange(of: player.track) { _, new in
-                guard identity(displayed) != identity(new) else {
-                    displayed = new
-                    return
-                }
-                motion?.cancel()
-                release?.cancel()
-                var reset = Transaction(animation: nil)
-                reset.disablesAnimations = true
-                withTransaction(reset) {
-                    outgoing = displayed
-                    displayed = new
-                    direction = player.forward ? 1 : -1
-                    startOffset = drag
-                    drag = 0
-                    progress = 0
-                }
-                motion = Task { @MainActor in
-                    // Commit the initial positions before starting the animation.
-                    try? await Task.sleep(for: .milliseconds(50))
-                    guard !Task.isCancelled else { return }
-                    withAnimation(still ? .linear(duration: 0.01) : .timingCurve(0.22, 0.8, 0.25, 1, duration: 0.42)) {
-                        progress = 1
-                    }
-                }
-            }
-            .clipped()
-            .contentShape(.rect)
-            .overlay {
-                if leads, let track = player.track {
-                    Menu { GoTo(track: track, source: player.source) } label: { Color.clear.contentShape(.rect) }
-                        .menuOrder(.fixed)
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(track.title), \(track.artistLine)")
-                        .accessibilityIdentifier("song-name")
-                }
-            }
-            .highPriorityGesture(DragGesture(minimumDistance: 15).onChanged { value in
-                guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                drag = max(-width, min(width, value.translation.width))
-            }.onEnded { value in
-                let predicted = value.predictedEndTranslation.width
-                if abs(drag) > 0, predicted < -120 || predicted > 120 {
-                    if predicted < 0 { player.next() } else { player.back() }
-                    release?.cancel()
-                    release = Task { @MainActor in
-                        try? await Task.sleep(for: .seconds(1))
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.25)) { drag = 0 }
-                    }
-                } else {
-                    withAnimation(.easeOut(duration: 0.25)) { drag = 0 }
-                }
-            })
+            .onChange(of: down) { Touch.busy = $1 }
     }
 }
 
@@ -757,7 +541,7 @@ private struct Backdrop: View {
             guard plate.picture.image !== image else { return }
             let fade = CATransition()
             fade.type = .fade
-            fade.duration = 0.8
+            fade.duration = 0.3
             plate.picture.layer.add(fade, forKey: "fade")
             plate.picture.image = image
         }
@@ -785,8 +569,8 @@ private struct Bar: View {
             .fill(.white.opacity(0.22))
             .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(held == nil ? 0.62 : 1)).frame(width: width * full) }
             .clipShape(.capsule)
-            .frame(height: held == nil ? 7 : 14)
-            .scaleEffect(x: held == nil ? 1 : 1.03)
+            .frame(height: held == nil ? 7 : 16)
+            .scaleEffect(x: held == nil ? 1 : 1 + 15 / width)
             .animation(.spring(duration: 0.3, bounce: 0.2), value: held == nil)
             .frame(height: 30)
             .contentShape(.rect)
@@ -868,7 +652,7 @@ private struct VolumeRow: View {
     private let volume = Volume.shared
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image(systemName: "speaker.fill")
             Bar(value: volume.level, held: $held, moved: volume.set)
             Image(systemName: "speaker.wave.3.fill")
@@ -916,62 +700,85 @@ struct LyricsView: View {
     /// While the listener scrolls, the lyrics hold still and lose their blur.
     @State private var browsing = false
     @State private var dragging = false
-    @State private var scrollY: CGFloat = 0
-    @State private var dragBase: CGFloat = 0
+    @State private var scroll = ScrollPosition(edge: .top)
+    /// The first line of the last glide, and how far all glides together have gone.
+    @State private var pivot = 0
+    @State private var gone: CGFloat = 0
     @State private var places = Places()
     /// How far from the top the sung line rests.
-    private let rest: CGFloat = 60
+    private let rest: CGFloat = 57
+    /// The controls leave, and the blur returns, this long after the last touch.
+    private let patience = 4.0
 
     /// Where things are; nothing has to redraw when it changes.
     private final class Places {
-        /// Stable heights of the lyric rows.
+        /// Of the lines without their adlibs, which only the lit lines show.
         var heights: [Int: CGFloat] = [:]
-        var lastMove = Date.distantPast
+        var offset: CGFloat = 0
+        /// Where the last glide ends, unless the listener has scrolled since.
+        var target: CGFloat?
+        var lastGlide = Date.distantPast
         var browsingUntil = Date.distantPast
+        /// The page has to go to the sung line even if that hasn't changed.
+        var owed = true
     }
 
     var body: some View {
         if let lyrics {
-            Group {
-                if lyrics.synced {
-                    GeometryReader { geometry in
-                        lyricRows(lyrics)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .offset(y: -scrollY)
-                            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
-                            .clipped()
-                            .contentShape(.rect)
-                            .highPriorityGesture(DragGesture(minimumDistance: 8)
-                                .onChanged { value in
-                                    if !dragging {
-                                        dragging = true
-                                        dragBase = scrollY
-                                        withAnimation(.easeOut(duration: 0.2)) { browsing = true }
-                                    }
-                                    places.browsingUntil = .now + 4
-                                    let maximum = max(0, places.heights.values.reduce(0, +) + rest + 460 - geometry.size.height)
-                                    scrollY = min(maximum, max(0, dragBase - value.translation.height))
-                                    if value.translation.height > 0 { reveal() }
-                                }
-                                .onEnded { value in
-                                    let extra = value.predictedEndTranslation.height - value.translation.height
-                                    let maximum = max(0, places.heights.values.reduce(0, +) + rest + 460 - geometry.size.height)
-                                    withAnimation(.timingCurve(0.15, 0.7, 0.25, 1, duration: 0.55)) {
-                                        scrollY = min(maximum, max(0, scrollY - extra))
-                                    }
-                                    dragging = false
-                                    places.browsingUntil = .now + 8
-                                })
-                            .simultaneousGesture(TapGesture().onEnded { reveal() })
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    let first = Self.first(current, lyrics)
+                    ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
+                        let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
+                        // How many lines away from the light.
+                        let away = CGFloat(i < first ? first - i : i - (current ?? 0))
+                        let haze: CGFloat = active || browsing ? 0 : min(4, 0.9 + away * 0.4)
+                        let light: Animation = browsing ? .easeOut(duration: 0.2) : Glide.light
+                        Button {
+                            player.seek(to: line.start / 1000)
+                            places.browsingUntil = .distantPast
+                            places.owed = true
+                            reveal()
+                        } label: {
+                            LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
+                                     active: active, passed: i < first, dim: active || browsing ? 0.39 : 0.15) { places.heights[i] = $0 }
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!lyrics.synced)
+                        .animation(light) { $0.blur(radius: haze) }
+                        .modifier(Trailing(line: i, pivot: pivot, gone: gone))
                     }
-                } else {
-                    ScrollView { lyricRows(lyrics) }
+                    if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.top, rest)
+                // Room for the last line to reach its place.
+                .padding(.bottom, lyrics.synced ? 460 : 60)
+                .contentShape(.rect)
+                .onTapGesture(perform: reveal)
             }
+            .scrollPosition($scroll)
+            .scrollIndicators(.hidden)
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.1), .init(color: .black, location: 0.82), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
             .opacity(built > 0 ? 1 : 0)
             .animation(.easeOut(duration: 0.35), value: built > 0)
+            .onScrollPhaseChange { _, phase in
+                dragging = phase == .interacting
+                // Rolling on after the finger counts as scrolling still.
+                if dragging || phase == .decelerating { places.browsingUntil = .now + patience }
+                guard dragging else { return }
+                Touch.last = .now
+                places.target = nil
+                withAnimation(.easeOut(duration: 0.2)) { browsing = true }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { old, new in
+                places.offset = new
+                // Reading on puts the controls away, going back brings them.
+                guard dragging, abs(new - old) > 3 else { return }
+                if new < old { reveal() } else if controls, !voiceOver { withAnimation(Motion.controls) { controls = false } }
+            }
             .task {
                 await build(lyrics)
                 if lyrics.synced { await follow(lyrics) }
@@ -982,34 +789,6 @@ struct LyricsView: View {
         } else {
             ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Nobody has written down this song's words yet."))
         }
-    }
-
-    private func lyricRows(_ lyrics: Lyrics) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            let first = Self.first(current, lyrics)
-            ForEach(Array(lyrics.lines.prefix(built).enumerated()), id: \.offset) { i, line in
-                let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
-                Button {
-                    player.seek(to: line.start / 1000)
-                    places.browsingUntil = .distantPast
-                    reveal()
-                } label: {
-                    LineView(line: line, until: i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
-                             active: active, passed: i < first, dim: browsing ? 0.5 : 0.28) { places.heights[i] = $0 }
-                }
-                .buttonStyle(.plain)
-                .disabled(!lyrics.synced)
-                .blur(radius: active || browsing ? 0 : min(5, 1.2 + CGFloat(i < first ? first - i : i - (current ?? 0)) * 0.8))
-
-            }
-            if built >= lyrics.lines.count {
-                Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 32)
-        .padding(.top, rest)
-        .padding(.bottom, lyrics.synced ? 460 : 60)
     }
 
     /// Shows only when the words take a while; most are here sooner.
@@ -1024,17 +803,21 @@ struct LyricsView: View {
         }
     }
 
-    /// What can be seen first, once the new song's name has slid in, and the rest bit by bit.
+    /// What can be seen first, once the cover has landed, and the rest bit by bit.
     private func build(_ lyrics: Lyrics) async {
-        guard !Task.isCancelled else { return }
+        let early = 0.3 - Date.now.timeIntervalSince(player.changedAt)
+        if early > 0 { try? await Task.sleep(for: .seconds(early)) }
         if lyrics.synced { current = Self.line(at: player.position() * 1000, in: Self.starts(lyrics)) }
         built = min(lyrics.lines.count, (current ?? 0) + 8)
-        built = lyrics.lines.count
+        while built < lyrics.lines.count, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(80))
+            built = min(lyrics.lines.count, built + 5)
+        }
     }
 
     private func reveal() {
         Touch.last = .now
-        if !controls { withAnimation(.spring(duration: 0.4)) { controls = true } }
+        if !controls { withAnimation(Motion.controls) { controls = true } }
     }
 
     /// When each line comes up: a little ahead of its first word, so it is in
@@ -1057,23 +840,24 @@ struct LyricsView: View {
     private func follow(_ lyrics: Lyrics) async {
         let starts = Self.starts(lyrics)
         // The song may be well under way already.
-        var owed = true, first = true
+        var first = true
+        places.owed = true
         while !Task.isCancelled {
             let new = Self.line(at: player.position() * 1000, in: starts)
             if browsing, !dragging, places.browsingUntil < .now {
-                withAnimation(.easeOut(duration: 0.3)) { browsing = false }
-                owed = true
+                // The page stays where it was put until the next line.
+                withAnimation(.easeOut(duration: 0.2)) { browsing = false }
             }
             if browsing {
                 if new != current { withAnimation(Glide.curve) { current = new } }
-            } else if owed || new != current {
-                owed = !bring(new, of: lyrics, jump: first)
-                if !owed { first = false }
+            } else if places.owed || new != current {
+                places.owed = !bring(new, of: lyrics, jump: first)
+                if !places.owed { first = false }
             }
-            let resting = places.lastMove + Glide.length < .now
             // Not on top of a line change: one thing moves at a time.
-            if resting, controls, player.playing, !voiceOver, !Touch.busy, Touch.last + 5 < .now { withAnimation(.spring(duration: 0.4)) { controls = false } }
-            try? await Task.sleep(for: .milliseconds(50))
+            let resting = places.lastGlide + Glide.length < .now
+            if resting, controls, !dragging, player.playing, !voiceOver, !Touch.busy, Touch.last + patience < .now { withAnimation(Motion.controls) { controls = false } }
+            try? await Task.sleep(for: .milliseconds(25))
         }
     }
 
@@ -1082,43 +866,52 @@ struct LyricsView: View {
         let line = Self.first(new, lyrics)
         // Counted up rather than measured: during a glide the lines are still on their way.
         var target: CGFloat? = line < built ? 0 : nil
-        for i in 0..<line { target = places.heights[i].flatMap { height in target.map { $0 + height } } }
+        for i in 0..<line where !lyrics.lines[i].text.isEmpty { target = places.heights[i].flatMap { height in target.map { $0 + height } } }
         guard let target else {
             if new != current { withAnimation(Glide.curve) { current = new } }
             return false
         }
-        if jump {
-            var reset = Transaction(animation: nil)
-            reset.disablesAnimations = true
-            withTransaction(reset) {
-                current = new
-                scrollY = target
-            }
+        let distance = target - (places.target ?? places.offset)
+        if jump || still || abs(distance) >= 1000 {
+            current = new
+            scroll.scrollTo(y: target)
         } else {
-            let distance = target - scrollY
-            if abs(distance) > 1 { places.lastMove = .now }
-            // One curve for the page, the light and the adlibs' room, so nothing pulls against the rest.
-            if still || abs(distance) >= 1000 {
+            places.lastGlide = .now
+            // One curve for the page and the adlibs' room, so nothing pulls against the rest.
+            withAnimation(Glide.curve) {
                 current = new
-                scrollY = target
-            } else {
-                withAnimation(Glide.curve) {
-                    current = new
-                    scrollY = target
-                }
+                pivot = line
+                gone += distance
+                scroll.scrollTo(y: target)
             }
         }
+        places.target = target
         return true
     }
 }
 
-/// Timing shared by the scrolling position and lyric highlighting.
+/// One scroll to the next line: a spring of stiffness 100 and damping 18. The old
+/// line leaves first, the new one 0.05 s after it, and those below one after another.
 private enum Glide {
-    static let curve = Animation.timingCurve(0.20, 0.75, 0.25, 1, duration: 0.68)
-    static let length = 0.68
+    static let curve = Animation.spring(duration: 0.628, bounce: 0.1)
+    static let step = 0.05
+    /// The light goes over from line to line much quicker than the page moves.
+    static let light = Animation.linear(duration: 0.1)
+    static let length = 1.0
+}
 
-    static func delay(for line: Int, current: Int) -> Double {
-        min(0.15, Double(max(0, line - current)) * 0.025)
+/// Holds a line back from the page. Two shifts, equal and opposite: one goes with the
+/// page and cancels it, the other does the same later. At rest they add up to nothing.
+private struct Trailing: ViewModifier {
+    var line: Int
+    var pivot: Int
+    var gone: CGFloat
+
+    func body(content: Content) -> some View {
+        let late = line < pivot ? 0 : Glide.step * Double(min(12, line - pivot + 1))
+        content
+            .animation(Glide.curve) { $0.offset(y: gone) }
+            .animation(Glide.curve.delay(late)) { $0.offset(y: -gone) }
     }
 }
 
@@ -1129,7 +922,7 @@ private struct LineView: View {
     var active: Bool
     var passed: Bool
     var dim: Double
-    /// Reports the stable row height used to position the lyrics.
+    /// Told the height without the adlib.
     var measured: (CGFloat) -> Void
     @Environment(Player.self) private var player
     private static let gap: CGFloat = 26
@@ -1137,29 +930,28 @@ private struct LineView: View {
     var body: some View {
         TimelineView(.animation(paused: !active)) { context in
             // The words are one text whatever is being sung, so they can't move or wrap differently.
-            let now = active ? player.position(at: context.date) * 1000 : passed ? (line.end ?? until) : line.start - 1
+            let now = active ? player.position(at: context.date) * 1000 : passed ? .infinity : -.infinity
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
+                let singing = Singing(now: now, lit: active ? 1 : 0, dim: dim)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
-                    Self.text(line.text, line.words).textRenderer(singing)
+                    Self.text(line.text, line.words)
+                        .animation(Glide.light) { $0.textRenderer(singing) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
-                    if let adlib = line.background, active {
+                    if let adlib = line.background {
                         // There only while its line is lit, and without its brackets.
-                        Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) }).textRenderer(singing)
+                        Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) })
+                            .animation(Glide.light) { $0.textRenderer(singing) }
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
-                            .opacity(0.7)
-                            .transition(.opacity)
+                            .frame(height: active ? nil : 0, alignment: .top)
+                            .opacity(active ? 0.7 : 0)
                     }
                 }
                 .padding(.bottom, Self.gap)
             }
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-            if line.text.isEmpty { measured($0) }
         }
         .font(.system(size: 34, weight: .bold))
         .multilineTextAlignment(line.trailing ? .trailing : .leading)
@@ -1182,7 +974,7 @@ private struct LineView: View {
             }
         }
         .scaleEffect(breath, anchor: .leading)
-        .frame(height: 14 + Self.gap, alignment: .top)
+        .frame(height: active ? 14 + Self.gap : 0, alignment: .top)
         .opacity(active ? 1 : 0)
     }
 
@@ -1211,127 +1003,164 @@ private struct WordTime: TextAttribute {
 
 /// Draws a lyric line with its words filling from left to right as they are sung.
 private struct Singing: TextRenderer {
-    /// Playback times in milliseconds.
+    /// In milliseconds.
     var now: Double
-    var start: Double
-    var end: Double
+    /// 1 on the line being sung, 0 on the others.
     var lit: Double
     var dim: Double
 
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(lit, dim) }
-        set { lit = newValue.first; dim = newValue.second }
+        set { (lit, dim) = (newValue.first, newValue.second) }
     }
 
+    /// None at the sides: lines set to the right would move out by it.
     var displayPadding: EdgeInsets { EdgeInsets(top: 14, leading: 0, bottom: 14, trailing: 0) }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        // Map word timing to distance across the entire layout, including wrapped rows.
-        let rows = layout.map { Array($0) }
-        let runs = rows.flatMap { $0 }
-        let widths = runs.map { max(0, $0.typographicBounds.rect.width) }
-        let total = widths.reduce(0, +)
-        var distance: CGFloat = 0
-        var cursor: CGFloat = 0
-        let timed = runs.contains { $0[WordTime.self] != nil }
-        for (index, run) in runs.enumerated() {
-            let width = widths[index]
-            let fraction: Double
-            if let word = run[WordTime.self] {
-                fraction = min(1, max(0, (now - word.start) / max(1, word.end - word.start)))
-            } else if !timed {
-                fraction = min(1, max(0, (now - start) / max(1, end - start)))
-                distance = total * fraction
-                break
-            } else {
-                fraction = now >= end ? 1 : 0
-            }
-            if fraction > 0 { distance = cursor + width * fraction }
-            cursor += width
-        }
-        var traversed: CGFloat = 0
-        for row in rows {
-            for run in row {
-                var base = context
-                base.opacity = dim
-                base.draw(run)
-            }
-            guard lit > 0, let first = row.first, let last = row.last else { continue }
-            let box = first.typographicBounds.rect.union(last.typographicBounds.rect)
-            let rowWidth = row.reduce(CGFloat(0)) { $0 + max(0, $1.typographicBounds.rect.width) }
-            let amount = min(rowWidth, max(0, distance - traversed))
-            traversed += rowWidth
-            guard amount > 0 else { continue }
-            var white = context
-            white.opacity = lit
-            if amount < rowWidth {
-                let edge = box.minX + amount
-                let feather: CGFloat = min(14, amount)
-                white.clipToLayer { mask in
-                    mask.fill(Path(box.insetBy(dx: -4, dy: -8)),
-                              with: .linearGradient(Gradient(colors: [.black, .clear]),
-                                                    startPoint: CGPoint(x: edge - feather, y: 0),
-                                                    endPoint: CGPoint(x: edge + 1, y: 0)))
+        for line in layout {
+            for run in line {
+                let word = run[WordTime.self]
+                let length = word.map { max(1, $0.end - $0.start) } ?? 1
+                let sung = word.map { min(1, max(0, (now - $0.start) / length)) } ?? 1
+                var under = context
+                // Sung words sit a touch higher.
+                if word != nil { under.translateBy(x: 0, y: -2 * min(1, sung * 3) * lit) }
+                var over = under
+                under.opacity = dim
+                under.draw(run)
+                guard sung > 0, lit > 0 else { continue }
+                over.opacity = lit
+                // A long held word glows.
+                if length > 1200, sung < 1 { over.addFilter(.shadow(color: .white.opacity(0.6 * sin(sung * .pi)), radius: 8)) }
+                if sung < 1 {
+                    let box = run.typographicBounds.rect
+                    let soft = min(10, box.width * 0.5)
+                    let edge = box.minX + (box.width + soft) * sung
+                    over.clipToLayer { mask in
+                        mask.fill(Path(box.insetBy(dx: -12, dy: -12)),
+                                  with: .linearGradient(Gradient(colors: [.black, .clear]), startPoint: CGPoint(x: edge - soft, y: 0), endPoint: CGPoint(x: edge, y: 0)))
+                    }
                 }
+                over.draw(run)
             }
-            for run in row { white.draw(run) }
         }
     }
 }
 
 // MARK: - Queue
 
+/// One long list, as in Apple Music: what was played, the playing song, the modes and what
+/// comes next. The playing song itself is drawn by the player, which moves it along (`carried`).
 struct QueueView: View {
+    @Binding var carried: CGFloat
     @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
+    /// Where the playing song's row begins; 0 is its place at the top.
+    @State private var top: CGFloat = 0
+    /// Until the list is touched, everything is in its place.
+    @State private var touched = false
+    private static let song: CGFloat = 86
+    private static let modes: CGFloat = 116
+    private static let row: CGFloat = 57
 
     var body: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                mode("Shuffle", "shuffle", player.state.shuffle, player.toggleShuffle)
-                mode("Repeat", player.state.repeat == "one" ? "repeat.1" : "repeat", player.state.repeat != "off", player.cycleRepeat)
-                mode("AutoPlay", "infinity", player.state.autoplay, player.toggleAutoplay)
-            }
-            .padding(.horizontal, 32)
+        GeometryReader { whole in
+            let y = max(0, top + Self.song)
             ScrollViewReader { scroll in
-            List {
-                if !player.history.isEmpty {
-                    Section {
-                        ForEach(player.history.suffix(20)) { row($0) }
-                    } header: {
-                        Text("History").font(.headline).foregroundStyle(.white).textCase(nil).padding(.leading, 16)
+                list(height: whole.size.height)
+                    .mask {
+                        VStack(spacing: 0) {
+                            // Rows vanish under the modes once those stick to the top.
+                            Color.clear.frame(height: top <= -Self.song ? Self.modes : 0)
+                            LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                        }
                     }
-                    .listRowBackground(Color.clear)
-                }
-                Section {
-                    VStack(alignment: .leading) {
-                        Text("Continue Playing").font(.headline)
-                        if let from = player.upcoming.first?.source?.title { Text("From \(from)").font(.footnote).opacity(0.65) }
+                    .onScrollPhaseChange { _, phase in if phase == .interacting { touched = true } }
+                    // What played before waits above, a pull away.
+                    .onAppear { scroll.scrollTo("now", anchor: .top) }
+                    .onChange(of: player.queueIndex) {
+                        withAnimation(touched ? .default : nil) { scroll.scrollTo("now", anchor: .top) }
                     }
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 6, leading: 32, bottom: 4, trailing: 32))
-                    .id("next")
-                    ForEach(player.upcoming) { row($0, movable: true) }
-                        .onMove { from, to in if let first = from.first { player.move(first, to: to) } }
-                        .onDelete { $0.map { player.upcoming[$0] }.forEach(player.remove) }
-                }
-                .listRowBackground(Color.clear)
+                    .accessibilityIdentifier("queue")
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
-            // What played before waits above, a pull away.
-            .onAppear { scroll.scrollTo("next", anchor: .top) }
-            .accessibilityIdentifier("queue")
-            }
+            header
+                .frame(height: Self.modes, alignment: .top)
+                .offset(y: y)
+                .mask { Rectangle().frame(width: whole.size.width, height: whole.size.height).position(x: whole.size.width / 2, y: whole.size.height / 2) }
         }
+        .coordinateSpace(.named("queue"))
     }
 
-    private func mode(_ name: String, _ icon: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+    private func list(height: CGFloat) -> some View {
+        List {
+            Group {
+                if !player.history.isEmpty {
+                    Text("History").font(.headline).frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .leading)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: 32))
+                    ForEach(player.history.suffix(20)) { row($0) }
+                }
+                Color.clear.frame(height: Self.song)
+                    .listRowInsets(EdgeInsets())
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("queue")).minY } action: { move(to: $0) }
+                    .onDisappear { move(to: top < height / 2 ? -500 : height + 500) }
+                    .id("now")
+                    .accessibilityHidden(true)
+                Color.clear.frame(height: Self.modes).listRowInsets(EdgeInsets()).accessibilityHidden(true)
+                ForEach(player.upcoming) { row($0, movable: true) }
+                    .onMove { from, to in if let first = from.first { player.move(first, to: to) } }
+                    .onDelete { $0.map { player.upcoming[$0] }.forEach(player.remove) }
+            }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .listRowSpacing(0)
+        .environment(\.defaultMinListRowHeight, 1)
+        .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
+        // With few songs to come, the playing one could not reach the top.
+        .contentMargins(.bottom, max(30, height - Self.song - Self.modes - CGFloat(player.upcoming.count) * Self.row), for: .scrollContent)
+    }
+
+    private func move(to y: CGFloat) {
+        guard touched else { return }
+        top = y
+        carried = y
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                mode("Shuffle", player.state.shuffle, player.toggleShuffle) { Image(systemName: "shuffle") }
+                mode("Repeat", player.state.repeat != "off", player.cycleRepeat) { Image(systemName: player.state.repeat == "one" ? "repeat.1" : "repeat") }
+                mode("AutoPlay", player.state.autoplay, player.toggleAutoplay) { Image(systemName: "infinity") }
+                mode("Automix", library.mobile.playback.automix) {
+                    library.mobile.playback.automix.toggle()
+                    Task { await library.mobile.applyPlayback() }
+                } icon: {
+                    HStack(spacing: -5) {
+                        Circle().strokeBorder(lineWidth: 2).frame(width: 14, height: 14)
+                        Circle().frame(width: 14, height: 14)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Continue Playing").font(.headline)
+                if let from = player.upcoming.first?.source?.title { Text("From \(from)").font(.footnote).opacity(0.65) }
+            }
+            .lineLimit(1)
+        }
+        .padding(.top, 12)
+        .padding(.horizontal, 32)
+    }
+
+    private func mode(_ name: String, _ on: Bool, _ action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
-            Image(systemName: icon)
+            icon()
                 .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity, minHeight: 36)
-                .foregroundStyle(on ? .black : .white)
+                .frame(maxWidth: .infinity, minHeight: 39)
+                .foregroundStyle(on ? Color.black.opacity(0.65) : .white)
                 .background(.white.opacity(on ? 0.85 : 0.15), in: .capsule)
         }
         .accessibilityLabel(name)
@@ -1353,9 +1182,9 @@ struct QueueView: View {
                 Spacer(minLength: 0)
                 if movable { Image(systemName: "line.3.horizontal").opacity(0.5).accessibilityHidden(true) }
             }
+            .frame(height: Self.row)
             .contentShape(.rect)
         }
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 5, leading: 32, bottom: 5, trailing: 32))
+        .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: 32))
     }
 }

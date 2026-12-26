@@ -94,6 +94,7 @@ final class Router {
 
 struct RootView: View {
     @Environment(Router.self) private var router
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var router = router
@@ -108,7 +109,8 @@ struct RootView: View {
         .accessibilityHidden(router.playerUp)
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
-            MiniPlayer()
+            // Over dark covers the system would turn its words white, though the glass stays light.
+            MiniPlayer().environment(\.colorScheme, scheme)
         }
         .fullScreenCover(isPresented: Binding { router.playerUp } set: { if !$0 { router.hidePlayer() } }) {
             PlayerCard().presentationBackground(.clear)
@@ -207,19 +209,9 @@ struct MiniRow: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: router.showPlayer) {
-                HStack(spacing: 10) {
-                    Artwork(url: player.track?.thumbnail, size: 32, radius: 6).opacity(cover ? 1 : 0)
-                    VStack(alignment: .leading, spacing: 0) {
-                        SongSwipe { track in
-                            Text(track?.title ?? "Not Playing").font(.footnote.weight(.semibold))
-                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        SongSwipe(identity: { $0?.artistLine ?? "" }) { track in
-                            Text(track?.artistLine ?? "").font(.caption)
-                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    Artwork(url: player.track?.thumbnail, size: 30, radius: 6).opacity(cover ? 1 : 0)
+                    SongName(style: .mini)
                 }
                 .contentShape(.rect)
             }
@@ -228,10 +220,9 @@ struct MiniRow: View {
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
                 .font(.title3)
                 .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
-                .contentShape(.rect)
+                .buttonStyle(TransportStyle(side: 44, disc: 0))
             // Stays in its place beside Play and fades there as the bar gets short.
-            SkipButton(name: "Next", size: 15, action: player.next)
+            SkipButton(name: "Next", size: 14, side: 44, disc: 0, action: player.next)
                 .frame(width: 46, height: 44)
                 .animation(.easeOut(duration: 0.2)) { $0.opacity(inline ? 0 : 1) }
                 .frame(width: inline ? 0 : 46, alignment: .leading)

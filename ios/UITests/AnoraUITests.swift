@@ -144,6 +144,11 @@ final class AnoraUITests: XCTestCase {
             shot("8 Refused")
             refused.buttons["OK"].tap()
         }
+        // Now and then the simulator's sound device won't open, and no song starts.
+        for _ in 0..<3 where !element("mini-player").isEnabled {
+            app.buttons["track"].firstMatch.tap()
+            closeRefusal()
+        }
         shot("8 Mini player")
         element("mini-player").tap()
         XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
@@ -191,9 +196,9 @@ final class AnoraUITests: XCTestCase {
         element("queue").swipeDown()
         sleep(1)
         XCTAssert(playing.exists, "Scrolling the queue closed the player")
-        // By the song's name, above the queue.
-        drag(from: 0.17, to: 0.8)
-        XCTAssert(playing.waitForNonExistence(timeout: 5), "Pulling by the name didn't close the player")
+        // By the bar at the top: the song's name may have scrolled along with the queue.
+        drag(from: 0.085, to: 0.8)
+        XCTAssert(playing.waitForNonExistence(timeout: 5), "Pulling by the bar didn't close the player")
         element("mini-player").tap()
         XCTAssert(element("close-player").waitForExistence(timeout: 5))
         sleep(1)
