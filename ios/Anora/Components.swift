@@ -232,8 +232,10 @@ struct GoTo: View {
 }
 
 struct ExplicitBadge: View {
+    var font = Font.caption2
+
     var body: some View {
-        Image(systemName: "e.square.fill").font(.caption2).foregroundStyle(.secondary).accessibilityLabel("Explicit")
+        Image(systemName: "e.square.fill").font(font).foregroundStyle(.secondary).accessibilityLabel("Explicit")
     }
 }
 
@@ -256,12 +258,19 @@ struct TrackRow: View {
                 HStack(spacing: 12) {
                     if let number {
                         Group {
-                            if current { playingMark } else { Text("\(number)").foregroundStyle(.secondary) }
+                            if current { PlayingBars(moving: player.playing) } else { Text("\(number)").foregroundStyle(.secondary) }
                         }
                         .frame(width: 26)
                     } else {
                         Artwork(url: track.thumbnail, size: 48, radius: 6)
-                            .overlay { if current { playingMark.foregroundStyle(.white).shadow(radius: 3) } }
+                            .overlay {
+                                if current {
+                                    PlayingBars(moving: player.playing)
+                                        .foregroundStyle(.white)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .background(.black.opacity(0.5), in: .rect(cornerRadius: 6, style: .continuous))
+                                }
+                            }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
@@ -291,12 +300,36 @@ struct TrackRow: View {
         .sheet(item: $editing) { request in EditTrackView(track: request.track) }
         .accessibilityIdentifier("track")
     }
+}
 
-    private var playingMark: some View {
-        Image(systemName: "waveform")
-            .symbolEffect(.variableColor.iterative, isActive: player.playing)
-            .foregroundStyle(.accent)
-            .accessibilityLabel("Playing")
+/// Five bars that dance while the song plays and shrink to dots when it stops, as in Apple Music.
+private struct PlayingBars: View {
+    var moving: Bool
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    var body: some View {
+        TimelineView(.animation(paused: !moving || still)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 1.1) {
+                ForEach(0..<5, id: \.self) { bar in
+                    Capsule()
+                        .frame(width: 2.33, height: moving ? height(bar, at: time) : 2.33)
+                        .animation(.easeOut(duration: 0.12), value: moving)
+                }
+            }
+        }
+        .frame(height: 13)
+        .accessibilityElement()
+        .accessibilityLabel("Playing")
+    }
+
+    /// Two waves of different length, so no bar seems to repeat itself.
+    // shortcut: the bars don't follow the sound, until the player hands out its loudness.
+    private func height(_ bar: Int, at time: Double) -> CGFloat {
+        let place = Double(bar)
+        let quick = 2.6 * sin(time * 9.1 + place * 2.3)
+        let slow = 1.8 * sin(time * 5.7 + place * 4.1)
+        return CGFloat(8.3 + quick + slow)
     }
 }
 

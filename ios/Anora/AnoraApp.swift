@@ -59,6 +59,7 @@ final class Router {
     private(set) var nowPlaying = false
     private(set) var playerUp = false
     @ObservationIgnored weak var mini: UIView?
+    @ObservationIgnored private weak var hidden: UIView?
 
     func showPlayer() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -68,7 +69,21 @@ final class Router {
 
     func hidePlayer() { nowPlaying = false }
 
-    func playerFolded() { if !nowPlaying { still { playerUp = false } } }
+    func playerFolded() {
+        guard !nowPlaying else { return }
+        hidden?.alpha = 1
+        still { playerUp = false }
+    }
+
+    /// Takes the mini player's glass away while the card stands in for it:
+    /// the card dips below that place on its way down, and would bare an empty bar.
+    func hideMini() {
+        guard var bar: UIView = mini else { return }
+        let height = bar.bounds.height
+        while let around = bar.superview, around.bounds.height < height + 24 { bar = around }
+        bar.alpha = 0
+        hidden = bar
+    }
 
     /// The card brings its own animation, so the system's stays out of it.
     private func still(_ change: () -> Void) {

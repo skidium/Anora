@@ -15,7 +15,7 @@ import UIKit
 private enum Motion {
     /// The card between the mini player and the screen.
     static let card = Animation.spring(duration: 0.35, bounce: 0)
-    /// The way down for a flung card, which keeps the finger's speed. `speed` is in ways per second.
+    /// The way down, a little below the mini player's place and back up to it. `speed`, in ways per second, is the finger's if it flung the card.
     static func fall(_ speed: Double) -> Animation { .interpolatingSpring(duration: 0.34, bounce: 0.2, initialVelocity: speed) }
     /// The cover between its big and its small place, and all that goes with it.
     static let panel = Animation.spring(duration: 0.3, bounce: 0)
@@ -53,7 +53,7 @@ struct PlayerCard: View {
     @Environment(Router.self) private var router
     @State private var folded = true
     @State private var pull: CGFloat = 0
-    /// Lying at the mini player's height. Apart from `folded`, because a flung card bounces only up and down.
+    /// Lying at the mini player's height. Apart from `folded`, because the card bounces only up and down.
     @State private var down = true
     /// How fast the finger let go, if it flung the card.
     @State private var flung: CGFloat = 0
@@ -78,9 +78,12 @@ struct PlayerCard: View {
                         .accessibilityHidden(true)
                 }
                 .frame(width: folded ? mini.width : full.width, height: folded ? mini.height : full.height, alignment: .topLeading)
-                // Under the finished backdrop, glass would only cost work.
-                .background { Rectangle().fill(.ultraThinMaterial).animation(folded ? nil : glassGone) { $0.opacity(folded ? 1 : 0) } }
                 .clipShape(.rect(cornerRadius: folded ? mini.height / 2 : corner, style: .continuous))
+                // The mini player's own glass. Under the finished backdrop it would only cost work.
+                .background {
+                    Color.clear.glassEffect(.regular, in: .rect(cornerRadius: folded ? mini.height / 2 : corner, style: .continuous))
+                        .animation(folded ? nil : glassGone) { $0.opacity(folded ? 1 : 0) }
+                }
                 .contentShape(.rect)
                 .gesture(PullDown { pan in follow(pan, height: full.height) })
                 .offset(x: folded ? mini.minX : 0)
@@ -91,16 +94,17 @@ struct PlayerCard: View {
             .onChange(of: router.nowPlaying) { _, open in
                 guard !open else { return }
                 withAnimation(Motion.card) { folded = true }
-                withAnimation(flung > 0 ? Motion.fall(flung / max(1, mini.minY - pull)) : Motion.card) { down = true }
+                withAnimation(Motion.fall(flung / max(1, mini.minY - pull))) { down = true }
                 Task { @MainActor in
                     // By now it lies on the mini player to the pixel.
-                    try? await Task.sleep(for: .milliseconds(520))
+                    try? await Task.sleep(for: .milliseconds(620))
                     router.playerFolded()
                 }
             }
         }
         .task {
             Touch.busy = false
+            router.hideMini()
             withAnimation(Motion.card) {
                 folded = false
                 down = false
@@ -208,6 +212,8 @@ struct NowPlayingView: View {
     @State private var carried: CGFloat = 0
     @State private var editing: TrackEditRequest?
     private let margin: CGFloat = 32
+    /// What the big title takes from the stage, below the cover.
+    private let titleRoom: CGFloat = 89
 
     var body: some View {
         content.sheet(item: $editing) { request in EditTrackView(track: request.track) }
@@ -217,7 +223,7 @@ struct NowPlayingView: View {
         let away = !controls && panel == .lyrics
         return VStack(spacing: 0) {
             Button(action: router.hidePlayer) {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 60, height: 5).padding(.top, 6).frame(maxWidth: .infinity, minHeight: 28, alignment: .top).contentShape(.rect)
+                Capsule().fill(.white.opacity(0.32)).frame(width: 60, height: 4).padding(.top, 7).frame(maxWidth: .infinity, minHeight: 28, alignment: .top).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .modifier(Unfold(folded: folded))
@@ -227,10 +233,10 @@ struct NowPlayingView: View {
                 GeometryReader { stage($0.size) }
                 // The rows leave by different ways, so they close up on each other.
                 VStack(spacing: 0) {
-                    Scrubber().offset(y: away ? 224 : 0)
-                    transport.padding(.top, 26.5).offset(y: away ? 180 : 0)
-                    VolumeRow().padding(.horizontal, 10).padding(.top, 37).offset(y: away ? 132 : 0)
-                    bottom.padding(.top, 9).offset(y: away ? 42 : 0)
+                    Scrubber().padding(.horizontal, 8).offset(y: away ? 224 : 0)
+                    transport.padding(.top, 26.17).offset(y: away ? 180 : 0)
+                    VolumeRow().padding(.horizontal, 8).padding(.top, 39.17).offset(y: away ? 132 : 0)
+                    bottom.padding(.top, 16.5).offset(y: away ? 42 : 0)
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 19)
@@ -253,9 +259,9 @@ struct NowPlayingView: View {
     /// and whatever comes or goes meanwhile hangs from its lower edge.
     private func stage(_ size: CGSize) -> some View {
         let compact = panel != .none
-        let big = max(100, min(size.width - 48, size.height - 72)) * (player.playing ? 1 : 0.73)
+        let big = max(100, min(size.width - 48, size.height - titleRoom)) * (player.playing ? 1 : 0.73)
         // From the small cover's lower edge to the big one's.
-        let fall = (size.height - 72) / 2 + big / 2 - 76.5
+        let fall = (size.height - titleRoom) / 2 + big / 2 - 76.5
         let shift = panel == .queue ? carried : 0
         return ZStack {
             if compact { panels(fall) }
@@ -315,7 +321,7 @@ struct NowPlayingView: View {
         let shape = RoundedRectangle(cornerRadius: compact || folded ? 6 : 10, style: .continuous)
         let x = folded ? 31 : compact ? margin + 36 : size.width / 2
         // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
-        let y = folded ? mini / 2 - insets.top - 28 : compact ? 40.5 : (size.height - 72) / 2
+        let y = folded ? mini / 2 - insets.top - 28 : compact ? 40.5 : (size.height - titleRoom) / 2
         return Button { if compact { show(.none) } } label: {
             Cover(url: player.track?.thumbnail)
                 .frame(width: side, height: side)
@@ -354,8 +360,8 @@ struct NowPlayingView: View {
                     withAnimation { library.toggle(track) }
                 }
                 .contentTransition(.symbolEffect(.replace))
-                .modifier(RoundButton())
-                Menu { TrackMenu(track: track, edit: { editing = TrackEditRequest(track: track) }) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton()) }.buttonStyle(.plain)
+                .modifier(RoundButton(bare: large))
+                Menu { TrackMenu(track: track, edit: { editing = TrackEditRequest(track: track) }) } label: { Label("More", systemImage: "ellipsis").modifier(RoundButton(bare: large)) }.buttonStyle(.plain)
             }
         }
     }
@@ -377,20 +383,20 @@ struct NowPlayingView: View {
 
     private var bottom: some View {
         HStack(alignment: .top, spacing: 0) {
-            toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", .lyrics).frame(maxWidth: .infinity)
+            toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", 20.5, .lyrics).frame(maxWidth: .infinity)
             VStack(spacing: 0) {
                 Image(systemName: player.output?.icon ?? "airplay.audio")
-                    .font(.system(size: 20))
+                    .font(.system(size: 20.3))
                     .frame(width: 44, height: 40)
                     // The system's own button does the work, unseen.
                     .overlay { RoutePicker() }
                 Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1).padding(.top, 6)
             }
-            .opacity(0.65)
+            .opacity(0.62)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("AirPlay")
-            toggle("Queue", "list.bullet", .queue)
+            toggle("Queue", "list.bullet", 21, .queue)
                 .overlay(alignment: .topTrailing) {
                     if panel != .queue, let mode = player.state.shuffle ? "shuffle" : player.state.repeat == "one" ? "repeat.1" : player.state.repeat == "all" ? "repeat" : nil {
                         Image(systemName: mode).font(.system(size: 9, weight: .bold)).padding(4).background(.white.opacity(0.2), in: .circle)
@@ -403,15 +409,15 @@ struct NowPlayingView: View {
     }
 
     /// Lit up, the icon is cut out of a pale disc.
-    private func toggle(_ name: String, _ icon: String, _ which: Panel) -> some View {
+    private func toggle(_ name: String, _ icon: String, _ size: CGFloat, _ which: Panel) -> some View {
         let on = panel == which
         return Button { show(which) } label: {
             ZStack {
                 Circle().frame(width: 34, height: 34).opacity(on ? 1 : 0)
-                Image(systemName: icon).font(.system(size: 19)).scaleEffect(on ? 0.85 : 1).blendMode(on ? .destinationOut : .normal)
+                Image(systemName: icon).font(.system(size: size)).scaleEffect(on ? 0.85 : 1).blendMode(on ? .destinationOut : .normal)
             }
             .compositingGroup()
-            .opacity(0.65)
+            .opacity(on ? 0.65 : 0.5)
             .frame(width: 44, height: 40)
             .contentShape(.rect)
         }
@@ -421,8 +427,11 @@ struct NowPlayingView: View {
 }
 
 private struct RoundButton: ViewModifier {
+    /// Beside the big title the icons are larger, without a disc.
+    var bare: Bool
+
     func body(content: Content) -> some View {
-        content.labelStyle(.iconOnly).font(.system(size: 16, weight: .semibold)).frame(width: 32, height: 32).background(.white.opacity(0.12), in: .circle)
+        content.labelStyle(.iconOnly).font(.system(size: bare ? 20.7 : 16, weight: .semibold)).frame(width: 32, height: 32).background(.white.opacity(bare ? 0 : 0.12), in: .circle).contentShape(.circle)
     }
 }
 
@@ -555,6 +564,7 @@ private struct Backdrop: View {
 private struct Bar: View {
     /// 0 to 1.
     var value: Double
+    var light = 0.62
     @Binding var held: Double?
     var moved: @MainActor (Double) -> Void = { _ in }
     var released: @MainActor (Double) -> Void = { _ in }
@@ -567,7 +577,7 @@ private struct Bar: View {
         let full = min(1, max(0, held ?? value))
         Capsule()
             .fill(.white.opacity(0.22))
-            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(held == nil ? 0.62 : 1)).frame(width: width * full) }
+            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(held == nil ? light : 1)).frame(width: width * full) }
             .clipShape(.capsule)
             .frame(height: held == nil ? 7 : 16)
             .scaleEffect(x: held == nil ? 1 : 1 + 15 / width)
@@ -601,7 +611,7 @@ private struct Scrubber: View {
             let duration = max(player.duration, 1)
             let position = held.map { $0 * duration } ?? player.position(at: context.date)
             VStack(spacing: 0) {
-                Bar(value: position / duration, held: $held, released: { player.seek(to: $0 * duration) })
+                Bar(value: position / duration, light: 0.53, held: $held, released: { player.seek(to: $0 * duration) })
                 HStack {
                     Text(time(position))
                     Spacer()
@@ -609,7 +619,8 @@ private struct Scrubber: View {
                 }
                 .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
-                .opacity(held == nil ? 0.45 : 0.9)
+                .opacity(held == nil ? 0.3 : 0.9)
+                .padding(.top, -0.67)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Position")
@@ -650,15 +661,15 @@ private final class Volume {
 private struct VolumeRow: View {
     @State private var held: Double?
     private let volume = Volume.shared
+    private var icons: Color { .white.opacity(held == nil ? 0.5 : 1) }
 
     var body: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "speaker.fill")
+        HStack(spacing: 11) {
+            Image(systemName: "speaker.fill").foregroundStyle(icons)
             Bar(value: volume.level, held: $held, moved: volume.set)
-            Image(systemName: "speaker.wave.3.fill")
+            Image(systemName: "speaker.wave.3.fill").foregroundStyle(icons)
         }
-        .font(.system(size: 12))
-        .foregroundStyle(.white.opacity(held == nil ? 0.62 : 1))
+        .font(.system(size: 14.2))
         .background { SystemVolume().frame(width: 200, height: 30).opacity(0.011).allowsHitTesting(false).accessibilityHidden(true) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Volume")

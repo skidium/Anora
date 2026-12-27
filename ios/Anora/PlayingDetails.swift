@@ -25,19 +25,19 @@ struct SongName: View {
     private var large: Bool { style == .large }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: large ? -1.5 : 0) {
+        VStack(alignment: .leading, spacing: large ? 0.17 : 0) {
             ReelRow(turn: titles.turn, at: titles.at, items: titles.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: large ? 4 : 5) {
                         Text(track?.title ?? "Not Playing").font(titleFont)
-                        if style != .mini, track?.explicit == true { ExplicitBadge() }
+                        if style != .mini, track?.explicit == true { ExplicitBadge(font: large ? .system(size: 16.3) : .caption2) }
                     }
                 }
                 .id(track?.title)
             }
             ReelRow(turn: artists.turn, at: artists.at, items: artists.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
-                    Text(track?.artistLine ?? " ").font(artistFont).opacity(style == .mini ? 1 : 0.6)
+                    Text(track?.artistLine ?? " ").font(artistFont).opacity(style == .mini ? 1 : large ? 0.54 : 0.6)
                 }
                 .id(track?.artistLine)
             }
