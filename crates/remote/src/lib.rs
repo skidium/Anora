@@ -259,8 +259,6 @@ fn knock(doors: impl Iterator<Item = SocketAddr>, wait: Duration) -> Vec<Found> 
         let Ok((n, address)) = socket.recv_from(&mut buf) else { continue };
         if let Ok(Answer { anora }) = serde_json::from_slice(&buf[..n])
             && !found.iter().any(|f| f.id == anora.id)
-            // A computer can answer from an address that takes no connections.
-            && TcpStream::connect_timeout(&address, Duration::from_millis(400)).is_ok()
         {
             found.push(Found { id: anora.id, name: anora.name, address });
         }
