@@ -2,7 +2,7 @@ import SwiftUI
 
 // Every number here is fitted to frames of the Apple Music recordings.
 
-/// The playing song's name, and its artist and album. Under a finger they move
+/// The playing song's name and its artist. Under a finger they move
 /// along, with the neighbouring song right behind them. A line that stays the same stays put.
 struct SongName: View {
     enum Style { case large, compact, mini }
@@ -37,9 +37,9 @@ struct SongName: View {
             }
             ReelRow(turn: artists.turn, at: artists.at, items: artists.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
-                    Text(track.map(line) ?? " ").font(artistFont).opacity(style == .mini ? 1 : 0.44)
+                    Text(track?.artistLine ?? " ").font(artistFont).opacity(style == .mini ? 1 : 0.44)
                 }
-                .id(track.map(line))
+                .id(track?.artistLine)
             }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max(1, $0) }
@@ -50,7 +50,7 @@ struct SongName: View {
                 Menu { GoTo(track: track, source: player.source) } label: { Color.clear.contentShape(.rect) }
                     .menuOrder(.fixed)
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(track.title), \(line(track))")
+                    .accessibilityLabel("\(track.title), \(track.artistLine)")
                     .accessibilityIdentifier("song-name")
             }
         }
@@ -98,11 +98,6 @@ struct SongName: View {
         .padding(.vertical, -4)
     }
 
-    private func line(_ track: Track) -> String {
-        guard let album = track.album?.name, !album.isEmpty else { return track.artistLine }
-        return track.artistLine.isEmpty ? album : "\(track.artistLine) · \(album)"
-    }
-
     // MARK: Changing songs
 
     private func changed(to new: Track?) {
@@ -130,7 +125,7 @@ struct SongName: View {
     }
 
     private func slide(to track: Track, by step: Int) {
-        let sameArtist = artists.track.map(line) == line(track)
+        let sameArtist = artists.track?.artistLine == track.artistLine
         titles.put(track, at: step)
         if sameArtist { artists.refresh(track) } else { artists.put(track, at: step) }
         withAnimation(still ? nil : Self.slide) {
@@ -160,7 +155,7 @@ struct SongName: View {
         }
         titles.put(next, at: step)
         titles.pull(x / span)
-        if artists.track.map(line) == line(next) {
+        if artists.track?.artistLine == next.artistLine {
             artists.pull(0)
         } else {
             artists.put(next, at: step)
