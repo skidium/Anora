@@ -164,6 +164,7 @@ impl PlayerState {
         self.index = if from.index < from.queue.len() as isize { from.index.max(-1) } else { -1 };
         (self.shuffle, self.repeat, self.autoplay) = (from.shuffle, from.repeat, from.autoplay);
         self.canonical = None;
+        self.now_playing = self.current().map(|e| NowPlaying::from_track(&e.track));
     }
 
     pub fn current(&self) -> Option<&QueueEntry> {
@@ -521,6 +522,7 @@ mod tests {
         let now = &other.current().unwrap().track;
         assert_eq!((now.video_id.as_str(), &now.local_path), ("b", &None));
         assert!(now.thumbnail.as_ref().unwrap().starts_with("https:"));
+        assert_eq!(other.now_playing.unwrap().title, "Song b");
         p.index = 0;
         assert!(p.hand_over(0.0, true).is_none());
     }
