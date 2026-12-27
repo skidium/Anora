@@ -21,3 +21,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 state = { path = "../state" }
 storage = { path = "../storage" }
+
+# The versions cpal uses: it reads the same `ndk-context`.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+ndk-context = "0.1.1"

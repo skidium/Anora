@@ -3,6 +3,8 @@
 //! Commands block, so the app calls them off its main thread.
 
 mod accounts;
+#[cfg(target_os = "android")]
+mod android;
 mod player;
 
 use std::ffi::{CStr, CString, c_char};
