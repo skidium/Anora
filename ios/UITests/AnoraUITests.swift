@@ -190,6 +190,12 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
         sleep(2)
         shot("9 Now Playing")
+        // Past both ends of the volume, for the film.
+        for x in [0.99, 0.01] {
+            element("volume").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: element("volume").coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.6)
+            sleep(1)
+        }
         let playing = element("play-pause")
         drag(from: 0.35, to: 0.5)
         XCTAssert(playing.exists, "A short pull closed the player")
@@ -224,8 +230,17 @@ final class AnoraUITests: XCTestCase {
         shot("10 Lyrics")
         sleep(16)
         shot("10 Lyrics later")
-        // While a song plays the controls have left by now; a tap brings them back.
-        if !app.buttons["Queue"].exists { element("lyrics").tap() }
+        // While a song plays the controls have left by now; a tap between two lines brings them back.
+        if !app.buttons["Queue"].exists {
+            let line = element("lyrics").buttons.allElementsBoundByIndex.first { (0.3...0.7).contains($0.frame.maxY / app.frame.height) }
+            if let line {
+                line.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1)).withOffset(CGVector(dx: 0, dy: -10)).tap()
+            } else {
+                element("lyrics").tap()
+            }
+            XCTAssert(app.buttons["Queue"].firstMatch.waitForExistence(timeout: 3), "A tap between the lyrics didn't bring the controls")
+            shot("10 Lyrics, controls back")
+        }
         app.buttons["Queue"].firstMatch.tap()
         sleep(2)
         shot("11 Queue")

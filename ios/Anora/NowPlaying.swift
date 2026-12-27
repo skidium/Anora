@@ -64,8 +64,9 @@ struct PlayerCard: View {
             let full = CGSize(width: safe.size.width + insets.leading + insets.trailing, height: safe.size.height + insets.top + insets.bottom)
             let mini = router.miniFrame(in: full)
             let miniGone = Animation.linear(duration: 0.1).delay(0.065), glassGone = Animation.linear(duration: 0.1).delay(0.35)
-            // A little less round than the screen, 47 on iPhone 14 and 55 or more on those with the island: any rounder bares the page behind in the corners.
-            let corner = insets.top >= 59 ? 53 : insets.top >= 47 ? 41 : insets.top > 30 ? 38 : min(40, pull * 2)
+            // Open it is square, as the screen's own corners cut it. Pulled down, its upper corners round off.
+            let upper = folded ? mini.height / 2 : min(40, pull * 2), lower = folded ? mini.height / 2 : 0
+            let shape = UnevenRoundedRectangle(topLeadingRadius: upper, bottomLeadingRadius: lower, bottomTrailingRadius: lower, topTrailingRadius: upper, style: .continuous)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(folded ? 0 : 0.35 * max(0, 1 - pull / full.height))
                 ZStack(alignment: .topLeading) {
@@ -78,10 +79,10 @@ struct PlayerCard: View {
                         .accessibilityHidden(true)
                 }
                 .frame(width: folded ? mini.width : full.width, height: folded ? mini.height : full.height, alignment: .topLeading)
-                .clipShape(.rect(cornerRadius: folded ? mini.height / 2 : corner, style: .continuous))
+                .clipShape(shape)
                 // The mini player's own glass. Under the finished backdrop it would only cost work.
                 .background {
-                    Color.clear.glassEffect(.regular, in: .rect(cornerRadius: folded ? mini.height / 2 : corner, style: .continuous))
+                    Color.clear.glassEffect(.regular, in: shape)
                         .animation(folded ? nil : glassGone) { $0.opacity(folded ? 1 : 0) }
                 }
                 .contentShape(.rect)
@@ -194,6 +195,11 @@ private struct PlayerLayout: Layout {
     }
 }
 
+/// Adds its white to the backdrop as light, so everything dim takes on the backdrop's colour.
+private struct Light: ViewModifier {
+    func body(content: Content) -> some View { content.compositingGroup().blendMode(.plusLighter) }
+}
+
 struct NowPlayingView: View {
     private enum Panel { case none, lyrics, queue }
 
@@ -223,10 +229,11 @@ struct NowPlayingView: View {
         let away = !controls && panel == .lyrics
         return VStack(spacing: 0) {
             Button(action: router.hidePlayer) {
-                Capsule().fill(.white.opacity(0.32)).frame(width: 60, height: 4).padding(.top, 7).frame(maxWidth: .infinity, minHeight: 28, alignment: .top).contentShape(.rect)
+                Capsule().fill(.white.opacity(0.27)).frame(width: 60, height: 4).padding(.top, 7).frame(maxWidth: .infinity, minHeight: 28, alignment: .top).contentShape(.rect)
             }
             .buttonStyle(.plain)
             .modifier(Unfold(folded: folded))
+            .modifier(Light())
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
             PlayerLayout(shown: away ? 0 : 1) {
@@ -242,6 +249,7 @@ struct NowPlayingView: View {
                 .padding(.top, 19)
                 .animation(away ? Motion.controlsFade : Motion.controls) { $0.opacity(away ? 0 : 1) }
                 .modifier(Unfold(folded: folded))
+                .modifier(Light())
                 .allowsHitTesting(!away)
                 .accessibilityHidden(away)
             }
@@ -263,6 +271,8 @@ struct NowPlayingView: View {
         // From the small cover's lower edge to the big one's.
         let fall = (size.height - titleRoom) / 2 + big / 2 - 76.5
         let shift = panel == .queue ? carried : 0
+        // Carried off by the queue, the song goes under the edges of the stage.
+        let edges = Rectangle().padding(.horizontal, -60).padding(.vertical, shift == 0 ? -400 : 0)
         return ZStack {
             if compact { panels(fall) }
 
@@ -284,12 +294,13 @@ struct NowPlayingView: View {
                         .modifier(Unfold(folded: folded))
                         .transition(hanging(-fall))
                 }
-
-                cover(size, big)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .offset(y: shift)
-            // Carried off by the queue, it goes under the edges of the stage.
-            .mask { Rectangle().padding(.horizontal, -60).padding(.vertical, shift == 0 ? -400 : 0) }
+            .mask { edges }
+            .modifier(Light())
+
+            cover(size, big).offset(y: shift).mask { edges }
         }
     }
 
@@ -372,7 +383,7 @@ struct NowPlayingView: View {
         HStack(spacing: 39) {
             SkipButton(name: "Back", back: true, action: player.back)
             Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill", action: player.toggle)
-                .font(.system(size: 44))
+                .font(.system(size: 49))
                 .contentTransition(.symbolEffect(.replace.downUp))
                 .accessibilityIdentifier("play-pause")
             SkipButton(name: "Next", action: player.next).accessibilityIdentifier("next-song")
@@ -383,20 +394,20 @@ struct NowPlayingView: View {
 
     private var bottom: some View {
         HStack(alignment: .top, spacing: 0) {
-            toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", 20.5, .lyrics).frame(maxWidth: .infinity)
+            toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", 20, .lyrics).frame(maxWidth: .infinity)
             VStack(spacing: 0) {
                 Image(systemName: player.output?.icon ?? "airplay.audio")
-                    .font(.system(size: 20.3))
+                    .font(.system(size: 20, weight: .medium))
                     .frame(width: 44, height: 40)
                     // The system's own button does the work, unseen.
                     .overlay { RoutePicker() }
                 Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1).padding(.top, 6)
             }
-            .opacity(0.62)
+            .opacity(0.55)
             .frame(maxWidth: .infinity)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("AirPlay")
-            toggle("Queue", "list.bullet", 21, .queue)
+            toggle("Queue", "list.bullet", 20.5, .queue)
                 .overlay(alignment: .topTrailing) {
                     if panel != .queue, let mode = player.state.shuffle ? "shuffle" : player.state.repeat == "one" ? "repeat.1" : player.state.repeat == "all" ? "repeat" : nil {
                         Image(systemName: mode).font(.system(size: 9, weight: .bold)).padding(4).background(.white.opacity(0.2), in: .circle)
@@ -414,10 +425,10 @@ struct NowPlayingView: View {
         return Button { show(which) } label: {
             ZStack {
                 Circle().frame(width: 34, height: 34).opacity(on ? 1 : 0)
-                Image(systemName: icon).font(.system(size: size)).scaleEffect(on ? 0.85 : 1).blendMode(on ? .destinationOut : .normal)
+                Image(systemName: icon).font(.system(size: size, weight: .semibold)).scaleEffect(on ? 0.85 : 1).blendMode(on ? .destinationOut : .normal)
             }
             .compositingGroup()
-            .opacity(on ? 0.65 : 0.5)
+            .opacity(on ? 0.65 : 0.44)
             .frame(width: 44, height: 40)
             .contentShape(.rect)
         }
@@ -431,7 +442,7 @@ private struct RoundButton: ViewModifier {
     var bare: Bool
 
     func body(content: Content) -> some View {
-        content.labelStyle(.iconOnly).font(.system(size: bare ? 20.7 : 16, weight: .semibold)).frame(width: 32, height: 32).background(.white.opacity(bare ? 0 : 0.12), in: .circle).contentShape(.circle)
+        content.labelStyle(.iconOnly).font(.system(size: bare ? 19.8 : 16, weight: .semibold)).frame(width: 32, height: 32).background(.white.opacity(bare ? 0 : 0.12), in: .circle).contentShape(.circle)
     }
 }
 
@@ -564,8 +575,12 @@ private struct Backdrop: View {
 private struct Bar: View {
     /// 0 to 1.
     var value: Double
-    var light = 0.62
+    var light = 0.44
+    /// How the light part gets to a new value. With one, a flick also carries it on.
+    var glide: Animation?
     @Binding var held: Double?
+    /// How hard it is pushed past an end, from -1 to 1.
+    var push: Binding<Double> = .constant(0)
     var moved: @MainActor (Double) -> Void = { _ in }
     var released: @MainActor (Double) -> Void = { _ in }
     @State private var start = 0.0
@@ -575,12 +590,17 @@ private struct Bar: View {
 
     var body: some View {
         let full = min(1, max(0, held ?? value))
+        let reach = Self.reach(held: held != nil, push: push.wrappedValue)
         Capsule()
-            .fill(.white.opacity(0.22))
-            .overlay(alignment: .leading) { Rectangle().fill(.white.opacity(held == nil ? light : 1)).frame(width: width * full) }
+            .fill(.white.opacity(0.175))
+            .overlay {
+                Rectangle().fill(.white.opacity(held == nil ? light : 1))
+                    .animation(held == nil ? glide : nil) { $0.scaleEffect(x: full, anchor: .leading) }
+            }
             .clipShape(.capsule)
-            .frame(height: held == nil ? 7 : 16)
-            .scaleEffect(x: held == nil ? 1 : 1 + 15 / width)
+            .frame(height: (held == nil ? 7 : 16) - 3.6 * abs(push.wrappedValue))
+            .padding(.leading, -reach.left)
+            .padding(.trailing, -reach.right)
             .animation(.spring(duration: 0.3, bounce: 0.2), value: held == nil)
             .frame(height: 30)
             .contentShape(.rect)
@@ -588,17 +608,31 @@ private struct Bar: View {
             .gesture(DragGesture(minimumDistance: 0).updating($touching) { _, state, _ in state = true }.onChanged { drag in
                 if held == nil { start = value }
                 Touch.busy = true
-                let new = min(1, max(0, start + drag.translation.width / width))
+                let raw = start + drag.translation.width / width
+                let new = min(1, max(0, raw))
                 held = new
+                let past = (raw - new) * width
+                push.wrappedValue = past / (abs(past) + 60)
                 if drag.translation.width != 0 { moved(new) }
+            }.onEnded { drag in
+                guard glide != nil, drag.translation.width != 0 else { return }
+                let last = min(1, max(0, start + drag.translation.width / width)), coast = min(1, max(0, start + drag.predictedEndTranslation.width / width))
+                if coast != last { moved(coast) }
             })
             .onChange(of: touching) {
                 guard !touching else { return }
                 Touch.busy = false
+                push.wrappedValue = 0
                 guard let last = held else { return }
                 if abs(last - start) > 0.0001 { released(last) }
                 held = nil
             }
+    }
+
+    /// How far its ends reach beyond their places. Pushed past an end it moves that way, thinner and longer.
+    static func reach(held: Bool, push: Double) -> (left: CGFloat, right: CGFloat) {
+        let swell = held ? 7.5 : 0
+        return (swell - (push < 0 ? 12.8 : 4.7) * push, swell + (push > 0 ? 12.8 : 4.7) * push)
     }
 }
 
@@ -611,16 +645,17 @@ private struct Scrubber: View {
             let duration = max(player.duration, 1)
             let position = held.map { $0 * duration } ?? player.position(at: context.date)
             VStack(spacing: 0) {
-                Bar(value: position / duration, light: 0.53, held: $held, released: { player.seek(to: $0 * duration) })
+                Bar(value: position / duration, light: 0.32, held: $held, released: { player.seek(to: $0 * duration) })
                 HStack {
                     Text(time(position))
                     Spacer()
                     Text("\u{2212}" + time(max(0, player.duration - position)))
                 }
-                .font(.system(size: 11.5, weight: .medium))
+                .font(.system(size: 12.3, weight: .medium))
                 .monospacedDigit()
-                .opacity(held == nil ? 0.3 : 0.9)
-                .padding(.top, -0.67)
+                .opacity(held == nil ? 0.24 : 0.9)
+                .padding(.top, -1.15)
+                .padding(.bottom, -0.48)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Position")
@@ -635,18 +670,44 @@ private struct Scrubber: View {
 }
 
 /// The phone's volume. Apps may only change it through the system's own
-/// slider, so that one sits unseen behind ours and is moved along.
+/// slider, so that one sits unseen behind the app and is moved along.
 @MainActor @Observable
 private final class Volume {
     static let shared = Volume()
     private(set) var level = Double(AVAudioSession.sharedInstance().outputVolume)
     @ObservationIgnored let system = MPVolumeView(frame: CGRect(x: 0, y: 0, width: 200, height: 30))
+    /// The phone's buttons pushing past an end, as `Bar.push`.
+    private(set) var push = 0.0
     @ObservationIgnored private var watch: NSKeyValueObservation?
+    @ObservationIgnored private var told = AVAudioSession.sharedInstance().outputVolume
+    @ObservationIgnored private var press: Int?
+    @ObservationIgnored private var letGo: Task<Void, Never>?
 
     private init() {
+        system.accessibilityElementsHidden = true
+        // shortcut: the only word of a press that changes nothing is this unofficial one. Should iOS drop it, the bar just doesn't stretch.
+        NotificationCenter.default.addObserver(forName: Notification.Name("SystemVolumeDidChange"), object: nil, queue: .main) { note in
+            guard note.userInfo?["Reason"] as? String == "ExplicitVolumeChange", let new = note.userInfo?["Volume"] as? Float else { return }
+            let number = note.userInfo?["SequenceNumber"] as? Int
+            Task { @MainActor in Volume.shared.pressed(new, number) }
+        }
         watch = AVAudioSession.sharedInstance().observe(\.outputVolume, options: .new) { _, change in
             guard let new = change.newValue else { return }
             Task { @MainActor in Volume.shared.level = Double(new) }
+        }
+    }
+
+    /// `number` counts the presses, as each may be told twice.
+    private func pressed(_ new: Float, _ number: Int?) {
+        if let number, number == press { return }
+        press = number
+        defer { told = new }
+        guard new == told, new <= 0 || new >= 1, !Touch.busy else { return }
+        withAnimation(.spring(duration: 0.28, bounce: 0)) { push = new >= 1 ? 1 : -1 }
+        letGo?.cancel()
+        letGo = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { withAnimation(.spring(duration: 0.52, bounce: 0)) { push = 0 } }
         }
     }
 
@@ -660,28 +721,66 @@ private final class Volume {
 
 private struct VolumeRow: View {
     @State private var held: Double?
+    /// The finger's push past an end.
+    @State private var pull = 0.0
+    @State private var lows = 0
+    @State private var highs = 0
     private let volume = Volume.shared
-    private var icons: Color { .white.opacity(held == nil ? 0.5 : 1) }
 
     var body: some View {
+        let push = held == nil && pull == 0 ? volume.push : pull
+        let reach = Bar.reach(held: held != nil, push: push)
         HStack(spacing: 11) {
-            Image(systemName: "speaker.fill").foregroundStyle(icons)
-            Bar(value: volume.level, held: $held, moved: volume.set)
-            Image(systemName: "speaker.wave.3.fill").foregroundStyle(icons)
+            icon("speaker.fill", hits: lows, x: -reach.left)
+            Bar(value: volume.level, glide: .spring(duration: 0.29, bounce: 0), held: $held, push: Binding { push } set: { pull = $0 }, moved: volume.set)
+            icon("speaker.wave.3.fill", hits: highs, x: reach.right)
         }
         .font(.system(size: 14.2))
-        .background { SystemVolume().frame(width: 200, height: 30).opacity(0.011).allowsHitTesting(false).accessibilityHidden(true) }
+        .background { SystemVolume().allowsHitTesting(false).accessibilityHidden(true) }
+        .onChange(of: held ?? volume.level) { old, new in
+            if new <= 0, old > 0 { lows += 1 }
+            if new >= 1, old < 1 { highs += 1 }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Volume")
         .accessibilityIdentifier("volume")
         .accessibilityValue(volume.level.formatted(.percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { volume.set(min(1, max(0, volume.level + ($0 == .increment ? 0.0625 : -0.0625)))) }
     }
+
+    /// Goes along with its end of the bar, and jumps when the volume gets to that end.
+    private func icon(_ name: String, hits: Int, x: CGFloat) -> some View {
+        Image(systemName: name)
+            .foregroundStyle(.white.opacity(held == nil ? 0.44 : 1))
+            .keyframeAnimator(initialValue: 1.0, trigger: hits) { $0.scaleEffect($1) } keyframes: { _ in
+                KeyframeTrack {
+                    CubicKeyframe(1.27, duration: 0.18)
+                    CubicKeyframe(0.9, duration: 0.24)
+                    CubicKeyframe(1.0, duration: 0.14)
+                }
+            }
+            .offset(x: x)
+            .animation(.spring(duration: 0.3, bounce: 0.2), value: held == nil)
+    }
 }
 
+/// Puts the system's slider into the window, behind everything. While it is there iOS shows no
+/// volume bar of its own; made nearly transparent inside the player, it didn't count.
 private struct SystemVolume: UIViewRepresentable {
-    func makeUIView(context: Context) -> MPVolumeView { Volume.shared.system }
-    func updateUIView(_ view: MPVolumeView, context: Context) {}
+    final class Spot: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let window {
+                window.insertSubview(Volume.shared.system, at: 0)
+                Volume.shared.system.center = CGPoint(x: window.bounds.midX, y: window.bounds.midY)
+            } else {
+                Volume.shared.system.removeFromSuperview()
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Spot { Spot() }
+    func updateUIView(_ view: Spot, context: Context) {}
 }
 
 private struct RoutePicker: UIViewRepresentable {
@@ -961,6 +1060,8 @@ private struct LineView: View {
                             .opacity(active ? 0.7 : 0)
                     }
                 }
+                // Only the words take a tap: between the lines it brings the controls.
+                .contentShape(.rect)
                 .padding(.bottom, Self.gap)
             }
         }
@@ -970,7 +1071,6 @@ private struct LineView: View {
         // Leaves the other singer's side free.
         .padding(line.trailing ? .leading : .trailing, 24)
         .scaleEffect(active ? 1 : 0.98, anchor: line.trailing ? .trailing : .leading)
-        .contentShape(.rect)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.text.isEmpty ? "Instrumental" : line.text)
     }

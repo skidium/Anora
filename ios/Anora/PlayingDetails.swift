@@ -37,7 +37,7 @@ struct SongName: View {
             }
             ReelRow(turn: artists.turn, at: artists.at, items: artists.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
-                    Text(track.map(line) ?? " ").font(artistFont).opacity(style == .mini ? 1 : large ? 0.54 : 0.6)
+                    Text(track.map(line) ?? " ").font(artistFont).opacity(style == .mini ? 1 : 0.44)
                 }
                 .id(track.map(line))
             }
