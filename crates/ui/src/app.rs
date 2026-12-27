@@ -688,6 +688,7 @@ impl Anora {
             app.open_sign_in_screen(way == "sign-in-extension", cx);
         }
         app.restore_session();
+        app.find_album(cx);
         if let Some(year) = storage::wrapped::season(storage::now_secs()).filter(|y| app.wrapped_seen < Some(*y) && app.wrapped_hidden != Some(*y)) {
             app.toast(format!("Your {year} Wrapped is ready: open it from the sidebar"));
         }

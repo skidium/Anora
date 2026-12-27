@@ -321,12 +321,14 @@ extension Color {
 /// An album, artist or playlist as a row.
 struct ItemRow: View {
     var item: MusicItem
+    @Environment(Player.self) private var player
 
     var body: some View {
         if let route = item.route {
             NavigationLink(value: route) {
                 HStack(spacing: 12) {
                     Artwork(url: item.thumbnail, size: 48, radius: 6, round: item.isArtist)
+                        .overlay { if player.isPlaying(item) { PlayingCover(radius: item.isArtist ? 24 : 6) } }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title)
                         Text(item.isArtist ? "Artist" : item.subtitle).font(.footnote).foregroundStyle(.secondary)
@@ -649,13 +651,14 @@ struct ArtistView: View {
 /// The newest release, on a row of its own.
 private struct Latest: View {
     var item: MusicItem
+    @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Namespace private var place
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
             if let route = item.route(from: place) {
-                NavigationLink(value: route) { Artwork(url: item.thumbnail, size: 98, radius: 8).zoomSource(item, place, radius: 8) }.buttonStyle(.plain).accessibilityLabel(item.title)
+                NavigationLink(value: route) { Artwork(url: item.thumbnail, size: 98, radius: 8).overlay { if player.isPlaying(item) { PlayingCover(radius: 8) } }.zoomSource(item, place, radius: 8) }.buttonStyle(.plain).accessibilityLabel(item.title)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text("LATEST RELEASE").font(.caption2.weight(.medium)).foregroundStyle(.secondary)

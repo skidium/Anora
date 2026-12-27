@@ -39,6 +39,19 @@ pub fn artwork(app: &mut Anora, url: Option<&str>, size_px: f32, radius: f32, ro
     }
 }
 
+/// Laid over the artwork of whatever is playing.
+pub fn playing_mark(size_px: f32, radius: Pixels) -> Div {
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(radius)
+        .bg(hsla(0.0, 0.0, 0.0, 0.45))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(svg_icon("audio-lines", (size_px * 0.4).clamp(14.0, 40.0), white()))
+}
+
 /// A borderless icon button with the web's hover tint.
 pub fn icon_button(
     id: impl Into<ElementId>,
@@ -426,7 +439,7 @@ pub struct RowContext {
 
 /// A clickable link inside a row or card that navigates without triggering the
 /// parent's mouse-down drag or click handler.
-fn inline_nav_link(
+pub fn inline_nav_link(
     id: SharedString,
     text: String,
     route: Option<Route>,
@@ -586,8 +599,7 @@ fn subtitle_segments(
 pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let t = ctx.tracks[i].clone();
-    let playing_id = app.player.current().map(|e| e.track.video_id.clone());
-    let is_current = playing_id.as_deref() == Some(t.video_id.as_str());
+    let is_current = app.player.current().is_some_and(|e| e.is_song(&t.video_id));
     let unavailable = !t.playable() && t.local_path.is_none();
     let weak = cx.weak_entity();
     let menu_track = t.clone();
@@ -639,9 +651,12 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
         .px(px(8.0))
         .rounded(px(size::R_ROW))
         .when(!unavailable, |d| d.hover(move |s| s.bg(p.hover)).cursor_pointer())
+        .when(is_current, |d| d.bg(p.hover))
         .when(unavailable, |d| d.opacity(0.6))
         .child(lead)
-        .when_some(art, |d, a| d.child(a))
+        .when_some(art, |d, a| {
+            d.child(div().relative().flex_none().child(a).when(is_current, |d| d.child(playing_mark(40.0, px(size::R_ART_SMALL)))))
+        })
         .child(
             div()
                 .flex()
@@ -710,7 +725,7 @@ pub fn track_row(app: &mut Anora, ctx: &RowContext, i: usize, cx: &mut Context<A
                 // Single-click already starts playback; ignore the second click of a
                 // double-click on the same song so it doesn't cancel and restart the load.
                 if ev.click_count() >= 2
-                    && this.player.current().is_some_and(|e| e.track.video_id == t_click.video_id)
+                    && this.player.current().is_some_and(|e| e.is_song(&t_click.video_id))
                     && this.is_playing()
                 {
                     return;
@@ -795,6 +810,7 @@ pub fn track_list(app: &mut Anora, ctx: &RowContext, cx: &mut Context<Anora>) ->
 pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width: f32, cx: &mut Context<Anora>) -> AnyElement {
     let p = app.palette;
     let round = item.kind == ItemKind::Artist;
+    let playing = app.player.current().is_some_and(|e| e.is_song(&item.id) || e.is_from(&item.id));
     let wide = item.wide;
     let art_w = width;
     let art_h = if wide { width * 9.0 / 16.0 } else { width };
@@ -841,13 +857,13 @@ pub fn card(app: &mut Anora, item: &MusicItem, id: (&'static str, usize), width:
         .flex_col()
         .gap(px(6.0))
         .cursor_pointer()
-        .child(div().relative().child(art).child(div().absolute().inset_0().rounded(r).hover(|s| s.bg(hsla(0.0, 0.0, 0.2, 0.3)))))
+        .child(div().relative().child(art).when(playing, |d| d.child(playing_mark(art_h, r))).child(div().absolute().inset_0().rounded(r).hover(|s| s.bg(hsla(0.0, 0.0, 0.2, 0.3)))))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .when(round, |d| d.items_center())
-                .child(div().line_clamp(2).ty(ty::BODY).text_color(p.primary).child(item.title.clone()))
+                .child(div().line_clamp(2).ty(ty::BODY).text_color(if playing { p.key } else { p.primary }).child(item.title.clone()))
                 .when_some(subtitle_el, |d, s| d.child(s)),
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

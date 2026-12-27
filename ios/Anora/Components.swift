@@ -252,7 +252,7 @@ struct TrackRow: View {
 
     var body: some View {
         let track = library.mobile.edited(self.track)
-        let current = player.track?.videoId == track.videoId
+        let current = player.isCurrent(track.videoId)
         HStack(spacing: 12) {
             Button(action: play) {
                 HStack(spacing: 12) {
@@ -263,14 +263,7 @@ struct TrackRow: View {
                         .frame(width: 26)
                     } else {
                         Artwork(url: track.thumbnail, size: 48, radius: 6)
-                            .overlay {
-                                if current {
-                                    PlayingBars(moving: player.playing)
-                                        .foregroundStyle(.white)
-                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                        .background(.black.opacity(0.5), in: .rect(cornerRadius: 6, style: .continuous))
-                                }
-                            }
+                            .overlay { if current { PlayingCover(radius: 6) } }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 5) {
@@ -331,6 +324,19 @@ private struct PlayingBars: View {
     }
 }
 
+/// The bars over the cover of what's playing.
+struct PlayingCover: View {
+    var radius: CGFloat
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        PlayingBars(moving: player.playing)
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.black.opacity(0.5), in: .rect(cornerRadius: radius, style: .continuous))
+    }
+}
+
 /// Song rows with Apple Music's inset dividers.
 struct TrackList: View {
     var tracks: [Track]
@@ -382,7 +388,9 @@ struct ItemCard: View {
 
     private var card: some View {
         VStack(alignment: item.isArtist ? .center : .leading, spacing: 2) {
-            Artwork(url: item.thumbnail, size: size, wide: item.wide, round: item.isArtist).zoomSource(item, place, radius: 8).padding(.bottom, 4)
+            Artwork(url: item.thumbnail, size: size, wide: item.wide, round: item.isArtist)
+                .overlay { if player.isPlaying(item) { PlayingCover(radius: item.isArtist ? size / 2 : 8) } }
+                .zoomSource(item, place, radius: 8).padding(.bottom, 4)
             HStack(spacing: 4) {
                 Text(item.title)
                 if item.explicit { ExplicitBadge() }

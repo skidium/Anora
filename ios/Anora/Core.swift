@@ -237,6 +237,8 @@ struct QueueEntry: Codable, Identifiable, Hashable {
     var entryId: String
     var track: Track
     var source: QueueSource?
+    /// The song that was tapped, when another took its place.
+    var picked: String?
     var id: String { entryId }
 }
 

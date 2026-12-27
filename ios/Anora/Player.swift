@@ -42,6 +42,19 @@ final class Player {
     var history: [QueueEntry] { queueIndex > 0 ? Array(queue[..<min(queueIndex, queue.count)]) : [] }
     /// What the song was started from.
     var source: QueueSource? { queue.indices.contains(queueIndex) ? queue[queueIndex].source : nil }
+    /// Whether a list's song is the one playing, also when its video was tapped.
+    func isCurrent(_ videoId: String) -> Bool {
+        guard let track else { return false }
+        return track.videoId == videoId
+            || (queue.indices.contains(queueIndex) && queue[queueIndex].track.videoId == track.videoId && queue[queueIndex].picked == videoId)
+    }
+    /// Whether an album, playlist, artist or song is what's playing.
+    func isPlaying(_ item: MusicItem) -> Bool {
+        if item.track != nil { return isCurrent(item.id) }
+        guard track != nil, let source, let id = source.id, ["album", "playlist", "artist"].contains(source.kind) else { return false }
+        func bare(_ id: String) -> Substring { id.hasPrefix("VL") ? id.dropFirst(2) : id[...] }
+        return bare(id) == bare(item.id)
+    }
     var upcoming: [QueueEntry] { queueIndex + 1 < queue.count ? Array(queue[(queueIndex + 1)...]) : [] }
 
     /// Smooth between the samples taken four times a second.

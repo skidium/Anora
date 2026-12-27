@@ -340,6 +340,7 @@ impl Anora {
             let sized = item.thumbnail.as_deref().map(|u| providers::youtube::artwork::at_pixels(u, 400));
             let decoded = sized.as_deref().and_then(|u| self.artwork(u, side, cx));
             let r = px(crate::theme::size::R_ART_LARGE);
+            let playing = self.player.current().is_some_and(|e| e.is_from(&item.id));
             let (open_a, open_b) = (item.clone(), item.clone());
             let src = Anora::source(&item.title, SourceType::Album, Some(&item.id));
             let src2 = src.clone();
@@ -362,6 +363,7 @@ impl Anora {
                                 .cursor_pointer()
                                 .shadow(vec![BoxShadow { color: hsla(0.0, 0.0, 0.0, 0.4), offset: point(px(0.0), px(8.0)), blur_radius: px(24.0), spread_radius: px(-6.0), inset: false }])
                                 .when_some(decoded, |d, dec| d.child(img(dec.image).size_full().rounded(r).object_fit(ObjectFit::Cover)))
+                                .when(playing, |d| d.relative().child(playing_mark(side, r)))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.play_item(&open_a, src.clone(), cx))),
                         )
                         .child(

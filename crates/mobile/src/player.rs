@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use audio::{Dsp, Engine, Event, Media, TrackSpec};
-use model::Track;
+use model::{AlbumRef, Track};
 use parking_lot::Mutex;
 use providers::youtube::YouTube;
 use serde_json::{Value, json};
 use state::player::{BackPlan, NextPlan, PlayerState};
-use state::queue::{QueueSource, Tier};
+use state::queue::{QueueEntry, QueueSource, Tier};
 use state::settings::PlaybackSettings;
 
 use crate::accounts::{Accounts, SPOTIFY, song_for};
@@ -288,6 +288,7 @@ impl Core {
         s.want_play = play;
         self.load(s, 0.0);
         self.top_up(s, false);
+        self.find_album(s);
         Ok(Value::Null)
     }
 
@@ -346,7 +347,10 @@ impl Core {
             }
             match found {
                 Ok((song, mut spec)) => {
-                    core.swap_in(&mut s, &entry.entry_id, song);
+                    if song.is_some() {
+                        core.swap_in(&mut s, &entry.entry_id, song);
+                        core.find_album(&mut s);
+                    }
                     spec.key = entry.entry_id;
                     spec.start_sec = s.start_sec;
                     s.loading = false;
@@ -386,7 +390,33 @@ impl Core {
     fn swap_in(&self, s: &mut Inner, entry_id: &str, song: Option<Track>) {
         let Some(song) = song else { return };
         if let Some(e) = s.player.queue.iter_mut().find(|e| e.entry_id == entry_id) {
-            e.track = song;
+            e.swap(song);
+            s.revision += 1;
+        }
+    }
+
+    /// Finds the playing song's album when the track came without it.
+    fn find_album(self: &Arc<Self>, s: &mut Inner) {
+        let Some(entry) = s.player.current().filter(|e| e.track.album.is_none()).cloned() else { return };
+        if let Some(album) = entry.source_album() {
+            return Self::set_album(s, &entry, album);
+        }
+        // A Spotify song is asked for once its YouTube song is in its place.
+        if entry.track.local_path.is_some() || entry.track.video_id.starts_with(SPOTIFY) {
+            return;
+        }
+        let core = self.clone();
+        thread::spawn(move || {
+            if let Ok(Some(album)) = core.yt.album_for(&entry.track) {
+                Self::set_album(&mut core.inner.lock(), &entry, album);
+            }
+        });
+    }
+
+    fn set_album(s: &mut Inner, entry: &QueueEntry, album: AlbumRef) {
+        let same = |e: &&mut QueueEntry| e.entry_id == entry.entry_id && e.track.video_id == entry.track.video_id;
+        if let Some(e) = s.player.queue.iter_mut().find(same) {
+            e.track.album = Some(album);
             s.revision += 1;
         }
     }
@@ -468,6 +498,7 @@ impl Core {
                 s.prepared = None;
                 self.prepare_next(&mut s);
                 self.top_up(&mut s, false);
+                self.find_album(&mut s);
             }
             Event::Ended { key } if Some(&key) == current.as_ref() => {
                 let _ = self.advance(&mut s, true);
