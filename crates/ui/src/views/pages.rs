@@ -79,6 +79,14 @@ impl Anora {
                 let query = if let Route::YouTube { query } = &route { query.clone() } else { String::new() };
                 self.youtube_view(&query, tracks, cx)
             }
+            Page::Navidrome(home) => {
+                let shelves = home.shelves.iter().enumerate().map(|(i, s)| shelf_view(self, s, 60 + i, cx)).collect();
+                self.navidrome_view(shelves, cx)
+            }
+            Page::NavidromeSearch(results) => {
+                let found = self.search_results(results, cx);
+                self.navidrome_view(vec![found], cx)
+            }
             Page::Wrapped(w) => self.wrapped_view(w, cx),
         };
         self.pages.entry(key).or_insert(page);
@@ -342,6 +350,49 @@ impl Anora {
             )
             .child(list)
             .into_any_element()
+    }
+
+    /// The listener's Navidrome server; until one is connected, where to add it.
+    fn navidrome_view(&mut self, content: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let p = self.palette;
+        let page = div().flex().flex_col().child(page_title(self, "Navidrome".to_string()));
+        if providers::navidrome::login().is_none() {
+            let connect = pill_button("navidrome-connect", None, "Connect", true, self, |this, window, cx| this.connect_navidrome(window, cx), cx);
+            return page
+                .gap(px(10.0))
+                .child(div().ty(ty::BODY).text_color(p.secondary).pb(px(6.0)).child("Play the music on your own Navidrome server. Anora keeps a sign-in token, not your password."))
+                .child(self.field("navidrome_server", 340.0))
+                .child(self.field("navidrome_user", 340.0))
+                .child(self.field("navidrome_password", 340.0))
+                .child(div().flex().pt(px(6.0)).child(connect))
+                .into_any_element();
+        }
+        let input = self.fields["navidrome_search"].clone();
+        let disconnect = pill_button("navidrome-disconnect", None, "Disconnect", false, self, |this, _, cx| this.disconnect_navidrome(cx), cx);
+        page.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.0))
+                .pb(px(20.0))
+                .child(
+                    div().w(px(492.0)).max_w_full().child(
+                        gpui_kit::component::input::Input::new(&input)
+                            .prefix(svg_icon("search", 15.0, p.secondary))
+                            .cleanable(true)
+                            .h(px(38.0))
+                            .rounded(px(1000.0))
+                            .ty(ty::BODY)
+                            .border_color(p.search_border)
+                            .bg(p.page_bg),
+                    ),
+                )
+                .child(disconnect),
+        )
+        .when(content.is_empty(), |d| d.child(empty_state(self, "search", "No Music", "Your server has no music yet.")))
+        .children(content)
+        .into_any_element()
     }
 
     fn tracks_page(&mut self, route: &Route, title: &str, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {

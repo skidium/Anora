@@ -6,14 +6,6 @@ struct AnoraApp: App {
     @State private var library = Library()
     @State private var router = Router()
 
-    init() {
-        let locale = Locale.current
-        Task {
-            // YouTube's code for the language; one it doesn't know becomes English.
-            let _: Nothing? = try? await Core.call(Command(cmd: "locale", hl: locale.language.languageCode?.identifier ?? "en", gl: locale.region?.identifier ?? "US"), on: Core.player)
-        }
-    }
-
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -22,7 +14,13 @@ struct AnoraApp: App {
                 .environment(library)
                 .environment(router)
                 .tint(.accent)
+                .preferredColorScheme(library.mobile.choices.scheme)
                 .onAppear { player.library = library }
+                .task { await library.mobile.start() }
+                .onChange(of: library.mobile.choices.showLyrics) { player.reloadLyrics() }
+                .onChange(of: library.mobile.preferSyllables) { Task { await library.mobile.sendOptions() }; player.reloadLyrics() }
+                .onChange(of: library.mobile.lyricOrder) { Task { await library.mobile.sendOptions() }; player.reloadLyrics() }
+                .onChange(of: library.mobile.disabledLyrics) { Task { await library.mobile.sendOptions() }; player.reloadLyrics() }
                 .onChange(of: library.songs) { player.showStar() }
         }
     }
@@ -168,9 +166,16 @@ private struct PageView: View {
 struct ProblemAlert: ViewModifier {
     var active: Bool
     @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
 
     func body(content: Content) -> some View {
-        content.alert("Can't Play", isPresented: Binding { active && player.problem != nil } set: { if !$0 { player.problem = nil } }) {
+        let phone = library.mobile.phone
+        content.alert(phone.notice?.title ?? "", isPresented: Binding { active && phone.notice != nil } set: { if !$0 { phone.notice = nil } }) {
+            Button("OK") {}
+        } message: {
+            Text(phone.notice?.text ?? "")
+        }
+        .alert("Can't Play", isPresented: Binding { active && player.problem != nil } set: { if !$0 { player.problem = nil } }) {
             Button("OK") {}
         } message: {
             Text(player.problem ?? "")

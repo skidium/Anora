@@ -98,7 +98,8 @@ final class AnoraUITests: XCTestCase {
     func testIcons() {
         for name in ["play.circle", "waveform.circle", "dot.radiowaves.left.and.right", "airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
                      "plus.circle.fill", "minus.circle.fill", "badge.plus.radiowaves.right", "music.microphone", "square.stack", "music.note.square.stack.fill",
-                     "text.line.first.and.arrowtriangle.forward", "text.line.last.and.arrowtriangle.forward"] {
+                     "text.line.first.and.arrowtriangle.forward", "text.line.last.and.arrowtriangle.forward",
+                     "arrow.clockwise", "arrow.down.circle", "chevron.right", "desktopcomputer", "e.square.fill", "folder.badge.plus", "house.fill", "iphone", "line.3.horizontal", "music.note", "music.note.list", "music.note.square.stack", "play.circle.fill", "play.fill", "server.rack", "square.grid.2x2.fill", "square.on.square", "text.quote", "wifi.exclamationmark"] {
             XCTAssertNotNil(UIImage(systemName: name), "No icon is called \(name)")
         }
     }

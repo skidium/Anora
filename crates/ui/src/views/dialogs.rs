@@ -72,6 +72,8 @@ pub enum DialogRequest {
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
     PairExtension(String),
+    /// The code to type on a phone, so it can control the music here.
+    AddPhone,
     /// Download one or more tracks (song, album, playlist) via loaded plugins.
     PluginDownload(Vec<Track>),
     /// Browser verification required for a plugin provider.
@@ -508,6 +510,27 @@ impl Anora {
                                 )))
                                 .child(div().flex().justify_end().gap(px(8.0)).child(button("pair-refuse", "Don't Allow", false, false)).child(button("pair-allow", "Allow", true, true))),
                         )
+                });
+            }
+            DialogRequest::AddPhone => {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let a = app.read(cx);
+                    let p = a.palette;
+                    let closed = weak.clone();
+                    let steps = "On your phone, open the player in Anora, tap the button between the lyrics and the queue, choose this computer and type this code. Both need the same Wi-Fi. If Windows asks about the network, allow Anora.";
+                    dialog
+                        .title("Add a Phone")
+                        .w(px(420.0))
+                        .on_close(move |_, _, cx| {
+                            let _ = closed.update(cx, |this, _| this.remote.show_code(false));
+                        })
+                        .child(div().flex().flex_col().gap(px(16.0)).map(|d| match a.remote.code() {
+                            Some(code) => d
+                                .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(steps))
+                                .child(div().flex().justify_center().py(px(8.0)).text_size(px(34.0)).font_weight(FontWeight::BOLD).text_color(p.primary).child(format!("{} {}", &code[..4], &code[4..]))),
+                            None => d.child(div().ty(ty::BODY_TALL).text_color(p.primary).child("Your phone is connected. You can close this.")),
+                        }))
                 });
             }
             DialogRequest::Pipeline => {

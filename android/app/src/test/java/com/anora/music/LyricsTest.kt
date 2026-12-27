@@ -13,4 +13,19 @@ class LyricsTest {
         assertEquals(1f, glideLeft(0f), 0f)
         assertEquals(0f, glideLeft(1.5f), 0.001f)
     }
+
+    @Test
+    fun lettersRiseOneAfterAnother() {
+        assertEquals(0f, letterLift(1000.0, 1000.0, 1400.0, 0, 4), 0f)
+        assertEquals(0f, letterLift(1300.0, 1000.0, 1400.0, 3, 4), 0f)
+        assertEquals(1f, letterLift(2100.0, 1000.0, 1400.0, 3, 4), 0f)
+    }
+
+    @Test
+    fun chosenFoldersBecomePaths() {
+        assertEquals("/phone/Music/Mine", folderPath("primary:Music/Mine", "/phone"))
+        assertEquals("/storage/12AB-34CD/Music", folderPath("12AB-34CD:Music", "/phone"))
+        assertEquals("/phone", folderPath("primary:", "/phone"))
+        assertEquals(null, folderPath("msf:1234", "/phone"))
+    }
 }

@@ -139,6 +139,8 @@ pub enum Route {
     Extension { id: String },
     /// All of YouTube, not just YouTube Music (`YouTube::youtube_search`).
     YouTube { query: String },
+    /// The listener's own Navidrome server.
+    Navidrome { query: String },
     Settings,
     SettingsPage { section: SettingsSection },
     Debug,
@@ -154,6 +156,7 @@ impl Route {
         match (self, other) {
             (Route::Search { .. }, Route::Search { .. }) => true,
             (Route::YouTube { .. }, Route::YouTube { .. }) => true,
+            (Route::Navidrome { .. }, Route::Navidrome { .. }) => true,
             (Route::Library { section: a }, Route::Library { section: b }) => a == b,
             (a, b) => a == b,
         }

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -89,8 +90,8 @@ fun LyricsPanel(room: Dp, controls: Float, onControls: (Boolean) -> Unit) {
         var late by remember { mutableStateOf(false) }
         LaunchedEffect(Unit) { delay(1000); late = true }
         if (Player.lyricsLoading) { if (late) Spinner(30.dp, Color.White) } else Column(Modifier.padding(40.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
-            Text("No Lyrics", 22, weight = Bold, color = Color.White)
-            Text("Nobody has written down this song's words yet.", 15, color = Color.White.copy(0.6f), lines = 3, align = TextAlign.Center)
+            Text(if (Settings.lyrics) "No Lyrics" else "Lyrics Are Off", 22, weight = Bold, color = Color.White)
+            Text(if (Settings.lyrics) "Nobody has written down this song's words yet." else "Turn them on in Library, under Settings.", 15, color = Color.White.copy(0.6f), lines = 3, align = TextAlign.Center)
         }
     }
     val lines = lyrics.lines
@@ -164,7 +165,7 @@ private fun LineView(line: LyricLine, lit: Boolean, synced: Boolean, away: Int, 
     val dim by animateFloatAsState(if (lit || !browsing) 0f else 1f, tween(250))
     val on by animateFloatAsState(if (lit) 1f else 0f, tween(if (lit) 200 else 350))
     val size by animateFloatAsState(if (lit) 1f else 0.98f, bouncy(0.5))
-    val blur by animateFloatAsState(if (away == 0 || browsing) 0f else minOf(4f, 0.9f + 0.4f * away), tween(300))
+    val blur by animateFloatAsState(if (away == 0 || browsing || !Settings.dimLyrics) 0f else minOf(4f, 0.9f + 0.4f * away), tween(300))
     Box(
         Modifier.fillMaxWidth().graphicsLayer {
             scaleX = size; scaleY = size
@@ -173,16 +174,26 @@ private fun LineView(line: LyricLine, lit: Boolean, synced: Boolean, away: Int, 
         },
     ) {
         if (line.text.isBlank()) return@Box Dots(line, lit, now)
-        val base = { lerp(lerp(0.15f, 0.39f, dim), 0.39f, on) }
+        val low = if (Settings.dimLyrics) 0.15f else 0.39f
+        val base = { lerp(lerp(low, 0.39f, dim), 0.39f, on) }
+        val big = when (Settings.lyricsSize) { "small" -> 28; "large" -> 40; else -> 34 }
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
-            Words(line.text, line.words, 34, line.trailing, now, base) { on }
-            if (line.adlib.isNotEmpty()) Words(line.adlib, line.adlibWords, 20, line.trailing, now, { base() * 0.7f }) { on * 0.7f }
+            Words(line.text, line.words, big, line.trailing, now, base) { on }
+            if (line.adlib.isNotEmpty()) Words(line.adlib, line.adlibWords, big * 20 / 34, line.trailing, now, { base() * 0.7f }) { on * 0.7f }
         }
     }
 }
 
 /** Where a word sits in its line, and when it is sung. */
-private class Span(val from: Int, val to: Int, val start: Double, val end: Double)
+private class Span(val from: Int, val to: Int, val start: Double, val end: Double) {
+    fun done(at: Double) = ((at - start) / (end - start).coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
+}
+
+/** How far a word's `letter` has risen, from 0 to 1: it takes 0.8 s from when the light reaches it, as on the desktop. */
+fun letterLift(at: Double, start: Double, end: Double, letter: Int, count: Int): Float {
+    val gone = ((at - start - (end - start) * letter / count) / 800).toFloat().coerceIn(0f, 1f)
+    return 1 - (1 - gone) * (1 - gone) * (1 - gone)
+}
 
 private fun spans(text: String, words: List<LyricWord>): List<Span> {
     var at = 0
@@ -203,24 +214,42 @@ private fun Words(text: String, words: List<LyricWord>, size: Int, trailing: Boo
         Modifier.fillMaxWidth().drawWithContent {
             val layout = laid ?: return@drawWithContent
             val on = lit()
-            drawText(layout, Color.White, alpha = base())
-            if (on <= 0f) return@drawWithContent
-            if (spans.isEmpty()) return@drawWithContent drawText(layout, Color.White, alpha = on)
+            if (on <= 0f || spans.isEmpty()) {
+                drawText(layout, Color.White, alpha = base())
+                if (on > 0f) drawText(layout, Color.White, alpha = on)
+                return@drawWithContent
+            }
             val feather = 14.dp.toPx()
             val at = now.value
             for (row in 0 until layout.lineCount) {
                 val first = layout.getLineStart(row)
                 val last = layout.getLineEnd(row, true)
+                fun x(letter: Int) = if (letter >= last) layout.getLineRight(row) else layout.getHorizontalPosition(letter, true)
                 val inside = spans.filter { it.from in first until last }
-                val current = inside.lastOrNull { it.start <= at } ?: continue
-                val done = ((at - current.start) / (current.end - current.start).coerceAtLeast(1.0)).toFloat().coerceIn(0f, 1f)
-                val left = layout.getHorizontalPosition(current.from, true)
-                // The end of a row's last letter, which would otherwise count as the next row's start.
-                val right = if (current.to >= last) layout.getLineRight(row) else layout.getHorizontalPosition(current.to, true)
-                val edge = lerp(left, right, done) + if (done == 1f && current === inside.last()) feather else 0f
-                clipRect(-feather, layout.getLineTop(row), this.size.width + feather, layout.getLineBottom(row)) {
-                    drawText(layout, Brush.horizontalGradient(listOf(Color.White, Color.Transparent), edge - feather / 2, edge + feather / 2), alpha = on)
+                val current = inside.lastOrNull { it.start <= at }
+                val wipe = current?.let {
+                    val edge = lerp(x(it.from), x(it.to), it.done(at)) + if (it.done(at) == 1f && it === inside.last()) feather else 0f
+                    Brush.horizontalGradient(listOf(Color.White, Color.Transparent), edge - feather / 2, edge + feather / 2)
                 }
+                fun part(left: Float, right: Float, lift: Float) = clipRect(left, layout.getLineTop(row) - 4.dp.toPx(), right, layout.getLineBottom(row)) {
+                    translate(top = -3.dp.toPx() * lift * on) {
+                        clipRect(-feather, layout.getLineTop(row), this.size.width + feather, layout.getLineBottom(row)) {
+                            drawText(layout, Color.White, alpha = base())
+                            if (wipe != null) drawText(layout, wipe, alpha = on)
+                        }
+                    }
+                }
+                if (!Settings.letters) { part(-feather, this.size.width + feather, 0f); continue }
+                // Letters at the same height are drawn in one go, so only the few that are rising cost anything.
+                var from = -feather
+                var height = -1f
+                for (span in inside) for (letter in span.from until minOf(span.to, last)) {
+                    val lift = letterLift(at, span.start, span.end, letter - span.from, span.to - span.from)
+                    if (lift == height) continue
+                    if (height >= 0) { val to = x(letter); part(from, to, height); from = to }
+                    height = lift
+                }
+                part(from, this.size.width + feather, height.coerceAtLeast(0f))
             }
         },
         style = TextStyle(Color.White, size.sp, Bold, fontFamily = font(), lineHeight = (size * 1.2f).sp, textAlign = if (trailing) TextAlign.End else TextAlign.Start),

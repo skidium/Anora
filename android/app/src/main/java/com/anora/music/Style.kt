@@ -9,7 +9,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -47,14 +46,14 @@ import org.xmlpull.v1.XmlPullParser
 /** iOS's colours, light and dark. */
 object Ink {
     val accent = Color(0.98f, 0.18f, 0.28f)
-    val primary @Composable get() = if (isSystemInDarkTheme()) Color.White else Color.Black
-    val secondary @Composable get() = if (isSystemInDarkTheme()) Color(235, 235, 245, 153) else Color(60, 60, 67, 153)
-    val tertiary @Composable get() = if (isSystemInDarkTheme()) Color(235, 235, 245, 76) else Color(60, 60, 67, 76)
-    val background @Composable get() = if (isSystemInDarkTheme()) Color.Black else Color.White
-    val raised @Composable get() = if (isSystemInDarkTheme()) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
-    val fill @Composable get() = if (isSystemInDarkTheme()) Color(118, 118, 128, 61) else Color(118, 118, 128, 31)
-    val line @Composable get() = if (isSystemInDarkTheme()) Color(84, 84, 88, 153) else Color(60, 60, 67, 73)
-    val glass @Composable get() = if (isSystemInDarkTheme()) Color(0xFF1E1E20) else Color(0xFFFAFAFC)
+    val primary @Composable get() = if (isDark()) Color.White else Color.Black
+    val secondary @Composable get() = if (isDark()) Color(235, 235, 245, 153) else Color(60, 60, 67, 153)
+    val tertiary @Composable get() = if (isDark()) Color(235, 235, 245, 76) else Color(60, 60, 67, 76)
+    val background @Composable get() = if (isDark()) Color.Black else Color.White
+    val raised @Composable get() = if (isDark()) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val fill @Composable get() = if (isDark()) Color(118, 118, 128, 61) else Color(118, 118, 128, 31)
+    val line @Composable get() = if (isDark()) Color(84, 84, 88, 153) else Color(60, 60, 67, 73)
+    val glass @Composable get() = if (isDark()) Color(0xFF1E1E20) else Color(0xFFFAFAFC)
 }
 
 /** iOS's springs, by their length and bounce. */

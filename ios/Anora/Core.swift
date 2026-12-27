@@ -27,6 +27,17 @@ struct Command: Encodable {
     var cookies: [LoginCookie]?
     var key: String?
     var secret: String?
+    var options: Options?
+    var name: String?
+    var path: String?
+    var token: String?
+    var liked: Bool?
+    var server: String?
+    var user: String?
+    var password: String?
+    var address: String?
+    var code: String?
+    var look: Bool?
 }
 
 struct CoreError: LocalizedError {
@@ -259,6 +270,14 @@ struct PlayerState: Codable, Equatable {
     var `repeat` = "off"
     var autoplay = true
     var revision = 0
+    /// Goes up when the songs on the phone change.
+    var songs: Int?
+    /// The computer this is the player of, if not the phone.
+    var device: String?
+    var volume: Double?
+    var speed: Double?
+    /// The music just came to the phone and waits for the app to start it.
+    var resume: Bool?
 }
 
 struct LyricWord: Codable, Hashable {

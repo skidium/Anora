@@ -6,7 +6,10 @@ struct HomeView: View {
     @AppStorage("signIns") private var signIns = 0
 
     var body: some View {
-        Loading { try await Core.page(Command(cmd: "home")) as HomePage } content: { page in
+        Loading {
+            await library.mobile.start()
+            return try await Core.page(Command(cmd: "home")) as HomePage
+        } content: { page in
             let shelves = page.shelves.music
             let top = shelves.firstIndex { $0.layout == "square" }
             ScrollView {
@@ -27,7 +30,7 @@ struct HomeView: View {
                 .padding(.vertical, 12)
             }
         }
-        .id(signIns)
+        .id("\(signIns) \(library.mobile.feeds)")
         .navigationTitle("Home")
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
@@ -35,7 +38,6 @@ struct HomeView: View {
                 NavigationLink { MobileSettingsView() } label: { Label("Settings", systemImage: "gearshape") }
             }
         }
-        .task { await library.mobile.applyPlayback() }
     }
 }
 
@@ -94,6 +96,8 @@ struct TopPicks: View {
 }
 
 struct NewView: View {
+    @Environment(Library.self) private var library
+
     var body: some View {
         Loading { try await Core.page(Command(cmd: "explore")) as BrowsePage } content: { page in
             ScrollView {
@@ -104,6 +108,7 @@ struct NewView: View {
                 .padding(.vertical, 12)
             }
         }
+        .id(library.mobile.feeds)
         .navigationTitle("New")
         .toolbarTitleDisplayMode(.inlineLarge)
     }
@@ -184,50 +189,8 @@ struct RadioView: View {
     }
 }
 
-struct SearchView: View {
-    private enum Scope: String, CaseIterable { case top = "Top Results", songs = "Songs", albums = "Albums", artists = "Artists", playlists = "Playlists" }
-
-    @Environment(Player.self) private var player
-    @State private var text = ""
-    @State private var scope = Scope.top
-    @State private var results: SearchResults?
-    @State private var error: String?
-
+struct SearchCategories: View {
     var body: some View {
-        Group {
-            if text.trimmingCharacters(in: .whitespaces).isEmpty {
-                categories
-            } else if let error {
-                ContentUnavailableView("Can't Search", systemImage: "wifi.exclamationmark", description: Text(error))
-            } else if let results {
-                found(results)
-            } else {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-        .navigationTitle("Search")
-        .toolbarTitleDisplayMode(.inlineLarge)
-        .searchable(text: $text, prompt: "Artists, Songs, Lyrics, and More")
-        .task(id: text) {
-            let q = text.trimmingCharacters(in: .whitespaces)
-            error = nil
-            guard !q.isEmpty else {
-                results = nil
-                return
-            }
-            // Wait for a pause in the typing: Google blocks connections that search too often.
-            try? await Task.sleep(for: .milliseconds(700))
-            guard !Task.isCancelled else { return }
-            do {
-                let new: SearchResults = try await Core.page(Command(cmd: "search", q: q))
-                if !Task.isCancelled { results = new }
-            } catch {
-                if !Task.isCancelled { self.error = error.localizedDescription }
-            }
-        }
-    }
-
-    private var categories: some View {
         Loading { try await Core.page(Command(cmd: "moods")) as [CategoryGroup] } content: { groups in
             ScrollView {
                 LazyVGrid(columns: [GridItem(spacing: 12), GridItem()], spacing: 12) {
@@ -253,6 +216,61 @@ struct SearchView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
+            }
+        }
+    }
+}
+
+struct SearchView: View {
+    var body: some View {
+        FinderView(cmd: "search", prompt: "Artists, Songs, Lyrics, and More") { SearchCategories() }
+            .navigationTitle("Search")
+            .toolbarTitleDisplayMode(.inlineLarge)
+    }
+}
+
+/// A search field and what it found; `idle` shows while nothing is typed.
+struct FinderView<Idle: View>: View {
+    var cmd: String
+    var prompt: String
+    @ViewBuilder var idle: Idle
+
+    private enum Scope: String, CaseIterable { case top = "Top Results", songs = "Songs", albums = "Albums", artists = "Artists", playlists = "Playlists" }
+
+    @Environment(Player.self) private var player
+    @State private var text = ""
+    @State private var scope = Scope.top
+    @State private var results: SearchResults?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if text.trimmingCharacters(in: .whitespaces).isEmpty {
+                idle
+            } else if let error {
+                ContentUnavailableView("Can't Search", systemImage: "wifi.exclamationmark", description: Text(error))
+            } else if let results {
+                found(results)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .searchable(text: $text, prompt: Text(prompt))
+        .task(id: text) {
+            let q = text.trimmingCharacters(in: .whitespaces)
+            error = nil
+            guard !q.isEmpty else {
+                results = nil
+                return
+            }
+            // Wait for a pause in the typing: Google blocks connections that search too often.
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            do {
+                let new: SearchResults = try await Core.page(Command(cmd: cmd, q: q))
+                if !Task.isCancelled { results = new }
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }
@@ -478,6 +496,7 @@ struct ListView: View {
     var id: String
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
+    @State private var copying = false
 
     var body: some View {
         Loading { try await Core.page(Command(cmd: command, id: id)) as ListPage } content: { page in
@@ -519,15 +538,46 @@ struct ListView: View {
                     .tint(.primary)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu("More", systemImage: "ellipsis") {
-                        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: true) }
-                        Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: false) }
+                    if copying {
+                        ProgressView().accessibilityLabel("Copying to YouTube Music")
+                    } else {
+                        Menu("More", systemImage: "ellipsis") {
+                            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: true) }
+                            Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(page.tracks, next: false) }
+                            if id.hasPrefix("spotify:") {
+                                Button("Copy to YouTube Music", systemImage: "square.on.square") { copy(page) }
+                            } else {
+                                Button("Download", systemImage: "arrow.down.circle") {
+                                    library.mobile.phone.download((album ? page.tracks.map { withCover($0, page) } : page.tracks).map(library.mobile.edited))
+                                }
+                            }
+                        }
+                        .tint(.primary)
                     }
-                    .tint(.primary)
                 }
             }
         }
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private struct Copied: Decodable {
+        var copied: Int
+        var total: Int
+    }
+
+    /// Makes the playlist on YouTube Music; a long one takes a minute, so the rest of Anora stays free.
+    private func copy(_ page: ListPage) {
+        copying = true
+        Task {
+            let phone = library.mobile.phone, name = page.header.title
+            do {
+                let done: Copied = try await Core.page(Command(cmd: "copy_playlist", tracks: page.tracks, name: name))
+                phone.notice = Notice(title: "Playlist Copied", text: "\(done.copied) of \(done.total) songs are now in “\(name)” on YouTube Music.")
+            } catch {
+                phone.notice = Notice(title: "That Didn't Work", text: error.localizedDescription)
+            }
+            copying = false
+        }
     }
 
     /// Album rows come without a cover of their own; the player needs one.
@@ -557,6 +607,11 @@ struct ArtistView: View {
     var id: String
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
+    /// From the listener's chosen source; until that has answered, there is no picture yet.
+    @State private var photo: String?
+    @State private var looked = false
+
+    private struct Art: Decodable { var heroUrl: String? }
 
     var body: some View {
         Loading { try await Core.page(Command(cmd: "artist", id: id)) as ArtistPage } content: { page in
@@ -589,6 +644,13 @@ struct ArtistView: View {
                 }
             }
             .ignoresSafeArea(edges: page.heroImage == nil ? [] : .top)
+            .task {
+                if !looked, library.mobile.choices.artistArt != "you-tube-music" {
+                    let art: Art? = try? await Core.call(Command(cmd: "artist_art", name: page.name))
+                    photo = art?.heroUrl
+                }
+                looked = true
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     let saved = library.has(page.id)
@@ -599,7 +661,7 @@ struct ArtistView: View {
                     Menu("More", systemImage: "ellipsis") {
                         ControlGroup {
                             Button(saved ? "Undo" : "Favourite", systemImage: saved ? "star.slash.fill" : "star.fill", action: toggle)
-                            if let link = URL(string: "https://music.youtube.com/channel/\(page.id)") {
+                            if !page.id.hasPrefix("navidrome:"), let link = URL(string: "https://music.youtube.com/channel/\(page.id)") {
                                 ShareLink(item: link) { Label("Share", systemImage: "square.and.arrow.up.fill") }
                             }
                         }
@@ -630,7 +692,7 @@ struct ArtistView: View {
         if page.heroImage == nil {
             name
         } else {
-            Picture(url: page.heroImage, pixels: 1200)
+            Picture(url: photo ?? (looked ? page.heroImage : nil), pixels: 1200)
                 .aspectRatio(1, contentMode: .fit)
                 .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom) }
                 .visualEffect { picture, place in

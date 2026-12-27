@@ -12,11 +12,13 @@ gpui-kit = "0.13.0"
 image = "0.25.10"
 log = "0.4.35"
 parking_lot = "0.13.0"
+library = { path = "../library" }
 model = { path = "../model" }
 state = { path = "../state" }
 storage = { path = "../storage" }
 audio = { path = "../audio" }
 providers = { path = "../providers" }
+remote = { path = "../remote" }
 auth = { path = "../auth" }
 discord_rpc = { path = "../discord_rpc" }
 open = "5"

@@ -49,6 +49,10 @@ final class Library {
         } else {
             songs.insert(track, at: 0)
         }
+        if mobile.choices.favouritesOnYoutube, track.onYouTube {
+            // False when signed out: the star then stays on this phone.
+            Task { let _: Bool? = try? await Core.call(Command(cmd: "like", id: track.videoId, liked: has(track))) }
+        }
     }
 
     func toggle(_ item: MusicItem) {

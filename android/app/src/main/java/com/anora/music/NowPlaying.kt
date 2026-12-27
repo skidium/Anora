@@ -387,19 +387,18 @@ private fun Controls() {
         Box(Modifier.weight(1f)) { Bar({ glide }, "Volume", 0.44f, onHold = { holding = true; volume = it; Player.volume = it }) { holding = false } }
         Icon("t-volume", 18.dp, Color.White.copy(0.5f))
     }
-    val context = LocalContext.current
     Row(Modifier.fillMaxWidth().padding(top = 12.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
         Toggle("t-lyrics", "Lyrics", Panel.Lyrics)
-        Column(Modifier.weight(1f).tap(label = "Choose where it plays") { chooseOutput(context) }, Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
-            Icon("lucide-headphones", 20.dp, Color.White.copy(0.55f), label = "Output")
-            Player.output?.let { Text(it, 11, color = Color.White.copy(0.55f)) }
+        Column(Modifier.weight(1f).tap(label = "Choose where it plays") { Devices.open() }, Arrangement.spacedBy(2.dp), Alignment.CenterHorizontally) {
+            Icon(if (Player.state.device != null) "lucide-monitor" else "lucide-headphones", 20.dp, Color.White.copy(0.55f), label = "Output")
+            (Player.state.device ?: Player.output)?.let { Text(it, 11, color = Color.White.copy(0.55f)) }
         }
         Toggle("t-up-next", "Queue", Panel.Queue)
     }
 }
 
 /** Android's own list of speakers and headphones. */
-private fun chooseOutput(context: Context) {
+fun chooseOutput(context: Context) {
     if (Build.VERSION.SDK_INT >= 34 && MediaRouter2.getInstance(context).showSystemOutputSwitcher()) return
     val panel = Intent("com.android.settings.panel.action.MEDIA_OUTPUT").putExtra("com.android.settings.panel.extra.PACKAGE_NAME", context.packageName)
     for (intent in listOf(panel, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) {

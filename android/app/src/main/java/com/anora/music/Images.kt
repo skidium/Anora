@@ -67,10 +67,10 @@ object Images {
         return once("blur $url") { blur(small) }
     }
 
-    private suspend fun once(key: String, make: () -> Bitmap?): Bitmap? {
+    private suspend fun once(key: String, make: suspend () -> Bitmap?): Bitmap? {
         memory[key]?.let { return it }
         return withContext(Dispatchers.Main.immediate) {
-            val job = loading.getOrPut(key) { app.async(network) { runCatching(make).getOrNull() } }
+            val job = loading.getOrPut(key) { app.async(network) { runCatching { make() }.getOrNull() } }
             try {
                 job.await()?.also { memory.put(key, it) }
             } finally {
@@ -79,7 +79,9 @@ object Images {
         }
     }
 
-    private fun fetch(address: String, pixels: Int): Bitmap? {
+    private suspend fun fetch(address: String, pixels: Int): Bitmap? {
+        val path = if (address.startsWith("navidrome:")) Core.call("cover", "address" to address) as String else address.takeIf { it.startsWith("file://") }?.removePrefix("file://")
+        if (path != null) return File(path).readBytes().let { BitmapFactory.decodeByteArray(it, 0, it.size, options(it, pixels)) }
         val name = MessageDigest.getInstance("SHA-1").digest(address.toByteArray()).joinToString("") { "%02x".format(it) }
         val file = File(folder, name)
         if (file.exists()) {

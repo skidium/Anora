@@ -21,10 +21,22 @@ enum ImageLoader {
         cache.object(forKey: address(url, pixels: pixels) as NSString)
     }
 
+    /// A cover on the phone. An update of Anora moves its folder, so only what follows that is kept of the path.
+    private static func file(_ address: String) -> URL {
+        let path = String(address.dropFirst("file://".count))
+        guard let app = path.range(of: "/Application/"), let rest = path[app.upperBound...].firstIndex(of: "/") else { return URL(fileURLWithPath: path) }
+        return URL(fileURLWithPath: NSHomeDirectory() + path[rest...])
+    }
+
     static func load(_ url: String, pixels: CGFloat) async -> UIImage? {
         if let image = cached(url, pixels: pixels) { return image }
         let address = address(url, pixels: pixels)
-        guard let link = URL(string: address), let (data, _) = try? await URLSession.shared.data(from: link),
+        var link = address.hasPrefix("file://") ? file(address) : URL(string: address)
+        if address.hasPrefix("navidrome:") {
+            guard let path: String = try? await Core.call(Command(cmd: "cover", address: address)) else { return nil }
+            link = URL(fileURLWithPath: path)
+        }
+        guard let link, let (data, _) = try? await URLSession.shared.data(from: link),
               let image = await UIImage(data: data)?.byPreparingForDisplay() else { return nil }
         cache.setObject(image, forKey: address as NSString)
         return image
@@ -163,6 +175,11 @@ struct TrackMenu: View {
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue([track], next: true) }
         Button("Play Last", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue([track], next: false) }
         Button("Create Station", systemImage: "badge.plus.radiowaves.right") { player.station(track) }
+        if let kept = library.mobile.phone.saved(track.videoId) {
+            Button("Remove Download", systemImage: "trash", role: .destructive) { library.mobile.phone.delete(kept) }
+        } else if track.onYouTube {
+            Button("Download", systemImage: "arrow.down.circle") { library.mobile.phone.download([library.mobile.edited(track)]) }
+        }
         if !library.mobile.playlists.isEmpty {
             Menu("Add to Anora Playlist", systemImage: "music.note.list") {
                 ForEach(library.mobile.playlists) { list in

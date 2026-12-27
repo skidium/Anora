@@ -24,7 +24,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 /** Where a tap can lead. */
@@ -37,6 +39,19 @@ sealed interface Route {
     /** The saved albums, playlists or artists. */
     class Saved(val title: String, val kind: String) : Route
     data object Songs : Route
+    data object Downloads : Route
+    data object LocalFiles : Route
+    data object Navidrome : Route
+    data object History : Route
+    data object Wrapped : Route
+    data object OwnPlaylists : Route
+    data object Settings : Route
+    data object Equalizer : Route
+    data object Sleep : Route
+    data object LyricSources : Route
+    data object EditedSongs : Route
+    data class AccountPlaylists(val service: Service) : Route
+    data class Account(val service: Service) : Route
 }
 
 /** A page on a tab's stack. It keeps what it loaded, so going back shows it at once. */
@@ -45,6 +60,8 @@ class Entry(val route: Route) {
     val list = Loader { (route as? Route.Album)?.let { ListPage(Core.page("album", "id" to it.id), true) } ?: ListPage(Core.page("playlist", "id" to (route as Route.Playlist).id), false) }
     val artist = Loader { ArtistPage(Core.page("artist", "id" to (route as Route.Artist).id)) }
     val browse = Loader { (route as Route.Browse).link.let { BrowsePage(Core.page("browse", "id" to it.id, "params" to it.params)) } }
+
+    val saved = Loader { (Core.call("account_playlists", "account" to (route as Route.AccountPlaylists).service.id) as? org.json.JSONArray).map(::Item) }
 
     private companion object { var last = 0 }
 }
@@ -82,6 +99,7 @@ object Feeds {
     val home = Loader { Core.page("home").shelves() }
     val explore = Loader { Core.page("explore").shelves() }
     val moods = Loader { (Core.call("moods") as org.json.JSONArray).map(::CategoryGroup) }
+    fun reset() { home.reset(); explore.reset(); moods.reset() }
 }
 
 /** The room the bars at the bottom take. */
@@ -93,7 +111,7 @@ fun rootPadding() = WindowInsets.statusBars.asPaddingValues().calculateTopPaddin
 @Composable
 private fun Page(content: LazyListScope.() -> Unit) = LazyColumn(Modifier.fillMaxSize(), contentPadding = rootPadding(), content = content)
 
-private fun LazyListScope.title(title: String) = item("title") { Text(title, 34, Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp), Bold) }
+fun LazyListScope.title(title: String) = item("title") { Text(title, 34, Modifier.padding(horizontal = 20.dp).padding(bottom = 10.dp), Bold) }
 
 private fun LazyListScope.shelves(shelves: List<Shelf>) = items(shelves.size, contentType = { "shelf" }) { i ->
     Box(Modifier.padding(bottom = 30.dp)) { ShelfView(shelves[i]) }
@@ -210,17 +228,30 @@ private fun RadioPage() {
 
 // Library
 
-private val savedKinds = listOf(Route.Saved("Playlists", "playlist") to "lucide-list-music", Route.Saved("Artists", "artist") to "nav-artists", Route.Saved("Albums", "album") to "nav-albums")
+private data class Spot(val route: Route, val title: String, val icon: String)
+
+private val savedPlaces = listOf(
+    Spot(Route.Saved("Playlists", "playlist"), "Playlists", "lucide-list-music"), Spot(Route.Saved("Artists", "artist"), "Artists", "nav-artists"),
+    Spot(Route.Saved("Albums", "album"), "Albums", "nav-albums"), Spot(Route.Songs, "Songs", "nav-songs"), Spot(Route.Downloads, "Downloads", "lucide-download"),
+    Spot(Route.LocalFiles, "Local Files", "lucide-folder"), Spot(Route.Navidrome, "Navidrome", "lucide-headphones"), Spot(Route.OwnPlaylists, "Anora Playlists", "nav-all-playlists"),
+    Spot(Route.History, "Listening History", "lucide-history"), Spot(Route.Wrapped, "Wrapped", "lucide-sparkles"),
+)
 
 @Composable
 private fun LibraryPage() = Page {
-    title("Library")
-    items(4) { i ->
-        val (route, icon) = savedKinds.getOrNull(i) ?: (Route.Songs to "nav-songs")
+    item("title") {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Library", 34, Modifier.weight(1f), Bold)
+            RoundButton("lucide-settings", "Settings") { Nav.open(Route.Settings) }
+        }
+    }
+    val places = savedPlaces + listOf(Service.YouTube, Service.Spotify).filter { it in Accounts.all }.map { Spot(Route.AccountPlaylists(it), "${it.title} Playlists", it.icon) }
+    items(places.size, { places[it].title }) { i ->
+        val (route, name, icon) = places[i]
         Column(Modifier.padding(horizontal = 20.dp).tap { Nav.open(route) }) {
             Row(Modifier.fillMaxWidth().height(48.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Icon(icon, 26.dp, Ink.accent)
-                Text((route as? Route.Saved)?.title ?: "Songs", 20, Modifier.weight(1f))
+                Text(name, 20, Modifier.weight(1f))
                 Icon("lucide-chevron-right", 18.dp, Ink.tertiary)
             }
             Divider(40.dp)
@@ -237,7 +268,8 @@ private fun LibraryPage() = Page {
 
 // Search
 
-object Search {
+/** What a search looks in: YouTube Music, or the listener's own server. */
+open class Finder(private val cmd: String) {
     var text by mutableStateOf(""); private set
     var filter by mutableStateOf("Top Results")
     var results by mutableStateOf<SearchResults?>(null); private set
@@ -255,7 +287,7 @@ object Search {
         job = app.launch {
             delay(wait)
             try {
-                results = SearchResults(Core.page("search", "q" to query))
+                results = SearchResults(Core.page(cmd, "q" to query))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -265,6 +297,40 @@ object Search {
     }
 }
 
+object Search : Finder("search")
+
+/** The listener's Navidrome server. */
+object Server : Finder("navidrome_search") {
+    val home = Loader { Core.page("navidrome").shelves() }
+    fun reset() { type(""); home.reset() }
+}
+
+@Composable
+private fun ServerBody() {
+    LaunchedEffect(Unit) { Accounts.load() }
+    if (Accounts.all[Service.Navidrome]?.expired != false) return AccountBody(Service.Navidrome)
+    if (Server.text.isBlank()) return Loaded(Server.home) { shelves ->
+        DetailList {
+            title("Navidrome")
+            item("search") { ServerSearch() }
+            if (shelves.isEmpty()) item("none") { Empty("No Music", "Your server has no music yet.", Modifier.fillMaxWidth()) }
+            shelves(shelves)
+        }
+    }
+    val results = Server.results
+    val error = Server.error
+    DetailList {
+        title("Navidrome")
+        item("search") { ServerSearch() }
+        if (error != null) item("error") { Empty("Can't Search", error, Modifier.fillMaxWidth()) }
+        else if (results == null) item("wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Spinner() } }
+        else found(Server, results)
+    }
+}
+
+@Composable
+private fun ServerSearch() = Field(Server.text, "Search Your Server", Modifier.padding(horizontal = 20.dp).padding(bottom = 18.dp)) { Server.type(it) }
+
 @Composable
 private fun SearchPage() {
     val results = Search.results
@@ -272,27 +338,31 @@ private fun SearchPage() {
     if (error != null) return Empty("Can't Search", error)
     if (Search.text.isBlank()) return SearchCategories()
     if (results == null) return Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner() }
-    val filters = listOf("Top Results" to results.top, "Songs" to results.songs, "Albums" to results.albums, "Artists" to results.artists, "Playlists" to results.playlists)
-    val items = filters.first { it.first == Search.filter }.second
     Page {
         title("Search")
-        item("filters") {
-            LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
-                items(filters.size) { i ->
-                    val name = filters[i].first
-                    val on = name == Search.filter
-                    Text(name, 15, Modifier.tap { Search.filter = name }.background(if (on) Ink.accent else Ink.fill, CircleShape).padding(14.dp, 8.dp), Semibold, if (on) Color.White else Ink.primary)
-                }
+        found(Search, results)
+    }
+}
+
+private fun LazyListScope.found(search: Finder, results: SearchResults) {
+    val filters = listOf("Top Results" to results.top, "Songs" to results.songs, "Albums" to results.albums, "Artists" to results.artists, "Playlists" to results.playlists)
+    val items = filters.first { it.first == search.filter }.second
+    item("filters") {
+        LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+            items(filters.size) { i ->
+                val name = filters[i].first
+                val on = name == search.filter
+                Text(name, 15, Modifier.tap { search.filter = name }.background(if (on) Ink.accent else Ink.fill, CircleShape).padding(14.dp, 8.dp), Semibold, if (on) Color.White else Ink.primary)
             }
         }
-        if (items.isEmpty()) item("none") { Empty("No Results", "Check the spelling, or try something else.", Modifier.fillMaxWidth()) }
-        items(items.size, { "${Search.filter} ${items[it].id}" }) { i ->
-            val item = items[i]
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                val track = item.track
-                if (track != null) TrackRow(track) { Player.play(track, Source("Search", "search")) } else ItemRow(item)
-                Divider(60.dp)
-            }
+    }
+    if (items.isEmpty()) item("none") { Empty("No Results", "Check the spelling, or try something else.", Modifier.fillMaxWidth()) }
+    items(items.size, { "${search.filter} ${items[it].id}" }) { i ->
+        val item = items[i]
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            val track = item.track
+            if (track != null) TrackRow(track) { Player.play(track, Source("Search", "search")) } else ItemRow(item)
+            Divider(60.dp)
         }
     }
 }
@@ -356,11 +426,24 @@ fun EntryPage(entry: Entry) = when (val route = entry.route) {
     is Route.Grid -> Detail { DetailList { title(route.title); grid(route.items) } }
     is Route.Saved -> Detail { SavedBody(route) }
     Route.Songs -> Detail { SongsBody() }
+    Route.Downloads -> Detail { DownloadsBody() }
+    Route.LocalFiles -> Detail { LocalFilesBody() }
+    Route.Navidrome -> Detail(right = { if (Service.Navidrome in Accounts.all) RoundButton("lucide-settings", "Server") { Nav.open(Route.Account(Service.Navidrome)) } }) { ServerBody() }
+    Route.History -> Detail { HistoryBody() }
+    Route.Wrapped -> Detail { WrappedBody() }
+    Route.OwnPlaylists -> Detail(right = { RoundButton("lucide-plus", "New Playlist") { Playlists.create() } }) { OwnPlaylistsBody() }
+    is Route.AccountPlaylists -> Detail { AccountPlaylistsBody(entry, route.service) }
+    Route.Settings -> Detail { SettingsBody() }
+    is Route.Account -> Detail { AccountBody(route.service) }
+    Route.Equalizer -> Detail { EqualizerBody() }
+    Route.Sleep -> Detail { SleepBody() }
+    Route.LyricSources -> Detail { LyricSourcesBody() }
+    Route.EditedSongs -> Detail { EditedSongsBody() }
 }
 
 /** A page with a back button; its content scrolls under the buttons. */
 @Composable
-private fun Detail(right: @Composable RowScope.() -> Unit = {}, plain: Boolean = false, content: @Composable () -> Unit) = Box(Modifier.fillMaxSize().background(Ink.background)) {
+fun Detail(right: @Composable RowScope.() -> Unit = {}, plain: Boolean = false, content: @Composable () -> Unit) = Box(Modifier.fillMaxSize().background(Ink.background)) {
     content()
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     if (!plain) Box(Modifier.fillMaxWidth().height(top + 30.dp).background(Brush.verticalGradient(0f to Ink.background.copy(0.95f), 0.5f to Ink.background.copy(0.8f), 1f to Ink.background.copy(0f))))
@@ -372,7 +455,7 @@ private fun Detail(right: @Composable RowScope.() -> Unit = {}, plain: Boolean =
 }
 
 @Composable
-private fun DetailList(content: LazyListScope.() -> Unit) = LazyColumn(
+fun DetailList(content: LazyListScope.() -> Unit) = LazyColumn(
     Modifier.fillMaxSize(), content = content,
     contentPadding = PaddingValues(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp, bottom = BarsRoom),
 )
@@ -412,7 +495,7 @@ private fun BrowseBody(entry: Entry, route: Route.Browse) = Loaded(entry.browse)
 }
 
 @Composable
-private fun PlayButtons(tracks: List<Track>, source: Source, modifier: Modifier = Modifier) = Row(modifier, Arrangement.spacedBy(14.dp)) {
+fun PlayButtons(tracks: List<Track>, source: Source, modifier: Modifier = Modifier) = Row(modifier, Arrangement.spacedBy(14.dp)) {
     @Composable
     fun button(name: String, icon: String, run: () -> Unit) = Row(
         Modifier.weight(1f).height(48.dp).tap(onTap = run).background(Ink.fill, CircleShape), Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
@@ -428,7 +511,7 @@ private fun PlayButtons(tracks: List<Track>, source: Source, modifier: Modifier 
 private fun RowScope.ListButtons(entry: Entry, album: Boolean) {
     val page = entry.list.value ?: return
     val saved = Library.has(page.id)
-    RoundButton(if (saved) "lucide-check" else "lucide-plus", if (saved) "Remove from Library" else "Add to Library", if (saved) Ink.accent else Ink.primary) {
+    if (!page.id.startsWith("own:")) RoundButton(if (saved) "lucide-check" else "lucide-plus", if (saved) "Remove from Library" else "Add to Library", if (saved) Ink.accent else Ink.primary) {
         val header = page.header
         Library.toggle(Item.of(if (album) "album" else "playlist", page.id, header.title, header.subtitle, header.artistsJson, header.thumbnail))
     }
@@ -436,7 +519,21 @@ private fun RowScope.ListButtons(entry: Entry, album: Boolean) {
         var menu by remember { mutableStateOf(false) }
         RoundButton("lucide-more-horizontal", "More") { menu = true }
         Menu(menu, { menu = false }) {
-            listOf(Choice("Play Next", "menu-play-next") { Player.enqueue(page.tracks, true) }, Choice("Play Last", "menu-play-last") { Player.enqueue(page.tracks, false) })
+            val own = page.id.startsWith("own:")
+            listOfNotNull(
+                Choice("Play Next", "menu-play-next") { Player.enqueue(page.tracks, true) }, Choice("Play Last", "menu-play-last") { Player.enqueue(page.tracks, false) },
+                Choice("Download", "menu-download", line = true) { Files.download(page.tracks) },
+                Choice("Add to Playlist", "menu-add-to-playlist", Playlists.choices(page.tracks)),
+                if (album || Accounts.all[Service.YouTube] == null || !(own || page.id.startsWith("spotify:"))) null else Choice("Copy to YouTube Music", "brand-si-youtubemusic") {
+                    Card.say("Copying…", "This can take a minute for a long playlist. You can keep using Anora.")
+                    act {
+                        val done = Core.call("copy_playlist", "name" to page.header.title, "tracks" to json(page.tracks.map { it.json })) as org.json.JSONObject
+                        Card.say("Playlist Copied", "${done.optInt("copied")} of ${done.optInt("total")} songs are now in “${page.header.title}” on YouTube Music.")
+                    }
+                },
+                if (own) Choice("Rename", "lucide-pen-tool", line = true) { Playlists.rename(page.id, page.header.title) } else null,
+                if (own) Choice("Delete Playlist", "lucide-trash2") { Playlists.delete(page.id, page.header.title) } else null,
+            )
         }
     }
 }
@@ -488,7 +585,7 @@ private fun RowScope.ArtistButtons(entry: Entry) {
         Menu(menu, { menu = false }) {
             listOfNotNull(
                 Choice(if (saved) "Unfavourite" else "Favourite", if (saved) "t-star-filled" else "t-star") { toggle() },
-                Choice("Share Artist", "menu-share") { share(context, "https://music.youtube.com/channel/${page.id}") },
+                if (page.id.startsWith("navidrome:")) null else Choice("Share Artist", "menu-share") { share(context, "https://music.youtube.com/channel/${page.id}") },
                 page.songs.firstOrNull()?.let { Choice("Create Station", "menu-radio") { Player.station(it) } },
             )
         }
@@ -498,13 +595,20 @@ private fun RowScope.ArtistButtons(entry: Entry) {
 @Composable
 private fun ArtistBody(entry: Entry) = Loaded(entry.artist) { page ->
     val source = Source(page.name, "artist", page.id)
+    var hero by remember { mutableStateOf<String?>(null) }
+    // The chosen service's picture; YouTube's own when it has none or takes long.
+    LaunchedEffect(page.name, Settings.artistArt) {
+        val asked = async { runCatching { Core.call("artist_art", "name" to page.name) as? org.json.JSONObject }.getOrNull()?.text("hero_url") }
+        hero = withTimeoutOrNull(1500) { asked.await() } ?: page.hero
+        asked.await()?.let { hero = it }
+    }
     val latest = page.shelves.filter { it.layout == "square" }.mapNotNull { it.items.firstOrNull() }
         .filter { it.kind == "album" }.maxByOrNull { it.subtitle.takeLast(4).toIntOrNull() ?: 0 }
     val similar = page.shelves.filter { it.layout == "circle" }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = BarsRoom)) {
         item("hero") {
             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1f).background(Ink.fill)) {
-                Picture(rememberCover(page.hero, 1200), Modifier.fillMaxSize(), ContentScale.Crop)
+                Picture(rememberCover(hero, 1200), Modifier.fillMaxSize(), ContentScale.Crop)
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.5f to Color.Transparent, 1f to Color.Black.copy(0.5f))))
                 Row(Modifier.align(Alignment.BottomStart).padding(20.dp, 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
                     Text(page.name, 34, Modifier.weight(1f), Bold, Color.White, 2)

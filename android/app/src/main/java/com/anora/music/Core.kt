@@ -204,11 +204,18 @@ data class PlayerState(
     val repeat: String = "off",
     val autoplay: Boolean = true,
     val revision: Int = 0,
+    /** The computer this is the player of, if not the phone. */
+    val device: String? = null,
+    val volume: Float = 1f,
+    val speed: Double = 1.0,
+    /** The music just came to the phone and waits for the app to start it. */
+    val resume: Boolean = false,
 ) {
     constructor(json: JSONObject) : this(
         json.str("status"), json.optBoolean("want_play"), json.text("error"), json.text("entry_id"),
         json.optJSONObject("track")?.let(::Track), json.number("duration") ?: 0.0,
         json.optBoolean("shuffle"), json.str("repeat"), json.optBoolean("autoplay"), json.optInt("revision"),
+        json.text("device"), json.optDouble("volume", 1.0).toFloat(), json.optDouble("speed", 1.0), json.optBoolean("resume"),
     )
 }
 

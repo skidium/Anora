@@ -5,17 +5,20 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use audio::{Dsp, Engine, Event, Media, TrackSpec};
 use model::{AlbumRef, Track};
 use parking_lot::Mutex;
-use providers::youtube::YouTube;
+use providers::navidrome;
+use providers::youtube::{YouTube, is_video_id};
 use serde_json::{Value, json};
-use state::player::{BackPlan, NextPlan, PlayerState};
+use state::player::{BackPlan, Handoff, NextPlan, PlayerState};
 use state::queue::{QueueEntry, QueueSource, Tier};
 use state::settings::PlaybackSettings;
 
-use crate::accounts::{Accounts, SPOTIFY, song_for};
+use crate::accounts::{Accounts, SPOTIFY};
+use crate::remote::Remote;
+use crate::songs::Songs;
 
 /// Songs in a row that may fail before playback stops trying the next one.
 const MAX_FAILURES: u32 = 3;
@@ -37,16 +40,22 @@ struct Inner {
     failures: u32,
     /// Goes up whenever the queue changes, so the app knows to fetch it.
     revision: u64,
+    /// Music came from another device: the app asks for the sound, then plays.
+    resume: bool,
 }
 
 #[derive(Default)]
 pub struct Core {
     pub yt: Arc<YouTube>,
     pub accounts: Accounts,
+    pub songs: Songs,
     /// Opened by the first song: iOS wants the audio session active first.
     pub(crate) engine: Mutex<Option<Arc<Engine>>>,
     inner: Mutex<Inner>,
     settings: Mutex<PlaybackSettings>,
+    /// The revision and the second last kept for the next run.
+    kept: Mutex<(u64, i64)>,
+    pub remote: Remote,
 }
 
 impl Core {
@@ -113,7 +122,7 @@ impl Core {
 
     pub fn radio(self: &Arc<Self>, track: Track) -> Result<Value> {
         self.engine()?;
-        let track = if track.video_id.starts_with(SPOTIFY) { song_for(&self.yt, &track)? } else { track };
+        let track = self.on_youtube(&track)?;
         let mut s = self.inner.lock();
         if s.player.start_radio(&track) {
             s.revision += 1;
@@ -121,7 +130,7 @@ impl Core {
             self.begin(&mut s, 0, true)?;
         }
         drop(s);
-        let list = self.yt.radio(&track.video_id)?;
+        let list = self.allowed(self.yt.radio(&track.video_id)?);
         let mut s = self.inner.lock();
         s.player.append_radio(&track, list, Tier::Context);
         s.revision += 1;
@@ -156,7 +165,7 @@ impl Core {
     pub fn play(self: &Arc<Self>) -> Result<Value> {
         let engine = self.engine()?;
         let mut s = self.inner.lock();
-        s.want_play = true;
+        (s.want_play, s.resume) = (true, false);
         engine.run_output(true);
         if s.loading || s.player.current().is_none() {
             return Ok(Value::Null);
@@ -174,7 +183,9 @@ impl Core {
     }
 
     pub fn pause(&self) -> Value {
-        self.inner.lock().want_play = false;
+        let mut s = self.inner.lock();
+        (s.want_play, s.resume) = (false, false);
+        drop(s);
         if let Some(e) = self.engine.lock().as_ref() {
             e.pause();
             e.run_output(false);
@@ -183,6 +194,7 @@ impl Core {
     }
 
     pub fn next(self: &Arc<Self>) -> Result<Value> {
+        self.engine()?;
         let mut s = self.inner.lock();
         s.failures = 0;
         self.advance(&mut s, false)
@@ -203,17 +215,75 @@ impl Core {
     }
 
     pub fn seek(self: &Arc<Self>, to: f64) -> Result<Value> {
-        let engine = self.engine()?;
         let mut s = self.inner.lock();
-        if s.loading || s.error.is_some() {
-            s.start_sec = to;
-        } else {
-            engine.seek(to);
+        let engine = self.engine.lock().clone();
+        // The song a new run starts with isn't in the engine until it plays.
+        let ours = engine.filter(|e| e.snapshot().key.as_deref() == s.player.current().map(|c| c.entry_id.as_str()));
+        match ours {
+            Some(engine) if !s.loading && s.error.is_none() => engine.seek(to),
+            _ => s.start_sec = to,
         }
         Ok(Value::Null)
     }
 
+    pub fn restore(&self) -> Value {
+        let mut s = self.inner.lock();
+        if s.player.current().is_none()
+            && let Some(left) = self.songs.session()
+        {
+            s.player.take_over(&left);
+            s.start_sec = left.position;
+            s.revision += 1;
+        }
+        Value::Null
+    }
+
+    // ---- The music on its way to or from a computer ----------------------------------
+
+    pub fn wants(&self) -> bool {
+        self.inner.lock().want_play
+    }
+
+    pub fn has_song(&self) -> bool {
+        self.inner.lock().player.current().is_some()
+    }
+
+    pub fn hand_over(&self) -> Option<Handoff> {
+        let s = self.inner.lock();
+        s.player.hand_over(self.position(&s), s.want_play)
+    }
+
+    pub fn take_over(&self, from: &Handoff) {
+        let mut s = self.inner.lock();
+        if let Some(e) = self.engine.lock().as_ref() {
+            e.stop();
+        }
+        s.player.take_over(from);
+        s.seq += 1;
+        s.revision += 1;
+        (s.want_play, s.loading, s.error, s.prepared) = (false, false, None, None);
+        (s.start_sec, s.resume) = (from.position, from.play);
+    }
+
+    /// Keeps the queue when it changed, and the place in the song every five seconds.
+    fn keep(&self, s: &Inner, position: f64) {
+        let Some(current) = s.player.current() else { return };
+        let (now, mut kept) = ((s.revision, position as i64 / 5), self.kept.lock());
+        if kept.0 != now.0 {
+            self.songs.save_queue(&Handoff {
+                queue: s.player.queue.clone(), index: s.player.index,
+                shuffle: s.player.shuffle, repeat: s.player.repeat, autoplay: s.player.autoplay,
+                position: 0.0, play: false,
+            });
+        }
+        if *kept != now {
+            self.songs.save_position(&current.entry_id, position);
+        }
+        *kept = now;
+    }
+
     pub fn jump(self: &Arc<Self>, index: usize) -> Result<Value> {
+        self.engine()?;
         let mut s = self.inner.lock();
         s.failures = 0;
         match s.player.jump_to(index) {
@@ -234,7 +304,8 @@ impl Core {
         Ok(Value::Null)
     }
 
-    pub fn state(&self) -> Value {
+    /// What this phone plays; `state` in `remote.rs` is what the app shows.
+    pub fn here(&self) -> Value {
         let s = self.inner.lock();
         let snap = self.engine.lock().as_ref().map(|e| e.snapshot()).unwrap_or_default();
         let current = s.player.current();
@@ -253,19 +324,23 @@ impl Core {
         let duration = current.and_then(|e| e.track.duration_sec).map(f64::from).or(snap.duration_sec.filter(|_| ours));
         self.accounts.heard(current.map(|e| (e.entry_id.as_str(), &e.track, duration.unwrap_or(0.0) as u32)), status == "playing");
         self.accounts.renew_when_due(&self.yt);
+        let position = if ours { snap.position_sec } else { s.start_sec };
+        self.keep(&s, position);
         json!({
             "status": status,
             "want_play": s.want_play,
+            "resume": s.resume,
             "error": s.error,
             "entry_id": current.map(|e| &e.entry_id),
             "track": current.map(|e| &e.track),
-            "position": if ours { snap.position_sec } else { s.start_sec },
+            "position": position,
             // YouTube's own figure: the container of a fragmented file can claim more.
             "duration": duration,
             "shuffle": s.player.shuffle,
             "repeat": s.player.repeat,
             "autoplay": s.player.autoplay,
             "revision": s.revision,
+            "songs": self.songs.revision.load(std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -285,7 +360,7 @@ impl Core {
     fn begin(self: &Arc<Self>, s: &mut Inner, index: usize, play: bool) -> Result<Value> {
         s.player.started(index);
         s.revision += 1;
-        s.want_play = play;
+        (s.want_play, s.resume) = (play, false);
         self.load(s, 0.0);
         self.top_up(s, false);
         self.find_album(s);
@@ -366,15 +441,28 @@ impl Core {
 
     /// The song's stream, and the song itself when the track was its video.
     fn resolve(&self, track: &Track, attempt: usize) -> Result<(Option<Track>, TrackSpec)> {
-        if let Some(path) = track.local_path.as_ref() {
-            return Ok((None, TrackSpec {
-                key: String::new(), media: Media::File(path.into()), start_sec: 0.0,
-                loudness_db: None, duration_hint: track.duration_sec.map(f64::from),
+        let file = |path: String| TrackSpec {
+            key: String::new(), media: Media::File(path.into()), start_sec: 0.0,
+            loudness_db: None, duration_hint: track.duration_sec.map(f64::from),
+        };
+        if let Some(path) = track.local_path.clone().filter(|p| std::path::Path::new(p).exists()) {
+            return Ok((None, file(path)));
+        }
+        let matched = track.video_id.starts_with(SPOTIFY).then(|| self.on_youtube(track)).transpose()?;
+        if let Some(path) = self.songs.file_of(matched.as_ref().unwrap_or(track)) {
+            return Ok((matched, file(path)));
+        }
+        if track.video_id.starts_with("local:") {
+            bail!("This file isn't on the phone any more");
+        }
+        if track.video_id.starts_with(navidrome::PREFIX) {
+            let (source, _) = navidrome::stream(&track.video_id, &storage::cache_dir().join("navidrome"))?;
+            return Ok((None, match source {
+                navidrome::Source::File(path) => file(path.to_string_lossy().into()),
+                navidrome::Source::Url(url) => TrackSpec { media: Media::Http { url, length: None }, ..file(String::new()) },
             }));
         }
-        let song = if track.video_id.starts_with(SPOTIFY) {
-            Some(song_for(&self.yt, track)?)
-        } else if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
+        let song = if matched.is_some() { matched } else if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
         let id = &song.as_ref().unwrap_or(track).video_id;
         let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id)? };
         let spec = TrackSpec {
@@ -402,7 +490,7 @@ impl Core {
             return Self::set_album(s, &entry, album);
         }
         // A Spotify song is asked for once its YouTube song is in its place.
-        if entry.track.local_path.is_some() || entry.track.video_id.starts_with(SPOTIFY) {
+        if entry.track.local_path.is_some() || !is_video_id(&entry.track.video_id) {
             return;
         }
         let core = self.clone();
@@ -458,6 +546,12 @@ impl Core {
         });
     }
 
+    fn allowed(&self, mut list: Vec<Track>) -> Vec<Track> {
+        let hide = self.songs.options.lock().content.hide_explicit;
+        list.retain(|t| !(hide && t.explicit));
+        list
+    }
+
     /// Autoplay: more songs like this one once the queue runs low. `start`
     /// plays the first of them, when the queue has already ended.
     fn top_up(self: &Arc<Self>, s: &mut Inner, start: bool) {
@@ -467,7 +561,8 @@ impl Core {
         let Some(seed) = s.player.autoplay_seed_needed(start) else { return };
         let (core, seq) = (self.clone(), s.seq);
         thread::spawn(move || {
-            let Ok(list) = core.yt.radio(&seed.video_id) else { return };
+            let Ok(list) = core.on_youtube(&seed).and_then(|song| core.yt.radio(&song.video_id)) else { return };
+            let list = core.allowed(list);
             let mut s = core.inner.lock();
             if s.player.append_radio(&seed, list, Tier::Autoplay) == 0 {
                 return;
@@ -581,6 +676,27 @@ mod tests {
             assert!(Instant::now() < until, "timed out waiting for {what}: {v}");
             thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    #[test]
+    fn the_next_run_starts_where_this_one_was_left() {
+        let source = QueueSource { title: "Test".into(), kind: state::queue::SourceType::Search, id: None };
+        let core = crate::songs::tests::core();
+        let tracks = ["a", "b", "c"].map(crate::songs::tests::track);
+        core.inner.lock().player.play_tracks(&tracks, 1, source);
+        {
+            let mut s = core.inner.lock();
+            s.player.started(1);
+            s.revision += 1;
+        }
+        core.seek(42.0).unwrap();
+        let left = core.state();
+        *core.inner.lock() = Inner::default();
+        assert_eq!(core.state()["status"], "idle");
+        core.restore();
+        let back = core.state();
+        assert_eq!((&back["track"], &back["entry_id"], &back["position"]), (&left["track"], &left["entry_id"], &json!(42.0)));
+        assert_eq!(core.queue()["entries"].as_array().unwrap().len(), 3);
     }
 
     /// The engine alone, on a silent file: run in the iPhone simulator, where

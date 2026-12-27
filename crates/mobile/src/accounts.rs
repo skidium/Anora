@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail};
 use auth::window::Service;
 use model::{HeaderInfo, ItemKind, MusicItem, PlaylistPage, Track};
 use parking_lot::Mutex;
-use providers::scrobble::{LastFm, Scrobble};
+use providers::navidrome;
+use providers::scrobble::{LastFm, ListenBrainz, Scrobble};
 use providers::spotify::{LIKED_SONGS_ID, Library, SpotifyPlaylist, SpotifyTrack, WebLibrary, match_on_youtube};
 use providers::youtube::{Credentials, YouTube};
 use serde::Deserialize;
@@ -20,6 +21,8 @@ use storage::{Database, PendingScrobble, Secrets};
 
 const KEY_LASTFM_API: &str = "lastfm.api";
 const KEY_LASTFM_SESSION: &str = "lastfm.session";
+const KEY_LISTENBRAINZ: &str = "listenbrainz.account";
+const KEY_NAVIDROME: &str = "navidrome.login";
 /// How often the YouTube Music login is renewed, as on the desktop.
 const RENEW_EVERY: Duration = Duration::from_secs(20 * 60);
 /// What a Spotify song or playlist id starts with, among YouTube's.
@@ -31,6 +34,8 @@ pub enum Account {
     YouTube,
     Spotify,
     LastFm,
+    ListenBrainz,
+    Navidrome,
 }
 
 #[derive(Default)]
@@ -46,6 +51,8 @@ pub struct Accounts {
 struct Plays {
     /// Kept here too: the keychain is closed while the phone is locked.
     lastfm: Option<LastFm>,
+    listenbrainz: Option<ListenBrainz>,
+    rules: ScrobbleSettings,
     private: bool,
     clock: ScrobbleClock,
     track: Option<Track>,
@@ -65,7 +72,7 @@ fn lastfm() -> Option<LastFm> {
     })
 }
 
-fn use_saved_login(yt: &YouTube) {
+pub fn use_saved_login(yt: &YouTube) {
     yt.set_credentials(match auth::google::session() {
         auth::google::Session::Cookies { cookie, auth_user } => Some(Credentials::Cookies { cookie, auth_user, page_id: None }),
         _ => None,
@@ -80,7 +87,10 @@ impl Accounts {
     /// Takes up the saved logins. Runs before anything is asked of YouTube.
     pub fn restore(&self, yt: &YouTube) {
         use_saved_login(yt);
-        self.plays.lock().lastfm = lastfm().filter(|f| f.session_key.is_some());
+        navidrome::set_login(Secrets.get_json(KEY_NAVIDROME));
+        let mut p = self.plays.lock();
+        p.lastfm = lastfm().filter(|f| f.session_key.is_some());
+        p.listenbrainz = Secrets.get_json::<Value>(KEY_LISTENBRAINZ).and_then(|a| Some(ListenBrainz::new(a["token"].as_str()?)));
     }
 
     /// Who is signed in. Asks the services for the names, so it takes a moment.
@@ -99,7 +109,9 @@ impl Accounts {
             (youtube.join().ok().flatten(), spotify)
         });
         let lastfm = Secrets.get_json::<Value>(KEY_LASTFM_SESSION).map(|s| json!({ "name": s["name"], "expired": false }));
-        json!({ "youtube": youtube, "spotify": spotify, "lastfm": lastfm, "lastfm_key": Secrets.get(KEY_LASTFM_API).is_some() })
+        let listenbrainz = Secrets.get_json::<Value>(KEY_LISTENBRAINZ).map(|s| json!({ "name": s["name"], "expired": false }));
+        let navidrome = navidrome::login().map(|l| json!({ "name": l.user, "expired": false }));
+        json!({ "navidrome": navidrome, "youtube": youtube, "spotify": spotify, "lastfm": lastfm, "listenbrainz": listenbrainz, "lastfm_key": Secrets.get(KEY_LASTFM_API).is_some() })
     }
 
     /// Keeps the login a service's own page left in the app's sign-in screen.
@@ -110,7 +122,7 @@ impl Accounts {
                 use_saved_login(yt);
             }
             Account::Spotify => Service::Spotify.save(cookies)?,
-            Account::LastFm => bail!("Last.fm connects with an API key"),
+            Account::LastFm | Account::ListenBrainz | Account::Navidrome => bail!("This account connects with a key"),
         }
         Ok(())
     }
@@ -125,6 +137,14 @@ impl Accounts {
             Account::LastFm => {
                 Secrets.delete(KEY_LASTFM_SESSION);
                 self.plays.lock().lastfm = None;
+            }
+            Account::ListenBrainz => {
+                Secrets.delete(KEY_LISTENBRAINZ);
+                self.plays.lock().listenbrainz = None;
+            }
+            Account::Navidrome => {
+                Secrets.delete(KEY_NAVIDROME);
+                navidrome::set_login(None);
             }
         }
     }
@@ -158,6 +178,22 @@ impl Accounts {
         Ok(json!(true))
     }
 
+    /// Keeps the listener's ListenBrainz token once the service takes it.
+    pub fn listenbrainz_connect(&self, token: &str) -> Result<Value> {
+        let account = ListenBrainz::new(token.trim());
+        let name = account.validate()?;
+        Secrets.set_json(KEY_LISTENBRAINZ, &json!({ "token": account.token, "name": name }))?;
+        self.plays.lock().listenbrainz = Some(account);
+        Ok(json!(name))
+    }
+
+    /// Signs in to the listener's server. Only a token made from the password is kept.
+    pub fn navidrome_connect(&self, server: &str, user: &str, password: &str) -> Result<Value> {
+        let login = navidrome::connect(server, user, password)?;
+        Secrets.set_json(KEY_NAVIDROME, &login)?;
+        Ok(json!(login.user))
+    }
+
     // ---- Staying signed in ---------------------------------------------------------
 
     /// Called often while the app runs: renews the login when it's due.
@@ -178,19 +214,27 @@ impl Accounts {
 
     // ---- Scrobbling ----------------------------------------------------------------
 
+    pub fn set_rules(&self, rules: ScrobbleSettings) {
+        self.plays.lock().rules = rules;
+    }
+
     pub fn set_private(&self, on: bool) {
         let mut p = self.plays.lock();
         p.private = on;
         p.clock.stop();
     }
 
+    pub fn private(&self) -> bool {
+        self.plays.lock().private
+    }
+
     /// Called often: `song` is the current queue entry, its track and its length.
     pub fn heard(&self, song: Option<(&str, &Track, u32)>, playing: bool) {
         let mut p = self.plays.lock();
-        if p.lastfm.is_none() || p.private {
+        if !p.sends() {
             return p.clock.stop();
         }
-        let (rules, now) = (ScrobbleSettings::default(), now_ms());
+        let (rules, now) = (p.rules.clone(), now_ms());
         if p.clock.key() != song.map(|(id, ..)| id) {
             p.over(now);
         }
@@ -215,6 +259,10 @@ impl Accounts {
 }
 
 impl Plays {
+    fn sends(&self) -> bool {
+        !self.private && ((self.lastfm.is_some() && self.rules.lastfm_enabled) || (self.listenbrainz.is_some() && self.rules.listenbrainz_enabled))
+    }
+
     fn over(&mut self, now: u64) {
         let started = self.clock.started_at_secs();
         if self.clock.finish(now) == Some(ScrobbleEvent::Scrobble) {
@@ -227,17 +275,18 @@ impl Plays {
     }
 
     fn send_from(&self, scrobble: bool, started_at: i64) {
-        let (Some(fm), Some(track)) = (self.lastfm.clone(), self.track.as_ref()) else { return };
+        let Some(track) = self.track.as_ref() else { return };
+        if !scrobble && !self.rules.send_now_playing {
+            return;
+        }
         let play = play_of(track, started_at);
-        std::thread::spawn(move || {
-            if !scrobble {
-                let _ = fm.now_playing(&play);
-                return;
-            }
-            if let Err(e) = deliver(&fm, play) {
-                log::warn!("scrobble: {e:#}");
-            }
-        });
+        if let Some(fm) = self.lastfm.clone().filter(|_| self.rules.lastfm_enabled) {
+            let play = play.clone();
+            std::thread::spawn(move || if scrobble { deliver("lastfm", play, |p| fm.scrobble(p)) } else { let _ = fm.now_playing(&play); });
+        }
+        if let Some(lb) = self.listenbrainz.clone().filter(|_| self.rules.listenbrainz_enabled) {
+            std::thread::spawn(move || if scrobble { deliver("listenbrainz", play, |p| lb.scrobble(p)) } else { let _ = lb.now_playing(&play); });
+        }
     }
 }
 
@@ -255,13 +304,19 @@ fn play_of(track: &Track, started_at: i64) -> Scrobble {
 
 /// Sends the play after any that couldn't be sent before; without a
 /// connection it waits with them on the phone.
-fn deliver(fm: &LastFm, play: Scrobble) -> Result<()> {
+fn deliver(service: &str, play: Scrobble, send: impl Fn(&Scrobble) -> Result<()>) {
+    if let Err(e) = send_waiting(service, play, send) {
+        log::warn!("{service}: {e:#}");
+    }
+}
+
+fn send_waiting(service: &str, play: Scrobble, send: impl Fn(&Scrobble) -> Result<()>) -> Result<()> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _turn = ONE_AT_A_TIME.lock();
     let db = Database::open(&storage::data_dir().join("library.db"))?;
     db.queue_scrobble(&PendingScrobble {
         id: 0,
-        service: "lastfm".into(),
+        service: service.into(),
         artist: play.artist,
         title: play.title,
         album: play.album,
@@ -269,8 +324,8 @@ fn deliver(fm: &LastFm, play: Scrobble) -> Result<()> {
         started_at: play.started_at,
         attempts: 0,
     })?;
-    for p in db.pending_scrobbles("lastfm")? {
-        match fm.scrobble(&Scrobble { artist: p.artist, title: p.title, album: p.album, duration_sec: p.duration_sec, started_at: p.started_at }) {
+    for p in db.pending_scrobbles(service)? {
+        match send(&Scrobble { artist: p.artist, title: p.title, album: p.album, duration_sec: p.duration_sec, started_at: p.started_at }) {
             // Turned away for good: sending it again changes nothing.
             Err(e) if !format!("{e:#}").contains("ignored the scrobble") => {
                 db.scrobble_failed(p.id)?;
@@ -358,13 +413,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_timed_without_lastfm_or_in_a_private_session() {
+    fn nothing_is_timed_without_an_account_paused_or_in_a_private_session() {
         let accounts = Accounts::default();
         let track = SpotifyTrack { id: "1".into(), title: "T".into(), artists: vec!["A".into()], album: None, duration_sec: 100, explicit: false, image: None }.as_pending_track();
         accounts.heard(Some(("e", &track, 100)), true);
         assert_eq!(accounts.plays.lock().clock.key(), None);
         // A key that can't reach anyone: only the clock is looked at.
         accounts.plays.lock().lastfm = Some(LastFm { api_key: String::new(), secret: String::new(), session_key: None });
+        accounts.heard(Some(("e", &track, 100)), true);
+        assert_eq!(accounts.plays.lock().clock.key(), None);
+        accounts.set_rules(ScrobbleSettings { lastfm_enabled: true, ..Default::default() });
         accounts.heard(Some(("e", &track, 100)), true);
         assert_eq!(accounts.plays.lock().clock.key(), Some("e"));
         accounts.set_private(true);

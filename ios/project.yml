@@ -8,7 +8,7 @@ settings:
   base:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
-    MARKETING_VERSION: "1.9.1"
+    MARKETING_VERSION: "1.10.0"
     CURRENT_PROJECT_VERSION: "1"
     ARCHS: arm64
 targets:
@@ -31,6 +31,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        NSLocalNetworkUsageDescription: To play and control the music on your computer, on the same Wi-Fi.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
   AnoraUITests:
     type: bundle.ui-testing

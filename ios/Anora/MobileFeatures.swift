@@ -28,6 +28,7 @@ final class MobileStore {
         var lyricOverrides: [String: String]?
         var preferSyllables: Bool?
         var edits: [String: Track]?
+        var choices: Choices?
     }
     private static let disk = DispatchQueue(label: "anora.mobile-library", qos: .utility)
     private static let file = URL.applicationSupportDirectory.appending(path: "mobile-library.json")
@@ -35,6 +36,13 @@ final class MobileStore {
     private(set) var playlists: [PersonalPlaylist] = []
     private(set) var files: [Track] = []
     private(set) var listens: [Listen] = []
+    let phone = PhoneFiles()
+    var choices = Choices() { didSet { if choices != oldValue { chose(oldValue) } } }
+    /// Goes up when the pages have to load again, in another language for one.
+    private(set) var feeds = 0
+    /// Nothing is sent while the saved choices are being read.
+    @ObservationIgnored private var ready = false
+    @ObservationIgnored private var starting: Task<Void, Never>?
     var playback = PlaybackOptions() { didSet { save() } }
     var privateSession = false { didSet { save() } }
     static let lyricProviders: [(String, String)] = [
@@ -60,8 +68,14 @@ final class MobileStore {
     private(set) var sleepEnd: Date?
 
     init() {
+        read()
+        ready = true
+    }
+
+    private func read() {
         guard let data = try? Data(contentsOf: Self.file),
               let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return }
+        choices = saved.choices ?? Choices()
         playlists = saved.playlists
         edits = saved.edits ?? [:]
         files = saved.files
@@ -83,8 +97,9 @@ final class MobileStore {
     }
 
     private func save() {
+        guard ready else { return }
         let saved = Saved(playlists: playlists, files: files, listens: listens, playback: playback, privateSession: privateSession,
-                          lyricOrder: lyricOrder, disabledLyrics: disabledLyrics, lyricOverrides: lyricOverrides, preferSyllables: preferSyllables, edits: edits)
+                          lyricOrder: lyricOrder, disabledLyrics: disabledLyrics, lyricOverrides: lyricOverrides, preferSyllables: preferSyllables, edits: edits, choices: choices)
         let file = Self.file
         Self.disk.async {
             do {
@@ -92,6 +107,72 @@ final class MobileStore {
                 try JSONEncoder().encode(saved).write(to: file, options: .atomic)
             } catch { NSLog("Could not save mobile library: %@", error.localizedDescription) }
         }
+    }
+
+    /// Tells Rust the choices, once and before the first page: that opens in the right language then.
+    func start() async {
+        if starting == nil {
+            starting = Task {
+                await sendPlace()
+                await sendOptions()
+                await applyPlayback()
+                await send(Command(cmd: "private", on: privateSession))
+                await send(Command(cmd: "restore"))
+                // Also finds the downloads again after an update: iOS moves the app's folder then.
+                phone.scan()
+            }
+        }
+        await starting?.value
+    }
+
+    private func send(_ command: Command) async {
+        do { let _: Nothing? = try await Core.call(command, on: Core.player) } catch { NSLog("%@ not taken: %@", command.cmd, error.localizedDescription) }
+    }
+
+    private func sendPlace() async {
+        let here = Locale.current
+        await send(Command(cmd: "locale", hl: choices.language.isEmpty ? here.language.languageCode?.identifier ?? "en" : choices.language,
+                           gl: choices.region.isEmpty ? here.region?.identifier ?? "US" : choices.region))
+    }
+
+    func sendOptions() async {
+        let c = choices
+        await send(Command(cmd: "options", options: Options(
+            content: .init(hideExplicit: c.hideExplicit, artistArt: c.artistArt),
+            library: .init(folders: c.folders.compactMap(path), localEverywhere: c.ownFiles, favouritesOnYoutube: c.favouritesOnYoutube, localSort: c.localSort),
+            lyrics: .init(providers: lyricOrder, disabled: Array(disabledLyrics), preferSyllables: preferSyllables),
+            scrobble: .init(lastfmEnabled: c.lastfm, listenbrainzEnabled: c.listenbrainz, sendNowPlaying: c.nowPlaying),
+            downloads: .init(folder: PhoneFiles.folder.path, embedArtwork: c.embedArtwork, embedLyrics: c.embedLyrics))))
+    }
+
+    private func chose(_ old: Choices) {
+        guard ready else { return }
+        save()
+        let new = choices
+        Task {
+            let moved = new.language != old.language || new.region != old.region
+            if moved { await sendPlace() }
+            await sendOptions()
+            if moved || new.hideExplicit != old.hideExplicit { feeds += 1 }
+            if new.folders != old.folders { phone.scan() } else if new.localSort != old.localSort { await phone.load() }
+        }
+    }
+
+    /// Folders outside Anora stay open for as long as it runs.
+    @ObservationIgnored private var opened: [Data: String] = [:]
+    private func path(_ folder: Choices.Folder) -> String? {
+        if let path = opened[folder.bookmark] { return path }
+        var stale = false
+        guard let url = try? URL(resolvingBookmarkData: folder.bookmark, bookmarkDataIsStale: &stale), url.startAccessingSecurityScopedResource() else { return nil }
+        opened[folder.bookmark] = url.path
+        return url.path
+    }
+
+    func addFolder(_ url: URL) throws {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard !choices.folders.contains(where: { path($0) == url.path }) else { return }
+        choices.folders.append(.init(name: url.lastPathComponent, bookmark: try url.bookmarkData()))
     }
 
     func edited(_ track: Track) -> Track {
@@ -243,8 +324,10 @@ struct MobileLibraryLinks: View {
             link("Anora Playlists", "music.note.list") { PersonalPlaylistsView() }
             link("YouTube Music Playlists", "play.circle") { AccountPlaylistsView(account: .youtube) }
             link("Spotify Playlists", "waveform.circle") { AccountPlaylistsView(account: .spotify) }
-            link("Local Files", "folder") { MobileTracksView(kind: .files) }
-            link("Listening History", "clock") { MobileTracksView(kind: .history) }
+            link("Downloads", "arrow.down.circle") { DownloadsView() }
+            link("Local Files", "folder") { LocalFilesView() }
+            link("Navidrome", "server.rack") { NavidromeView() }
+            link("Listening History", "clock") { HistoryView() }
             link("Wrapped", "sparkles") { WrappedView() }
         }
     }
@@ -317,54 +400,22 @@ struct PersonalPlaylistView: View {
     }
 }
 
-struct MobileTracksView: View {
-    enum Kind { case files, history }
-    var kind: Kind
+struct HistoryView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
-    @State private var importing = false
-    @State private var error: String?
     @State private var confirm = false
-    @State private var removing: Track?
+
     var body: some View {
-        let tracks = kind == .files ? library.mobile.files : library.mobile.listens.map(\.track)
-        let source = QueueSource(title: kind == .files ? "Local Files" : "History", kind: "library")
+        let tracks = library.mobile.listens.map(\.track)
+        let source = QueueSource(title: "History", kind: "library")
         List {
             PlayButtons(tracks: tracks, source: source)
             ForEach(Array(tracks.enumerated()), id: \.offset) { _, track in
                 TrackRow(track: track) { player.play(tracks, from: tracks.firstIndex(of: track) ?? 0, source: source) }
-                    .swipeActions {
-                        if kind == .files {
-                            Button("Delete", role: .destructive) { removing = track }
-                        }
-                    }
             }
         }
-        .confirmationDialog("Delete local audio?", isPresented: Binding {
-            removing != nil
-        } set: { if !$0 { removing = nil } }, titleVisibility: .visible) {
-            Button("Delete Audio", role: .destructive) {
-                if let removing { library.mobile.removeFile(removing) }
-                removing = nil
-            }
-        }
-        .navigationTitle(source.title)
-        .toolbar {
-            if kind == .files {
-                Button("Import Audio", systemImage: "plus") { importing = true }
-            } else {
-                Button("Clear", role: .destructive) { confirm = true }
-            }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.audio, UTType(filenameExtension: "lrc") ?? .plainText], allowsMultipleSelection: true) { result in
-            Task {
-                do { try await library.mobile.importAudio(result.get()) }
-                catch { self.error = error.localizedDescription }
-            }
-        }
-        .alert("Import failed", isPresented: Binding { error != nil } set: { if !$0 { error = nil } }) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
+        .navigationTitle("History")
+        .toolbar { Button("Clear", role: .destructive) { confirm = true } }
         .confirmationDialog("Clear listening history?", isPresented: $confirm, titleVisibility: .visible) {
             Button("Clear History", role: .destructive) { library.mobile.clearHistory() }
         }
@@ -440,8 +491,9 @@ struct MobileSettingsView: View {
         @Bindable var store = library.mobile
         Form {
             Section("Accounts") {
-                NavigationLink("YouTube Music, Spotify and Last.fm") { SignInView() }
+                NavigationLink("YouTube Music, Spotify, Last.fm and ListenBrainz") { SignInView() }
             }
+            GeneralSettings()
             Section("Playback") {
                 Toggle("Normalize Volume", isOn: $store.playback.normalize)
                 Toggle("Skip Silence", isOn: $store.playback.skipSilence)
@@ -482,16 +534,41 @@ struct MobileSettingsView: View {
                     Button("Cancel Timer") { store.cancelSleep() }
                 }
             }
-            Section("Library") {
-                NavigationLink("Edited Songs") { EditedSongsView() }
-            }
             Section("Lyrics") {
-                NavigationLink("Lyric Sources") { LyricSourcesView() }
-                Toggle("Prefer Syllable Timing", isOn: $store.preferSyllables)
+                Toggle("Show Lyrics", isOn: $store.choices.showLyrics)
+                if store.choices.showLyrics {
+                    Picker("Text Size", selection: $store.choices.lyricsSize) {
+                        ForEach(["small", "medium", "large"], id: \.self) { Text($0.capitalized).tag($0) }
+                    }
+                    Toggle("Dim Inactive Lines", isOn: $store.choices.dimLyrics)
+                    Toggle(isOn: $store.choices.letters) {
+                        Text("Letter-by-Letter Lyrics")
+                        Text("In word-by-word lyrics, each letter rises a little as it's sung.")
+                    }
+                    Toggle(isOn: $store.preferSyllables) {
+                        Text("Prefer Syllable Timing")
+                        Text("Keep looking for word-by-word timing when a source only times whole lines.")
+                    }
+                    NavigationLink("Lyric Sources") { LyricSourcesView() }
+                }
+            }
+            Section {
+                Toggle("Artwork in Downloads", isOn: $store.choices.embedArtwork)
+                Toggle("Lyrics in Downloads", isOn: $store.choices.embedLyrics)
+                Toggle(isOn: $store.choices.ownFiles) {
+                    Text("Play My Own Files")
+                    Text("When a song is also in your music folders, play that file instead.")
+                }
+                NavigationLink("Music Folders") { LocalFilesView() }
+                NavigationLink("Edited Songs") { EditedSongsView() }
+            } header: {
+                Text("Downloads & Files")
+            } footer: {
+                Text("Songs come from YouTube Music as AAC at 128 kbps, the only quality it offers.")
             }
             Section("Privacy") {
                 Toggle("Private Session", isOn: $store.privateSession)
-                Text("Private plays are excluded from local listening history and Last.fm.").font(.footnote).foregroundStyle(.secondary)
+                Text("Private plays are left out of your listening history, Last.fm and ListenBrainz.").font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Settings")

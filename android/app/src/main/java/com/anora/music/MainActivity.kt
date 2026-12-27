@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -83,7 +82,7 @@ private fun Root() {
     val background = Ink.background
     // The phone's own clock and buttons: light over the player, which is always dark.
     val window = LocalActivity.current?.window
-    val darkBars = !isSystemInDarkTheme() && !Nav.player
+    val darkBars = !isDark() && !Nav.player
     if (window != null) LaunchedEffect(window, darkBars) {
         WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = darkBars; isAppearanceLightNavigationBars = darkBars }
     }
@@ -125,7 +124,14 @@ private fun Root() {
             Bars(bars)
             NowPlaying(bars, maxWidth, maxHeight)
         }
-        Player.problem?.let { Alert("Can't Play", it) { Player.problem = null } }
+        LaunchedEffect(Player.problem) { Player.problem?.let { Card.say("Can't Play", it); Player.problem = null } }
+        LaunchedEffect(Unit) {
+            if (Settings.askedToSignIn) return@LaunchedEffect
+            Settings.askedToSignIn = true
+            Card.ask("Sign In to Anora", "Use your own playlists and recommendations from YouTube Music or Spotify, and keep a record of what you play. You can also do this later from Library, under Settings.", "Sign In") { Nav.show(Tab.Library); Nav.open(Route.Settings) }
+        }
+        Web.page?.let { WebPage(it) }
+        Card.open?.invoke()
     }
 }
 
@@ -198,16 +204,5 @@ private fun SearchBar(at: BarsPlace) {
             )
         }
         if (Search.text.isNotEmpty()) Box(Modifier.size(36.dp).tap(label = "Clear") { Search.type("") }, Alignment.Center) { Icon("lucide-x", 18.dp, Ink.secondary, label = "Clear") }
-    }
-}
-
-@Composable
-private fun Alert(title: String, text: String, onClose: () -> Unit) = Dialog(onClose) {
-    Column(Modifier.width(290.dp).background(Ink.glass, RoundedCornerShape(30.dp)).padding(18.dp), Arrangement.spacedBy(8.dp)) {
-        Text(title, 17, Modifier.padding(horizontal = 8.dp), Semibold, lines = 3)
-        Text(text, 15, Modifier.padding(horizontal = 8.dp), lines = 10, color = Ink.secondary)
-        Box(Modifier.padding(top = 10.dp).fillMaxWidth().height(48.dp).tap(onTap = onClose).background(Ink.accent, CircleShape), Alignment.Center) {
-            Text("OK", 17, weight = Semibold, color = androidx.compose.ui.graphics.Color.White, align = TextAlign.Center)
-        }
     }
 }

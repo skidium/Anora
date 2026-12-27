@@ -111,7 +111,61 @@ impl Default for PlayerState {
     }
 }
 
+/// The player on its way to another device, or kept for the next run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Handoff {
+    pub queue: Vec<QueueEntry>,
+    pub index: isize,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub autoplay: bool,
+    #[serde(default)]
+    pub position: f64,
+    #[serde(default)]
+    pub play: bool,
+}
+
+/// The song as another device can play it, or `None` when it's a file only this one has.
+pub fn portable(track: &Track) -> Option<Track> {
+    let id = &track.video_id;
+    if ["local:", "src:", "module:"].iter().any(|own| id.starts_with(own)) {
+        return None;
+    }
+    Some(elsewhere(track))
+}
+
+/// The song as another device shows it, without the files of this one.
+pub fn elsewhere(track: &Track) -> Track {
+    let mut track = Track { local_path: None, ..track.clone() };
+    if track.thumbnail.as_ref().is_some_and(|t| !t.starts_with("http") && !t.starts_with("navidrome:")) {
+        track.thumbnail = (!track.video_id.contains(':')).then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.video_id));
+    }
+    track
+}
+
 impl PlayerState {
+    pub fn hand_over(&self, position: f64, play: bool) -> Option<Handoff> {
+        portable(&self.current()?.track)?;
+        let mut index = self.index;
+        let mut queue = Vec::with_capacity(self.queue.len());
+        for (i, entry) in self.queue.iter().enumerate() {
+            match portable(&entry.track) {
+                Some(track) => queue.push(QueueEntry { track, ..entry.clone() }),
+                None if (i as isize) < self.index => index -= 1,
+                None => {}
+            }
+        }
+        Some(Handoff { queue, index, shuffle: self.shuffle, repeat: self.repeat, autoplay: self.autoplay, position, play })
+    }
+
+    /// Puts the player of another device in this one's place.
+    pub fn take_over(&mut self, from: &Handoff) {
+        self.queue = from.queue.clone();
+        self.index = if from.index < from.queue.len() as isize { from.index.max(-1) } else { -1 };
+        (self.shuffle, self.repeat, self.autoplay) = (from.shuffle, from.repeat, from.autoplay);
+        self.canonical = None;
+    }
+
     pub fn current(&self) -> Option<&QueueEntry> {
         usize::try_from(self.index).ok().and_then(|i| self.queue.get(i))
     }
@@ -204,7 +258,7 @@ impl PlayerState {
         if queued >= MAX_QUEUED_AUTOPLAY {
             return None;
         }
-        let seedable = |id: &str, exhausted: &HashSet<String>| !exhausted.contains(id) && !id.starts_with("local:") && !id.starts_with("src:");
+        let seedable = |id: &str, exhausted: &HashSet<String>| !exhausted.contains(id) && !["local:", "src:", "navidrome:"].iter().any(|own| id.starts_with(own));
         let mut seed = self.current().map(|e| e.track.clone())?;
         if !seedable(&seed.video_id, &self.exhausted_seeds) {
             seed = self.queue[..self.index as usize]
@@ -452,6 +506,23 @@ mod tests {
             local_path: None,
             video: None,
         }
+    }
+
+    #[test]
+    fn hands_over_what_the_other_device_can_play() {
+        let mut p = PlayerState::default();
+        let download = Track { local_path: Some("C:/b.m4a".into()), thumbnail: Some("file://C:/b.jpg".into()), ..track("b") };
+        p.play_tracks(&[track("local:C:/a.flac"), download, track("module:0:x"), track("c")], 1, album());
+        p.index = 1;
+        let hand = p.hand_over(42.0, true).unwrap();
+        let mut other = PlayerState::default();
+        other.take_over(&serde_json::from_str(&serde_json::to_string(&hand).unwrap()).unwrap());
+        assert_eq!(other.queue.iter().map(|e| e.track.video_id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
+        let now = &other.current().unwrap().track;
+        assert_eq!((now.video_id.as_str(), &now.local_path), ("b", &None));
+        assert!(now.thumbnail.as_ref().unwrap().starts_with("https:"));
+        p.index = 0;
+        assert!(p.hand_over(0.0, true).is_none());
     }
 
     fn album() -> QueueSource {

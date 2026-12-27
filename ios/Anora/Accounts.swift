@@ -10,7 +10,7 @@ struct LoginCookie: Encodable {
 }
 
 enum Account: String, Identifiable {
-    case youtube, spotify, lastfm
+    case youtube, spotify, lastfm, listenbrainz, navidrome
     var id: String { rawValue }
 
     var name: String {
@@ -18,6 +18,8 @@ enum Account: String, Identifiable {
         case .youtube: "YouTube Music"
         case .spotify: "Spotify"
         case .lastfm: "Last.fm"
+        case .listenbrainz: "ListenBrainz"
+        case .navidrome: "Navidrome"
         }
     }
 
@@ -26,6 +28,8 @@ enum Account: String, Identifiable {
         case .youtube: "play.circle"
         case .spotify: "waveform.circle"
         case .lastfm: "dot.radiowaves.left.and.right"
+        case .listenbrainz: "headphones"
+        case .navidrome: "server.rack"
         }
     }
 
@@ -33,7 +37,8 @@ enum Account: String, Identifiable {
         switch self {
         case .youtube: "Your playlists and your own recommendations"
         case .spotify: "Your playlists, played from YouTube Music"
-        case .lastfm: "Keeps a record of what you play"
+        case .lastfm, .listenbrainz: "Keeps a record of what you play"
+        case .navidrome: "The music on your own server"
         }
     }
 
@@ -42,7 +47,7 @@ enum Account: String, Identifiable {
         switch self {
         case .youtube: URL(string: "https://accounts.google.com/ServiceLogin?ltmpl=music&service=youtube&passive=true&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Faction_handle_signin%3Dtrue%26app%3Ddesktop%26next%3Dhttps%253A%252F%252Fmusic.youtube.com%252F")
         case .spotify: URL(string: "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F")
-        case .lastfm: nil
+        case .lastfm, .listenbrainz, .navidrome: nil
         }
     }
 
@@ -55,21 +60,23 @@ enum Account: String, Identifiable {
             return has("SAPISID", "youtube.com") && (has("__Secure-1PSID", "youtube.com") || has("SID", "youtube.com"))
                 && (has("LOGIN_INFO", "youtube.com") || host == "music.youtube.com")
         case .spotify: return has("sp_dc", "spotify.com")
-        case .lastfm: return false
+        case .lastfm, .listenbrainz, .navidrome: return false
         }
     }
 }
 
-private struct Login: Decodable {
+struct Login: Decodable {
     var name: String
     /// The service ended it, so it has to be done again.
     var expired: Bool
 }
 
-private struct Logins: Decodable {
+struct Logins: Decodable {
     var youtube: Login?
     var spotify: Login?
     var lastfm: Login?
+    var listenbrainz: Login?
+    var navidrome: Login?
     var lastfmKey: Bool
 
     subscript(_ account: Account) -> Login? {
@@ -77,6 +84,8 @@ private struct Logins: Decodable {
         case .youtube: youtube
         case .spotify: spotify
         case .lastfm: lastfm
+        case .listenbrainz: listenbrainz
+        case .navidrome: navidrome
         }
     }
 }
@@ -107,6 +116,7 @@ struct AccountsStart: ViewModifier {
 }
 
 struct SignInView: View {
+    @Environment(Library.self) private var library
     @AppStorage("signIns") private var signIns = 0
     @State private var logins: Logins?
     @State private var page: Account?
@@ -115,13 +125,22 @@ struct SignInView: View {
     /// What went wrong, shown in the service's own row: the keyboard can hide the rest.
     @State private var problems: [Account: String] = [:]
     @State private var enteringKey = false
+    @State private var enteringToken = false
+    @State private var token = ""
     @State private var key = ""
     @State private var secret = ""
 
     var body: some View {
+        @Bindable var store = library.mobile
         Form {
             Section {
                 row(.youtube)
+                if connected(.youtube) {
+                    Toggle(isOn: $store.choices.favouritesOnYoutube) {
+                        Text("Favourites on YouTube Music")
+                        Text("The star also adds the song to Liked Music on YouTube Music.")
+                    }
+                }
                 row(.spotify)
             } footer: {
                 Text("You sign in on the service's own page, which closes by itself. Anora never sees your password.")
@@ -129,8 +148,28 @@ struct SignInView: View {
             Section {
                 row(.lastfm)
                 if enteringKey { keyFields }
+                if connected(.lastfm) { Toggle("Send Plays to Last.fm", isOn: $store.choices.lastfm) }
             } footer: {
                 Text("Last.fm needs a free API key of your own. You only enter it once.")
+            }
+            Section {
+                row(.listenbrainz)
+                if enteringToken {
+                    if let link = URL(string: "https://listenbrainz.org/settings/") { Link("Open ListenBrainz Settings", destination: link) }
+                    SecureField("User token", text: $token).accessibilityIdentifier("listenbrainz-token").submitLabel(.go).onSubmit(connectToken)
+                    Button("Save and Connect", action: connectToken).disabled(token.isEmpty || busy != nil)
+                }
+                if connected(.listenbrainz) { Toggle("Send Plays to ListenBrainz", isOn: $store.choices.listenbrainz) }
+            } footer: {
+                if enteringToken { Text("Copy the user token from your ListenBrainz settings and paste it here.") }
+            }
+            if connected(.lastfm) || connected(.listenbrainz) {
+                Section {
+                    Toggle(isOn: $store.choices.nowPlaying) {
+                        Text("Show What's Playing Now")
+                        Text("On Last.fm and ListenBrainz.")
+                    }
+                }
             }
         }
         .navigationTitle("Sign In to Anora")
@@ -162,6 +201,17 @@ struct SignInView: View {
         }
     }
 
+    private func connected(_ account: Account) -> Bool { logins?[account].map { !$0.expired } ?? false }
+
+    private func connectToken() {
+        guard !token.isEmpty, busy == nil else { return }
+        run(.listenbrainz) {
+            let _: String = try await Core.page(Command(cmd: "listenbrainz_connect", token: token.trimmingCharacters(in: .whitespacesAndNewlines)))
+            token = ""
+            enteringToken = false
+        }
+    }
+
     private func row(_ account: Account) -> some View {
         let login = logins?[account]
         return HStack(spacing: 14) {
@@ -186,7 +236,7 @@ struct SignInView: View {
                 }
                 .accessibilityLabel("Sign out of \(account.name)")
             } else {
-                Button(account == .lastfm ? "Connect" : "Sign In") { start(account) }
+                Button(account.page == nil ? "Connect" : "Sign In") { start(account) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("Sign in to \(account.name)")
                     .accessibilityIdentifier("sign-in-\(account.rawValue)")
@@ -218,8 +268,10 @@ struct SignInView: View {
 
     private func start(_ account: Account) {
         problems[account] = nil
-        if account != .lastfm {
+        if account.page != nil {
             page = account
+        } else if account == .listenbrainz {
+            enteringToken = true
         } else if logins?.lastfmKey == true, !enteringKey {
             // The fields come up as well, in case the kept key is wrong.
             connect()
@@ -372,6 +424,7 @@ struct AccountPlaylistsView: View {
 extension Track {
     /// The song's own page, to share.
     var link: URL? {
+        if videoId.hasPrefix("local:") || videoId.hasPrefix("navidrome:") { return nil }
         if videoId.hasPrefix("spotify:") { return URL(string: "https://open.spotify.com/track/\(videoId.dropFirst(8))") }
         return URL(string: "https://music.youtube.com/watch?v=\(videoId)")
     }

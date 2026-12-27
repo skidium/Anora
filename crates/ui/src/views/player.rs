@@ -153,7 +153,19 @@ impl Anora {
                     ),
                 );
         }
+        let devices = cx.weak_entity();
+        let elsewhere = self.remote.active();
         actions = actions
+            .child(
+                div().when(volume_open, |d| d.opacity(0.0)).child(
+                    Button::new("player-devices")
+                        .ghost()
+                        .xsmall()
+                        .child(svg_icon("lucide-monitor-smartphone", 18.0, if elsewhere { p.key } else { p.secondary }))
+                        .tooltip(if elsewhere { "Playing on your phone" } else { "Devices" })
+                        .dropdown_menu(move |menu, _, cx| crate::remote::devices_menu(menu, devices.clone(), cx)),
+                ),
+            )
             .child(
                 action("lyrics", svg_icon(if lyrics_on { "t-lyrics-active" } else { "t-lyrics" }, 18.0, if lyrics_on { p.primary } else { p.secondary }).into_any_element(), lyrics_on, true, volume_open)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -245,7 +257,7 @@ impl Anora {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(svg().path(crate::assets::web_icon("logo-mark")).w(px(26.0)).h(px(26.0 * 484.0 / 730.0)).text_color(p.tertiary))
+                .child(svg().path(crate::assets::web_icon("logo-mark")).w(px(26.0)).h(px(26.0 * 268.0 / 405.0)).text_color(p.tertiary))
                 .into_any_element();
         };
         let art_el = artwork(self, np.artwork_url.as_deref(), 34.0, 6.0, false, cx);

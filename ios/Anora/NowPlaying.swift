@@ -217,6 +217,7 @@ struct NowPlayingView: View {
     /// How far the queue has carried the playing song from its place.
     @State private var carried: CGFloat = 0
     @State private var editing: TrackEditRequest?
+    @State private var choosingDevice = false
     private let margin: CGFloat = 32
     /// What the big title takes from the stage, below the cover.
     private let titleRoom: CGFloat = 89
@@ -395,18 +396,21 @@ struct NowPlayingView: View {
     private var bottom: some View {
         HStack(alignment: .top, spacing: 0) {
             toggle("Lyrics", panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", 20, .lyrics).frame(maxWidth: .infinity)
-            VStack(spacing: 0) {
-                Image(systemName: player.output?.icon ?? "airplay.audio")
-                    .font(.system(size: 20, weight: .medium))
-                    .frame(width: 44, height: 40)
-                    // The system's own button does the work, unseen.
-                    .overlay { RoutePicker() }
-                Text(player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1).padding(.top, 6)
+            Button { choosingDevice = true } label: {
+                VStack(spacing: 0) {
+                    Image(systemName: player.state.device != nil ? "desktopcomputer" : player.output?.icon ?? "airplay.audio")
+                        .font(.system(size: 20, weight: .medium))
+                        .frame(width: 44, height: 40)
+                    Text(player.state.device ?? player.output?.name ?? " ").font(.caption2.weight(.medium)).lineLimit(1).padding(.top, 6)
+                }
+                .contentShape(.rect)
             }
+            .buttonStyle(.plain)
             .opacity(0.55)
             .frame(maxWidth: .infinity)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("AirPlay")
+            .accessibilityLabel("Play On")
+            .accessibilityIdentifier("devices")
+            .sheet(isPresented: $choosingDevice) { DevicesView() }
             toggle("Queue", "list.bullet", 20.5, .queue)
                 .overlay(alignment: .topTrailing) {
                     if panel != .queue, let mode = player.state.shuffle ? "shuffle" : player.state.repeat == "one" ? "repeat.1" : player.state.repeat == "all" ? "repeat" : nil {
@@ -726,26 +730,30 @@ private struct VolumeRow: View {
     @State private var lows = 0
     @State private var highs = 0
     private let volume = Volume.shared
+    @Environment(Player.self) private var player
+
+    private var level: Double { player.state.device != nil ? player.state.volume ?? 1 : volume.level }
+    private func set(_ new: Double) { if player.state.device != nil { player.setVolume(new) } else { volume.set(new) } }
 
     var body: some View {
         let push = held == nil && pull == 0 ? volume.push : pull
         let reach = Bar.reach(held: held != nil, push: push)
         HStack(spacing: 11) {
             icon("speaker.fill", hits: lows, x: -reach.left)
-            Bar(value: volume.level, glide: .spring(duration: 0.29, bounce: 0), held: $held, push: Binding { push } set: { pull = $0 }, moved: volume.set)
+            Bar(value: level, glide: .spring(duration: 0.29, bounce: 0), held: $held, push: Binding { push } set: { pull = $0 }, moved: set)
             icon("speaker.wave.3.fill", hits: highs, x: reach.right)
         }
         .font(.system(size: 14.2))
         .background { SystemVolume().allowsHitTesting(false).accessibilityHidden(true) }
-        .onChange(of: held ?? volume.level) { old, new in
+        .onChange(of: held ?? level) { old, new in
             if new <= 0, old > 0 { lows += 1 }
             if new >= 1, old < 1 { highs += 1 }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Volume")
         .accessibilityIdentifier("volume")
-        .accessibilityValue(volume.level.formatted(.percent.precision(.fractionLength(0))))
-        .accessibilityAdjustableAction { volume.set(min(1, max(0, volume.level + ($0 == .increment ? 0.0625 : -0.0625)))) }
+        .accessibilityValue(level.formatted(.percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { set(min(1, max(0, level + ($0 == .increment ? 0.0625 : -0.0625)))) }
     }
 
     /// Goes along with its end of the bar, and jumps when the volume gets to that end.
@@ -783,7 +791,7 @@ private struct SystemVolume: UIViewRepresentable {
     func updateUIView(_ view: Spot, context: Context) {}
 }
 
-private struct RoutePicker: UIViewRepresentable {
+struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.tintColor = .clear
@@ -802,6 +810,7 @@ struct LyricsView: View {
     var loading: Bool
     @Binding var controls: Bool
     @Environment(Player.self) private var player
+    @Environment(Library.self) private var library
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var current: Int?
@@ -834,6 +843,7 @@ struct LyricsView: View {
     }
 
     var body: some View {
+        let choices = library.mobile.choices
         if let lyrics {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -842,7 +852,7 @@ struct LyricsView: View {
                         let active = !lyrics.synced || current.map { first...max(first, $0) ~= i } ?? false
                         // How many lines away from the light.
                         let away = CGFloat(i < first ? first - i : i - (current ?? 0))
-                        let haze: CGFloat = active || browsing ? 0 : min(4, 0.9 + away * 0.4)
+                        let haze: CGFloat = active || browsing || !choices.dimLyrics ? 0 : min(4, 0.9 + away * 0.4)
                         let light: Animation = browsing ? .easeOut(duration: 0.2) : Glide.light
                         Button {
                             player.seek(to: line.start / 1000)
@@ -851,7 +861,8 @@ struct LyricsView: View {
                             reveal()
                         } label: {
                             LineView(line: line, until: !lyrics.synced ? line.start : i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
-                                     active: active, passed: i < first, dim: active || browsing ? 0.39 : 0.15) { places.heights[i] = $0 }
+                                     active: active, passed: i < first, dim: active || browsing || !choices.dimLyrics ? 0.39 : 0.15,
+                                     size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters && !still) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
@@ -896,6 +907,8 @@ struct LyricsView: View {
             .accessibilityIdentifier("lyrics")
         } else if loading {
             Waiting()
+        } else if !choices.showLyrics {
+            ContentUnavailableView("Lyrics Are Off", systemImage: "quote.bubble", description: Text("Turn them on in Settings, at the top of Home."))
         } else {
             ContentUnavailableView("No Lyrics", systemImage: "quote.bubble", description: Text("Nobody has written down this song's words yet."))
         }
@@ -1032,6 +1045,8 @@ private struct LineView: View {
     var active: Bool
     var passed: Bool
     var dim: Double
+    var size: CGFloat
+    var letters: Bool
     /// Told the height without the adlib.
     var measured: (CGFloat) -> Void
     @Environment(Player.self) private var player
@@ -1044,7 +1059,7 @@ private struct LineView: View {
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim, letters: letters)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words)
                         .animation(Glide.light) { $0.textRenderer(singing) }
@@ -1065,7 +1080,7 @@ private struct LineView: View {
                 .padding(.bottom, Self.gap)
             }
         }
-        .font(.system(size: 34, weight: .bold))
+        .font(.system(size: size, weight: .bold))
         .multilineTextAlignment(line.trailing ? .trailing : .leading)
         .frame(maxWidth: .infinity, alignment: line.trailing ? .trailing : .leading)
         // Leaves the other singer's side free.
@@ -1121,6 +1136,19 @@ private struct Singing: TextRenderer {
     var end: Double
     var lit: Double
     var dim: Double
+    /// Each letter rises a little as the white reaches it.
+    var letters: Bool
+
+    private func paint(_ run: Text.Layout.Run, in context: GraphicsContext) {
+        guard letters, let word = run[WordTime.self] else { return context.draw(run) }
+        for i in run.indices {
+            let at = word.start + (word.end - word.start) * Double(i) / Double(max(1, run.count))
+            let gone = min(1, max(0, (now - at) / 800))
+            var letter = context
+            letter.translateBy(x: 0, y: -3 * (1 - pow(1 - gone, 3)) * lit)
+            letter.draw(run[i])
+        }
+    }
 
     var animatableData: AnimatablePair<Double, Double> {
         get { AnimatablePair(lit, dim) }
@@ -1159,7 +1187,7 @@ private struct Singing: TextRenderer {
             for run in row {
                 var base = context
                 base.opacity = dim
-                base.draw(run)
+                paint(run, in: base)
             }
             guard lit > 0, let first = row.first, let last = row.last else { continue }
             let box = first.typographicBounds.rect.union(last.typographicBounds.rect)
@@ -1179,7 +1207,7 @@ private struct Singing: TextRenderer {
                                                     endPoint: CGPoint(x: edge + 1, y: 0)))
                 }
             }
-            for run in row { white.draw(run) }
+            for run in row { paint(run, in: white) }
         }
     }
 }

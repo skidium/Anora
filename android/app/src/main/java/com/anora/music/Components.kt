@@ -63,6 +63,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 // Loading
@@ -71,13 +72,14 @@ import kotlinx.coroutines.launch
 class Loader<T : Any>(private val load: suspend () -> T) {
     var value by mutableStateOf<T?>(null); private set
     var error by mutableStateOf<String?>(null); private set
-    private var busy = false
+    private var job: Job? = null
+    /** Counts the resets, so a page on the screen loads again. */
+    var turn by mutableIntStateOf(0); private set
 
     fun start() {
-        if (busy || value != null) return
-        busy = true
+        if (job?.isActive == true || value != null) return
         error = null
-        app.launch {
+        job = app.launch {
             try {
                 value = load()
             } catch (e: CancellationException) {
@@ -85,14 +87,22 @@ class Loader<T : Any>(private val load: suspend () -> T) {
             } catch (e: Exception) {
                 error = e.message ?: "Something went wrong"
             }
-            busy = false
         }
+    }
+
+    /** Forgets what was loaded, for when an account or a setting changes it. */
+    fun reset() {
+        job?.cancel()
+        job = null
+        value = null
+        error = null
+        turn++
     }
 }
 
 @Composable
 fun <T : Any> Loaded(loader: Loader<T>, content: @Composable (T) -> Unit) {
-    LaunchedEffect(loader) { loader.start() }
+    LaunchedEffect(loader, loader.turn) { loader.start() }
     val value = loader.value
     if (value != null) content(value) else Box(Modifier.fillMaxSize(), Alignment.Center) {
         val error = loader.error
@@ -225,10 +235,18 @@ fun goTo(track: Track, line: Boolean = false): List<Choice> = buildList {
     if (artists.size > 1) add(Choice("Go to Artist", "menu-artist", artists.map { Choice(it.name) { open(it) } }, line && isEmpty()))
 }
 
-fun trackMenu(context: Context, track: Track): List<Choice> = buildList {
+/** `list` is the playlist of Anora's own that the song is shown in. */
+fun trackMenu(context: Context, track: Track, list: String? = null): List<Choice> = buildList {
     val saved = Library.has(track)
     add(Choice(if (saved) "Remove from Library" else "Add to Library", if (saved) "lucide-trash2" else "lucide-plus") { Library.toggle(track) })
-    add(Choice("Share Song", "menu-share") { share(context, "https://music.youtube.com/watch?v=${track.id}") })
+    add(Choice("Add to Playlist", "menu-add-to-playlist", Playlists.choices(listOf(track))))
+    if (list != null) add(Choice("Remove from Playlist", "menu-remove-from-playlist") { Playlists.remove(list, track) })
+    val file = Files.saved(track.id)
+    if (file != null) add(Choice("Delete Download", "lucide-trash2") { Card.ask("Delete This Download?", "“${track.title}” is removed from this phone. You can download it again.", "Delete") { Files.delete(file) } })
+    else if (track.id.isVideo && track.playable) add(Choice("Download", "menu-download") { Files.download(listOf(track)) })
+    val address = if (track.id.isVideo) "https://music.youtube.com/watch?v=${track.id}" else if (track.id.startsWith("spotify:")) "https://open.spotify.com/track/${track.id.substringAfterLast(':')}" else null
+    if (address != null) add(Choice("Share Song", "menu-share") { share(context, address) })
+    add(Choice("Edit", "lucide-pen-tool") { edit(track) })
     if (track.playable) {
         add(Choice("Play Next", "menu-play-next", line = true) { Player.enqueue(listOf(track), true) })
         add(Choice("Play Last", "menu-play-last") { Player.enqueue(listOf(track), false) })
@@ -241,7 +259,7 @@ fun trackMenu(context: Context, track: Track): List<Choice> = buildList {
 fun itemMenu(context: Context, item: Item): List<Choice> = item.track?.let { trackMenu(context, it) } ?: buildList {
     val saved = Library.has(item.id)
     add(Choice(if (saved) "Remove from Library" else "Add to Library", if (saved) "lucide-trash2" else "lucide-plus") { Library.toggle(item) })
-    if (item.isArtist) add(Choice("Share Artist", "menu-share") { share(context, "https://music.youtube.com/channel/${item.id}") })
+    if (item.isArtist && !item.id.startsWith("navidrome:")) add(Choice("Share Artist", "menu-share") { share(context, "https://music.youtube.com/channel/${item.id}") })
 }
 
 // Songs
@@ -287,7 +305,8 @@ fun Cover(url: String?, size: Dp, radius: Dp, playing: Boolean = false, height: 
 }
 
 @Composable
-fun TrackRow(track: Track, modifier: Modifier = Modifier, number: Int? = null, artist: Boolean = true, onTap: () -> Unit) {
+fun TrackRow(song: Track, modifier: Modifier = Modifier, number: Int? = null, artist: Boolean = true, list: String? = null, onTap: () -> Unit) {
+    val track = Settings.edited(song)
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val current = Player.isCurrent(track.id)
@@ -308,7 +327,7 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, number: Int? = null, a
         }
         Box(Modifier.size(32.dp, 40.dp).tap(label = "More") { menu = true }, Alignment.CenterEnd) {
             Icon("lucide-more-horizontal", 20.dp, label = "More")
-            Menu(menu, { menu = false }) { trackMenu(context, track) }
+            Menu(menu, { menu = false }) { trackMenu(context, track, list) }
         }
     }
 }
@@ -316,7 +335,7 @@ fun TrackRow(track: Track, modifier: Modifier = Modifier, number: Int? = null, a
 /** A list's songs, with lines between them. */
 fun LazyListScope.tracks(tracks: List<Track>, source: Source, numbered: Boolean = false) = items(tracks.size, { "${tracks[it].id} $it" }, { "track" }) { i ->
     Column(Modifier.padding(horizontal = 20.dp)) {
-        TrackRow(tracks[i], number = if (numbered) tracks[i].index ?: (i + 1) else null, artist = !numbered) { Player.play(tracks, i, source) }
+        TrackRow(tracks[i], number = if (numbered) tracks[i].index ?: (i + 1) else null, artist = !numbered, list = source.id?.takeIf { it.startsWith("own:") }) { Player.play(tracks, i, source) }
         if (i < tracks.lastIndex) Divider(if (numbered) 38.dp else 60.dp)
     }
 }

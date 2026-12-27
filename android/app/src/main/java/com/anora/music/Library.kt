@@ -44,6 +44,7 @@ object Library {
     fun toggle(track: Track) {
         songs = if (has(track)) songs.filter { it.id != track.id } else listOf(track) + songs
         save()
+        if (track.id.isVideo) act { Core.call("like", "id" to track.id, "liked" to has(track)) }
         // The star in the notification.
         Player.onChange?.invoke()
     }

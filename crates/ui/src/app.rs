@@ -17,6 +17,7 @@ use gpui_kit::*;
 
 use audio::{Engine, Snapshot};
 use model::*;
+use providers::navidrome;
 use providers::modules::{Manifest, ModuleEntry, ModuleTrack};
 use providers::spotify::SpotifyPlaylist;
 use providers::youtube::{Account, SearchFilter, YouTube};
@@ -127,6 +128,9 @@ pub enum Page {
     AnoraPlaylist { id: i64, name: String, tracks: Vec<Track> },
     /// Plain YouTube's search results (`Route::YouTube`).
     YouTube(Vec<Track>),
+    /// The listener's Navidrome server: its shelves, or a search there.
+    Navidrome(HomePage),
+    NavidromeSearch(SearchResults),
     Wrapped(Box<storage::wrapped::Wrapped>),
 }
 
@@ -277,6 +281,7 @@ pub struct Anora {
     /// The browser-extension bridge (None when its port was busy).
     pub bridge: Option<auth::bridge::Bridge>,
     pub bridge_error: Option<String>,
+    pub remote: crate::remote::Remote,
     pub liked: HashSet<String>,
     /// What the star was last set to, for each song liked or unliked on YouTube.
     like_asked: HashMap<String, bool>,
@@ -489,11 +494,15 @@ impl Anora {
             ("edit_artist", "Artist"),
             ("edit_album", "Album (blank for none)"),
             ("youtube_search", "Search all of YouTube"),
+            ("navidrome_search", "Search your server"),
+            ("navidrome_server", "Server address, e.g. 192.168.1.5:4533"),
+            ("navidrome_user", "Username"),
+            ("navidrome_password", "Password"),
             ("list_search", "Search songs"),
             ("playlist_search", "Search playlists"),
             ("settings_search", "Search settings"),
         ] {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(key == "navidrome_password"));
             if key == "plugin_search" {
                 subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, _, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -501,11 +510,18 @@ impl Anora {
                     }
                 }));
             }
-            if key == "youtube_search" {
-                subs.push(cx.subscribe_in(&input, window, |this: &mut Anora, input, ev: &InputEvent, _, cx| {
+            if key == "navidrome_password" {
+                subs.push(cx.subscribe_in(&input, window, |this: &mut Anora, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.connect_navidrome(window, cx);
+                    }
+                }));
+            }
+            if key == "youtube_search" || key == "navidrome_search" {
+                subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, input, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. }) {
                         let query = input.read(cx).value().trim().to_string();
-                        this.navigate(Route::YouTube { query }, cx);
+                        this.navigate(if key == "youtube_search" { Route::YouTube { query } } else { Route::Navidrome { query } }, cx);
                     }
                 }));
             }
@@ -592,6 +608,7 @@ impl Anora {
             accounts: Accounts::default(),
             bridge: None,
             bridge_error: None,
+            remote: Default::default(),
             liked: HashSet::new(),
             like_asked: HashMap::new(),
             downloads: HashMap::new(),
@@ -693,6 +710,7 @@ impl Anora {
             app.toast(format!("Your {year} Wrapped is ready: open it from the sidebar"));
         }
         app.start_bridge();
+        app.start_remote();
         app.load_favourites(cx);
         app.connect_accounts(cx);
         app.load_plugins(cx);
@@ -1484,6 +1502,16 @@ impl Anora {
                     self.bg(cx, move || yt.search(&query, filter).map(Page::Search), finish)
                 }
             },
+            Route::Navidrome { query } if query.is_empty() => self.bg(
+                cx,
+                // Not connected yet: the page asks for the server.
+                || if navidrome::login().is_some() { navidrome::home().map(Page::Navidrome) } else { Ok(Page::Navidrome(HomePage::default())) },
+                finish,
+            ),
+            Route::Navidrome { query } => self.bg(cx, move || navidrome::search(&query).map(Page::NavidromeSearch), finish),
+            Route::Album { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::album(&id).map(Page::Album), finish),
+            Route::Artist { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::artist(&id).map(Page::Artist), finish),
+            Route::Playlist { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::playlist(&id).map(Page::Playlist), finish),
             Route::Album { id } => self.bg(cx, move || yt.album(&id).map(Page::Album), finish),
             Route::Artist { id } => self.bg(cx, move || yt.artist(&id).map(Page::Artist), finish),
             Route::Playlist { id } => self.bg(cx, move || yt.playlist(&id).map(Page::Playlist), finish),

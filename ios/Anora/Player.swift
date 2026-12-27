@@ -33,6 +33,8 @@ final class Player {
     /// The system took the output away, so it has to be opened again.
     @ObservationIgnored private var outputLost = false
     @ObservationIgnored private var shownPosition = 0.0
+    /// The last song counted as played: the one left from last time isn't, until it plays.
+    @ObservationIgnored private var heard: String?
     @ObservationIgnored private var artwork: (url: String, image: MPMediaItemArtwork)?
     @ObservationIgnored weak var library: Library?
 
@@ -60,7 +62,7 @@ final class Player {
     /// Smooth between the samples taken four times a second.
     func position(at date: Date = .now) -> Double {
         guard state.status == "playing" else { return sampled }
-        let speed = library?.mobile.playback.speed ?? 1
+        let speed = state.speed ?? 1
         let now = sampled + max(0, date.timeIntervalSince(sampledAt)) * speed
         return duration > 0 ? min(now, duration) : now
     }
@@ -103,7 +105,7 @@ final class Player {
 
     func resume() {
         state.wantPlay = true
-        if outputLost {
+        if outputLost, state.device == nil {
             outputLost = false
             begin(Command(cmd: "reopen_output", play: true))
         } else {
@@ -144,6 +146,12 @@ final class Player {
         send(Command(cmd: "seek", to: seconds))
     }
 
+    /// The computer's, while its music is controlled.
+    func setVolume(_ level: Double) {
+        state.volume = level
+        send(Command(cmd: "volume", to: level))
+    }
+
     func toggleShuffle() { send(Command(cmd: "shuffle")) }
     func cycleRepeat() { send(Command(cmd: "repeat")) }
     func toggleAutoplay() { send(Command(cmd: "autoplay", on: !state.autoplay)) }
@@ -155,6 +163,8 @@ final class Player {
     /// For commands that may start sound: iOS wants the audio session first.
     /// That can take a while, so it happens on the command's queue and not on the screen's thread.
     private func begin(_ command: Command, on queue: DispatchQueue = Core.player) {
+        // The sound comes out of the computer.
+        if state.device != nil { return send(command, on: queue) }
         send(command, on: queue) {
             let session = AVAudioSession.sharedInstance()
             do {
@@ -213,15 +223,19 @@ final class Player {
                 }
             }
         }
-        if changed, let track = new.track {
+        // The music came over from the computer: it's a start like any other.
+        if new.resume == true, old.resume != true { resume() }
+        if new.wantPlay, new.device == nil, new.entryId != heard, let track = new.track {
+            heard = new.entryId
             Task {
                 // Home redraws for this, so not while the new name slides in.
                 try? await Task.sleep(for: .seconds(1))
-                library?.played(track)
+                library?.played(state.entryId == new.entryId ? self.track ?? track : track)
             }
         }
+        if new.songs != old.songs { Task { await library?.mobile.phone.load() } }
         let jumped = abs(sampled - shownPosition) > 2
-        if new.track != old.track || new.status != old.status || new.duration != old.duration || jumped { showNowPlaying() }
+        if new.track != old.track || new.status != old.status || new.duration != old.duration || new.device != old.device || jumped { showNowPlaying() }
         shownPosition = sampled
     }
 
@@ -231,12 +245,13 @@ final class Player {
 
     private func loadLyrics(_ track: Track) {
         lyrics = nil
-        lyricsLoading = true
+        lyricsLoading = library?.mobile.choices.showLyrics ?? true
+        guard lyricsLoading else { return }
         Task {
             let sources = library?.mobile.sources(for: track)
             let prefer = library?.mobile.preferSyllables
             let found: Lyrics? = try? await Core.call(Command(cmd: "lyrics", track: track, sources: sources, preferSyllables: prefer))
-            guard state.track?.videoId == track.videoId else { return }
+            guard state.track?.videoId == track.videoId, lyricsLoading else { return }
             lyrics = found
             lyricsLoading = false
         }
@@ -250,7 +265,8 @@ final class Player {
     private func showNowPlaying() {
         showStar()
         let center = MPNowPlayingInfoCenter.default()
-        guard let track else {
+        // The lock screen is for what this phone plays.
+        guard let track, state.device == nil else {
             center.nowPlayingInfo = nil
             return
         }
@@ -322,10 +338,22 @@ final class Player {
             let unplugged = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
             Task { @MainActor in
                 self?.readOutput()
-                if unplugged, let self, self.playing { self.pause() }
+                if unplugged, let self, self.playing, self.state.device == nil { self.pause() }
             }
         }
+        for (name, on) in [(UIApplication.willEnterForegroundNotification, true), (UIApplication.didEnterBackgroundNotification, false)] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.awake(on) }
+            }
+        }
+        awake(true)
         readOutput()
+    }
+
+    /// Out of sight, the connection to a computer rests.
+    private func awake(_ on: Bool) {
+        let name = UIDevice.current.name
+        Task { let _: Nothing? = try? await Core.call(Command(cmd: "remote_awake", on: on, name: name)) }
     }
 
     private func readOutput() {
@@ -340,8 +368,8 @@ final class Player {
     private func interrupted(began: Bool, resume: Bool) {
         if began {
             outputLost = track != nil
-            if playing { pause() }
-        } else if resume, track != nil {
+            if playing, state.device == nil { pause() }
+        } else if resume, track != nil, state.device == nil {
             self.resume()
         }
     }

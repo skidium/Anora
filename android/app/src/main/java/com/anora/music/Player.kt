@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -40,6 +41,8 @@ class App : Application() {
         for ((name, folder) in listOf("HOME" to filesDir, "XDG_DATA_HOME" to filesDir, "XDG_CONFIG_HOME" to filesDir, "XDG_CACHE_HOME" to cacheDir, "TMPDIR" to cacheDir)) {
             Os.setenv(name, folder.path, true)
         }
+        Vault.open(this)
+        Settings.open(this)
         Core.start(this)
         Library.open(filesDir)
         Images.open(cacheDir)
@@ -65,17 +68,30 @@ object Player {
     var problem by mutableStateOf<String?>(null)
     /** Whether the app is on the screen. */
     var visible = false
+        set(value) {
+            field = value
+            // Out of sight, the connection to a computer rests.
+            app.launch { runCatching { Core.call("remote_awake", "on" to value, "name" to phone) } }
+        }
+    /** What computers call this phone. */
+    val phone: String get() = android.provider.Settings.Global.getString(context.contentResolver, "device_name") ?: android.os.Build.MODEL
 
     private lateinit var context: Context
     private lateinit var audio: AudioManager
     private lateinit var awake: PowerManager.WakeLock
     private var pending: Pair<Boolean, Long>? = null
+    private var lyricsAsked: Job? = null
+    /** The last entry kept in the history. */
+    private var heard: String? = null
+    /** Rust's count of changes to the phone's own songs. */
+    private var files = -1
     private var sampled = 0.0
     private var sampledAt = 0L
     private var shown = 0.0
     /** Another app took the sound away for a moment; it goes on when that is over. */
     private var interrupted = false
     private var focused = false
+    private var resuming = false
     /** Tells the lock screen; the service sets it while it runs. */
     var onChange: (() -> Unit)? = null
 
@@ -103,7 +119,7 @@ object Player {
     /** Smooth between the samples taken four times a second. */
     fun position(): Double {
         if (state.status != "playing") return sampled
-        val now = sampled + (SystemClock.elapsedRealtime() - sampledAt) / 1000.0
+        val now = sampled + (SystemClock.elapsedRealtime() - sampledAt) / 1000.0 * state.speed
         return if (duration > 0) minOf(now, duration) else now
     }
 
@@ -114,8 +130,10 @@ object Player {
         awake.setReferenceCounted(false)
         observeSystem()
         app.launch {
-            val here = Locale.getDefault()
-            runCatching { Core.call("locale", "hl" to here.language, "gl" to here.country, on = Core.player) }
+            Settings.sendAll()
+            // The song from last time, paused where it was.
+            runCatching { Core.call("restore", on = Core.player) }
+            app.launch { runCatching { Playlists.load() }; Accounts.load(); Files.load(); Files.scan() }
             while (true) {
                 refresh()
                 // A paused app in the background has nothing to follow.
@@ -195,6 +213,8 @@ object Player {
     /** For commands that may start sound: the phone wants to know before. */
     private fun begin(cmd: String, vararg args: Pair<String, Any?>, on: CoroutineDispatcher = Core.player) {
         interrupted = false
+        // The sound comes out of the computer.
+        if (state.device != null) return send(cmd, *args, on = on)
         if (!focused) focused = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         if (!focused) {
             state = state.copy(wantPlay = false)
@@ -233,10 +253,22 @@ object Player {
             pending = null
             new.track?.let(::loadLyrics)
         }
-        if (new.track != track) track = new.track
+        val edited = new.track?.let(Settings::edited)
+        if (edited != track) track = edited
+        json.optInt("songs").let { if (it != files) { files = it; app.launch { Files.load() } } }
         if (new != old) state = new
         if (new.error != null && new.error != old.error) problem = new.error
-        if (new.wantPlay) awake.acquire(10 * 60 * 1000L) else if (awake.isHeld) awake.release()
+        if (new.device != null && old.device == null) {
+            // Other apps may have the sound again.
+            audio.abandonAudioFocusRequest(focus)
+            focused = false
+            interrupted = false
+            context.stopService(Intent(context, PlaybackService::class.java))
+        }
+        // The music came over from the computer: it's a start like any other.
+        if (new.resume && !resuming) resume()
+        resuming = new.resume
+        if (new.wantPlay && new.device == null) awake.acquire(10 * 60 * 1000L) else if (awake.isHeld) awake.release()
         if (new.revision != old.revision) {
             (runCatching { Core.call("queue", on = Core.player) }.getOrNull() as? JSONObject)?.let { list ->
                 queue = list.list("entries", ::QueueEntry)
@@ -248,10 +280,15 @@ object Player {
                 }
             }
         }
-        if (changed && new.track != null) app.launch {
-            // Home redraws for this, so not while the new name slides in.
-            delay(1000)
-            Library.played(new.track)
+        // Not the song from last time, until it is played.
+        if (new.track != null && new.wantPlay && new.device == null && new.entryId != heard) {
+            heard = new.entryId
+            app.launch {
+                // Home redraws for this, so not while the new name slides in.
+                delay(1000)
+                Library.played(new.track)
+                if (!Settings.private) runCatching { Core.call("listened", "track" to new.track.json) }.onFailure { android.util.Log.e("Anora", "play not kept", it) }
+            }
         }
         if (new.track != old.track || new.status != old.status || new.duration != old.duration || abs(sampled - shown) > 2) changed()
         shown = sampled
@@ -259,11 +296,22 @@ object Player {
 
     private fun changed() { onChange?.invoke() }
 
+    fun reloadLyrics() { track?.let(::loadLyrics) }
+
+    /** A song was renamed, or got its own name back. */
+    fun edited(track: Track) {
+        if (this.track?.id != track.id) return
+        this.track = state.track?.let(Settings::edited)
+        reloadLyrics()
+        changed()
+    }
+
     private fun loadLyrics(track: Track) {
         lyrics = null
-        lyricsLoading = true
-        app.launch {
-            val found = runCatching { Core.call("lyrics", "track" to track.json) as? JSONObject }.getOrNull()?.let(::Lyrics)
+        lyricsLoading = Settings.lyrics
+        lyricsAsked?.cancel()
+        if (Settings.lyrics) lyricsAsked = app.launch {
+            val found = runCatching { Core.call("lyrics", "track" to Settings.edited(track).json, "sources" to org.json.JSONArray(Settings.lyricOrder - Settings.lyricsOff.toSet()), "prefer_syllables" to Settings.syllables) as? JSONObject }.getOrNull()?.let(::Lyrics)
             if (state.track?.id != track.id) return@launch
             lyrics = found
             lyricsLoading = false
@@ -282,9 +330,9 @@ object Player {
                 }
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     focused = false
-                    if (playing) pause() else interrupted = false
+                    if (playing && state.device == null) pause() else interrupted = false
                 }
-                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playing) {
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> if (playing && state.device == null) {
                     stop()
                     interrupted = true
                 }
@@ -296,7 +344,7 @@ object Player {
     private fun observeSystem() {
         // Headphones pulled out: stop, as every player does.
         context.registerReceiver(object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { if (playing) pause() }
+            override fun onReceive(context: Context, intent: Intent) { if (playing && state.device == null) pause() }
         }, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
             override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = readOutput()
@@ -310,8 +358,12 @@ object Player {
     }
 
     var volume: Float
-        get() = audio.getStreamVolume(AudioManager.STREAM_MUSIC) / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat()
-        set(value) = audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(value * audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
+        get() = if (state.device != null) state.volume else audio.getStreamVolume(AudioManager.STREAM_MUSIC) / audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).toFloat()
+        set(value) {
+            if (state.device == null) return audio.setStreamVolume(AudioManager.STREAM_MUSIC, Math.round(value * audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)), 0)
+            state = state.copy(volume = value)
+            send("volume", "to" to value)
+        }
 
     /** The lock screen's picture. */
     suspend fun cover(track: Track): Bitmap? = Images.load(track.thumbnail, 544)
