@@ -7,7 +7,7 @@
 //! - **user**: tracks queued by hand ("Play Next", "Add to Queue").
 //! - **autoplay**: the radio that plays on once the rest runs out.
 
-use model::Track;
+use model::{AlbumRef, Track};
 use serde::{Deserialize, Serialize};
 
 use crate::rng::Rng;
@@ -50,6 +50,40 @@ pub struct QueueEntry {
     pub track: Track,
     pub tier: Tier,
     pub source: Option<QueueSource>,
+    /// The song the listener picked, when another took its place (a music
+    /// video plays as its song): lists still show that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked: Option<String>,
+}
+
+impl QueueEntry {
+    /// Puts `track` in this entry's place, remembering what was picked.
+    pub fn swap(&mut self, track: Track) -> Track {
+        let old = std::mem::replace(&mut self.track, track);
+        if old.video_id != self.track.video_id {
+            self.picked.get_or_insert_with(|| old.video_id.clone());
+        }
+        old
+    }
+
+    /// Whether a list's `video_id` is this song.
+    pub fn is_song(&self, video_id: &str) -> bool {
+        self.track.video_id == video_id || self.picked.as_deref() == Some(video_id)
+    }
+
+    /// Whether this song plays from the album, playlist or artist `id`.
+    pub fn is_from(&self, id: &str) -> bool {
+        let bare = |id: &str| id.trim_start_matches("VL").to_string();
+        self.source.as_ref().is_some_and(|s| {
+            matches!(s.kind, SourceType::Album | SourceType::Playlist | SourceType::Artist) && s.id.as_deref().map(bare) == Some(bare(id))
+        })
+    }
+
+    /// The album this song was started from, for a track that names none.
+    pub fn source_album(&self) -> Option<AlbumRef> {
+        let s = self.source.as_ref().filter(|s| s.kind == SourceType::Album)?;
+        Some(AlbumRef { name: s.title.clone(), id: s.id.clone() })
+    }
 }
 
 /// Past this point in a track, Back restarts it instead of going to the previous one.
@@ -63,7 +97,7 @@ pub fn as_entry(track: Track, tier: Tier, source: Option<QueueSource>) -> QueueE
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or_default();
-    QueueEntry { entry_id: format!("{now:x}-{n:x}"), track, tier, source }
+    QueueEntry { entry_id: format!("{now:x}-{n:x}"), track, tier, source, picked: None }
 }
 
 fn upcoming_user_queue(timeline: &[QueueEntry], current: isize) -> Vec<QueueEntry> {
@@ -384,5 +418,24 @@ mod tests {
     fn autoplay_heading_position() {
         assert_eq!(autoplay_section_start(&[Context, User, Autoplay, Autoplay], 0), 2);
         assert_eq!(autoplay_section_start(&[Context, Context], 0), 2);
+    }
+
+    #[test]
+    fn a_swapped_song_still_shows_where_it_was_picked() {
+        let source = QueueSource { title: "Kid A".into(), kind: SourceType::Album, id: Some("MPRE1".into()) };
+        let mut e = as_entry(track("video"), Context, Some(source));
+        e.swap(track("video"));
+        assert_eq!(e.picked, None);
+        e.swap(track("song"));
+        e.swap(track("song2"));
+        assert!(e.is_song("video") && e.is_song("song2") && !e.is_song("song"));
+        assert!(e.is_from("MPRE1") && !e.is_from("MPRE2"));
+        assert_eq!(e.source_album().unwrap().name, "Kid A");
+        e.source = Some(QueueSource { title: "Mix".into(), kind: SourceType::Playlist, id: Some("PL1".into()) });
+        assert!(e.is_from("VLPL1") && e.source_album().is_none());
+        // A session saved before `picked` existed still loads.
+        let mut old = serde_json::to_value(&e).unwrap();
+        old.as_object_mut().unwrap().remove("picked");
+        assert!(serde_json::from_value::<QueueEntry>(old).is_ok());
     }
 }

@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use state::RepeatMode;
 use state::queue::Tier;
-use state::ui::SidePanel;
+use state::ui::{Route, SidePanel};
 
 use super::widgets::*;
 use super::{clock, remaining};
@@ -281,7 +281,20 @@ impl Anora {
         let second_line = match error {
             Some(e) => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.key).child(e).into_any_element(),
             None if np.artist.is_empty() && loading => div().mt(px(3.0)).h(px(8.0)).w(px(72.0)).rounded(px(1000.0)).bg(p.quinary).into_any_element(),
-            None if !artists.is_empty() => artist_links_styled("lcd", &artists, true, ty::CALLOUT_MEDIUM, p.secondary, cx),
+            None if !artists.is_empty() => {
+                let album = self.player.current().and_then(|e| e.track.album.clone());
+                div()
+                    .flex()
+                    .min_w_0()
+                    .ty(ty::CALLOUT_MEDIUM)
+                    .text_color(p.secondary)
+                    .child(div().min_w_0().child(artist_links_styled("lcd", &artists, true, ty::CALLOUT_MEDIUM, p.secondary, cx)))
+                    .when_some(album, |d, al| {
+                        let route = al.id.map(|id| Route::Album { id });
+                        d.child(div().flex_none().mx(px(4.0)).font_weight(FontWeight::SEMIBOLD).child("·")).child(inline_nav_link("lcd-album".into(), al.name, route, true, cx))
+                    })
+                    .into_any_element()
+            }
             None => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.secondary).child(np.artist.clone()).into_any_element(),
         };
 

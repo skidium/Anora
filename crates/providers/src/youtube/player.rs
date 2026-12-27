@@ -104,6 +104,11 @@ fn permanent_reason(status: &str, reason: &str) -> Option<(String, bool)> {
     Some((msg.into(), false))
 }
 
+/// `bitrate` is the peak: one spike can put the 48 kbps copy above the 128 kbps one.
+fn usual_bitrate(f: &Value) -> u64 {
+    f["averageBitrate"].as_u64().or(f["bitrate"].as_u64()).unwrap_or(0)
+}
+
 /// The best decodable audio format in a player response.
 pub fn pick_audio(response: &Value) -> Option<(Value, String)> {
     let formats = at(response, "/streamingData/adaptiveFormats").as_array()?;
@@ -117,8 +122,7 @@ pub fn pick_audio(response: &Value) -> Option<(Value, String)> {
         if f.pointer("/audioTrack/audioIsDefault").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let rate = f["bitrate"].as_u64().unwrap_or(0);
-        if best.map(|b| b["bitrate"].as_u64().unwrap_or(0) < rate).unwrap_or(true) {
+        if best.map(|b| usual_bitrate(b) < usual_bitrate(f)).unwrap_or(true) {
             best = Some(f);
         }
     }
@@ -299,7 +303,7 @@ impl YouTube {
                         codec: codec_of(&mime),
                         mime,
                         itag: f["itag"].as_u64().unwrap_or(0) as u32,
-                        bitrate_kbps: (f["averageBitrate"].as_u64().or(f["bitrate"].as_u64()).unwrap_or(0) / 1000) as u32,
+                        bitrate_kbps: (usual_bitrate(&f) / 1000) as u32,
                         sample_rate_hz: f["audioSampleRate"].as_str().and_then(|s| s.parse().ok()),
                         channels: f["audioChannels"].as_u64().map(|c| c as u32),
                         content_length: f["contentLength"].as_str().and_then(|s| s.parse().ok()),
@@ -360,5 +364,15 @@ mod tests {
         let (f, mime) = pick_audio(&resp).unwrap();
         assert_eq!(f["itag"], 140);
         assert_eq!(codec_of(&mime), "aac");
+    }
+
+    #[test]
+    fn a_peak_does_not_make_the_low_copy_the_best() {
+        // As YouTube lists "shades on" by Nettspend.
+        let resp = json!({"streamingData": {"adaptiveFormats": [
+            {"itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 617600, "averageBitrate": 48880, "url": "u139"},
+            {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 131062, "averageBitrate": 129500, "url": "u140"}
+        ]}});
+        assert_eq!(pick_audio(&resp).unwrap().0["itag"], 140);
     }
 }

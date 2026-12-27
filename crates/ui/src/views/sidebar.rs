@@ -81,7 +81,12 @@ impl Anora {
         // A nav glyph: primary, key colour on the current page (24px, the web's NavIcons).
         let nav_glyph = |name: &str, selected: bool| svg_icon(name, 24.0, if selected { p.key } else { p.primary }).into_any_element();
         // A playlist's glyph: Lucide ListMusic at 17px.
-        let list_glyph = |selected: bool| svg_icon("list-music", 17.0, if selected { p.key } else { p.primary }).into_any_element();
+        // The one playing now has the playing mark instead.
+        let list_glyph = |selected: bool, playing: bool| {
+            svg_icon(if playing { "audio-lines" } else { "list-music" }, 17.0, if selected || playing { p.key } else { p.primary }).into_any_element()
+        };
+        let now = self.player.current().cloned();
+        let playing = |id: &str| now.as_ref().is_some_and(|e| e.is_from(id));
         let header = |text: &str| if slim { div().my(px(8.0)).mx(px(8.0)).h(px(1.0)).flex_none().bg(p.divider) } else { div().mt(px(16.0)).px(px(8.0)).py(px(4.0)).ty(ty::CALLOUT_EMPHASIZED).text_color(p.secondary).child(text.to_string()) };
 
         let mut items: Vec<AnyElement> = Vec::new();
@@ -124,9 +129,10 @@ impl Anora {
             items.push(row("lib-playlists".into(), nav_glyph("nav-all-playlists", selected), LibrarySection::Playlists.title().into(), selected, target, cx));
             let playlists = if slim { Vec::new() } else { self.sidebar_playlists(cx) };
             for (i, (id, title)) in playlists.into_iter().enumerate() {
+                let glyph = list_glyph(matches!(&route, Route::Playlist { id: open } if *open == id), playing(&id));
                 let target = Route::Playlist { id };
                 let selected = route == target;
-                items.push(row(format!("pl-{i}").into(), list_glyph(selected), title, selected, target, cx));
+                items.push(row(format!("pl-{i}").into(), glyph, title, selected, target, cx));
             }
         }
 
@@ -136,7 +142,7 @@ impl Anora {
             for pl in self.anora_playlists.clone() {
                 let target = Route::AnoraPlaylist { id: pl.id };
                 let selected = route == target;
-                items.push(row(format!("anora-{}", pl.id).into(), list_glyph(selected), pl.name, selected, target, cx));
+                items.push(row(format!("anora-{}", pl.id).into(), list_glyph(selected, playing(&format!("anora:{}", pl.id))), pl.name, selected, target, cx));
             }
             items.push(
                 div()
@@ -185,9 +191,10 @@ impl Anora {
             items.push(row("nav-spotify".into(), nav_glyph("nav-all-playlists", selected), "All Spotify Playlists".into(), selected, Route::Spotify, cx));
             let playlists = if slim { Vec::new() } else { self.sidebar_spotify_playlists(cx) };
             for (i, (id, title)) in playlists.into_iter().enumerate() {
+                let glyph = list_glyph(matches!(&route, Route::SpotifyPlaylist { id: open } if *open == id), playing(&id));
                 let target = Route::SpotifyPlaylist { id };
                 let selected = route == target;
-                items.push(row(format!("sp-{i}").into(), list_glyph(selected), title, selected, target, cx));
+                items.push(row(format!("sp-{i}").into(), glyph, title, selected, target, cx));
             }
         }
 

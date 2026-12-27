@@ -9,11 +9,11 @@ use anyhow::{Result, bail};
 use gpui_kit::*;
 
 use audio::{Event, Media, TrackSpec};
-use model::{StreamStats, Track};
+use model::{AlbumRef, StreamStats, Track};
 use providers::http::{MAX_TRIES, connection_lost};
 use providers::modules::{ModuleEntry, ModuleTrack, Transport};
 use providers::youtube::YouTube;
-use state::queue::Tier;
+use state::queue::{QueueEntry, Tier};
 use state::scrobble::ScrobbleEvent;
 use state::sleep::SleepTick;
 use state::{BackPlan, NextPlan, PlayerStatus};
@@ -360,13 +360,68 @@ fn song_for_video(yt: &YouTube, db: &Database, track: &Track) -> Option<Track> {
     }
 }
 
+/// The album of a song that came without one. Remembered like `song_for_video`.
+fn album_for(yt: &YouTube, db: &Database, track: &Track) -> Option<AlbumRef> {
+    let key = format!("album-for:{}", track.video_id);
+    if let Some(album) = db.cache_get(&key).and_then(|saved| serde_json::from_str(&saved).ok()) {
+        return album;
+    }
+    match yt.album_for(track) {
+        Ok(album) => {
+            let ttl = if album.is_some() { 30 * 86_400 } else { 86_400 };
+            let _ = db.cache_put(&key, &serde_json::to_string(&album).unwrap_or_default(), ttl);
+            album
+        }
+        Err(e) => {
+            log::info!("couldn't look for {}'s album: {e:#}", track.video_id);
+            None
+        }
+    }
+}
+
 impl Anora {
+    /// Finds the playing song's album when the track came without it.
+    pub(crate) fn find_album(&mut self, cx: &mut Context<Self>) {
+        let Some(entry) = self.player.current().filter(|e| e.track.album.is_none()).cloned() else { return };
+        if let Some(album) = entry.source_album() {
+            return self.set_album(&entry, album, cx);
+        }
+        if entry.track.local_path.is_some() {
+            return;
+        }
+        let (yt, db, track) = (self.yt.clone(), self.db.clone(), entry.track.clone());
+        self.bg(cx, move || album_for(&yt, &db, &track), move |this, album, cx| {
+            if let Some(album) = album {
+                this.set_album(&entry, album, cx);
+            }
+        });
+    }
+
+    fn set_album(&mut self, entry: &QueueEntry, album: AlbumRef, cx: &mut Context<Self>) {
+        let same = |e: &&mut QueueEntry| e.entry_id == entry.entry_id && e.track.video_id == entry.track.video_id && e.track.album.is_none();
+        let Some(e) = self.player.queue.iter_mut().find(same) else { return };
+        e.track.album = Some(album.clone());
+        let track = e.track.clone();
+        if let Some((_, t)) = self.scrobble_track.as_mut().filter(|(id, _)| *id == entry.entry_id) {
+            t.album = Some(album.clone());
+        }
+        if self.player.current().is_some_and(|e| e.entry_id == entry.entry_id) {
+            if let Some(np) = self.player.now_playing.as_mut() {
+                np.album = Some(album.name);
+            }
+            let _ = self.db.replace_last_history(&track.video_id, &track);
+            self.presence_sent = None;
+        }
+        self.save_session();
+        cx.notify();
+    }
+
     /// Puts the song in a music video's place in the queue; if it is playing,
     /// the cover, lyrics, history, scrobble and Discord status follow.
     pub(crate) fn swap_in_song(&mut self, entry_id: &str, song: Track, cx: &mut Context<Self>) {
         let song = self.edited(song);
         let Some(entry) = self.player.queue.iter_mut().find(|e| e.entry_id == entry_id) else { return };
-        let video = std::mem::replace(&mut entry.track, song.clone());
+        let video = entry.swap(song.clone());
         if !self.player.current().is_some_and(|e| e.entry_id == entry_id) {
             return;
         }
@@ -386,6 +441,7 @@ impl Anora {
         }
         self.presence_sent = None;
         self.save_session();
+        self.find_album(cx);
         cx.notify();
     }
 
@@ -742,6 +798,7 @@ impl Anora {
         self.presence_sent = None;
         self.save_session();
         self.top_up_autoplay(false, cx);
+        self.find_album(cx);
         cx.notify();
     }
 

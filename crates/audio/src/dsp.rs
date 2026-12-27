@@ -279,6 +279,63 @@ impl Equalizer {
     }
 }
 
+// ---- Meter -----------------------------------------------------------------------------
+
+pub const METER_BANDS: usize = 5;
+/// Where the bands meet, in Hz.
+const METER_SPLITS: [f32; METER_BANDS - 1] = [150.0, 500.0, 1500.0, 4500.0];
+/// Anything quieter counts as silence, not as a quiet song's loudest.
+const METER_FLOOR: f32 = 0.004;
+
+/// Follows the loudness of five bands, each against its own loudest of the
+/// last seconds, so quiet songs and thin trebles move as much as loud basses.
+pub struct Meter {
+    splits: [f32; METER_BANDS - 1],
+    low: [f32; METER_BANDS - 1],
+    rise: f32,
+    fall: f32,
+    forget: f32,
+    now: [f32; METER_BANDS],
+    loudest: [f32; METER_BANDS],
+}
+
+impl Meter {
+    pub fn new(rate: u32) -> Self {
+        let step = |sec: f32| 1.0 - (-1.0 / (sec * rate as f32)).exp();
+        Self {
+            splits: METER_SPLITS.map(|hz| step(1.0 / (std::f32::consts::TAU * hz))),
+            low: [0.0; METER_BANDS - 1],
+            rise: step(0.008),
+            fall: step(0.09),
+            forget: step(5.0),
+            now: [0.0; METER_BANDS],
+            loudest: [METER_FLOOR; METER_BANDS],
+        }
+    }
+
+    pub fn process(&mut self, stereo: &[f32]) -> [f32; METER_BANDS] {
+        for f in stereo.chunks_exact(CHANNELS) {
+            let x = (f[0] + f[1]) * 0.5;
+            let mut below = 0.0;
+            for b in 0..METER_BANDS {
+                // What the next split lets through, less what the last one did.
+                let upto = if b < METER_BANDS - 1 {
+                    self.low[b] += (x - self.low[b]) * self.splits[b];
+                    self.low[b]
+                } else {
+                    x
+                };
+                let size = (upto - below).abs();
+                below = upto;
+                self.now[b] += (size - self.now[b]) * if size > self.now[b] { self.rise } else { self.fall };
+                self.loudest[b] = (self.loudest[b] - self.loudest[b] * self.forget).max(self.now[b]).max(METER_FLOOR);
+            }
+        }
+        // Squared: today's loud songs would keep the bars near the top.
+        std::array::from_fn(|b| (self.now[b] / self.loudest[b]).powi(2))
+    }
+}
+
 // ---- Resampler -------------------------------------------------------------------------
 
 /// Streaming cubic resampler. `ratio` = input frames per output frame; it can
@@ -503,6 +560,25 @@ mod tests {
             let (a, b) = equal_power(t);
             assert!((a * a + b * b - 1.0).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn meter_follows_the_sound() {
+        let tone = |hz: f32, level: f32, sec: f32| -> Vec<f32> {
+            (0..(sec * 48_000.0) as usize).flat_map(|i| [level * (std::f32::consts::TAU * hz * i as f32 / 48_000.0).sin(); 2]).collect()
+        };
+        let mut m = Meter::new(48_000);
+        assert_eq!(m.process(&vec![0.0; 9600]), [0.0; METER_BANDS]);
+        // As full for a quiet song as for a loud one, and down as soon as it stops.
+        let quiet = m.process(&tone(60.0, 0.05, 0.5));
+        assert!(quiet[0] > 0.5, "{quiet:?}");
+        let after = m.process(&vec![0.0; 2 * 24_000]);
+        assert!(after.iter().all(|l| *l < 0.05), "{after:?}");
+        // A treble moves the last bar more than the first.
+        let mut m = Meter::new(48_000);
+        m.process(&tone(60.0, 0.3, 0.5));
+        let high = m.process(&tone(9000.0, 0.3, 0.5));
+        assert!(high[4] > 0.5 && high[0] < 0.2, "{high:?}");
     }
 
     #[test]

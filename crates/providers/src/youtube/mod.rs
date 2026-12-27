@@ -470,17 +470,31 @@ impl YouTube {
         if !matches!(kind.as_deref(), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC")) {
             return Ok(None);
         }
-        let Some(artist) = track.artists.first().map(|a| a.name.clone()) else { return Ok(None) };
+        Ok(self.same_songs(track)?.iter().find(|s| s.id != track.video_id).and_then(MusicItem::as_track))
+    }
+
+    /// The album `track` is on, for one that came without it: Home, videos and
+    /// some searches leave it out. `None` for an upload that is on no album.
+    pub fn album_for(&self, track: &Track) -> Result<Option<AlbumRef>> {
+        if is_video_id(&track.video_id) {
+            let next = self.call("next", json!({ "videoId": track.video_id, "isAudioOnly": true }))?;
+            let album = parse::radio(&next).into_iter().find(|t| t.video_id == track.video_id).and_then(|t| t.album);
+            if album.is_some() {
+                return Ok(album);
+            }
+        }
+        Ok(self.same_songs(track)?.into_iter().find_map(|s| s.album))
+    }
+
+    /// YouTube Music's songs with this track's title and artist.
+    fn same_songs(&self, track: &Track) -> Result<Vec<MusicItem>> {
+        let Some(artist) = track.artists.first().map(|a| a.name.clone()) else { return Ok(Vec::new()) };
         let title = song_title_key(&track.title);
         let results = self.search(&format!("{} {artist}", track.title), Some(SearchFilter::Songs))?;
         let same_artist = |song: &MusicItem| song.artists.iter().any(|a| fold_title(&a.name) == fold_title(&artist));
         // Only the same title by the same artist: a remix, live or slowed cut
         // keeps its words in the title and so never matches.
-        Ok(results
-            .songs
-            .iter()
-            .find(|s| s.kind == ItemKind::Song && s.id != track.video_id && same_artist(s) && song_title_key(&s.title) == title)
-            .and_then(MusicItem::as_track))
+        Ok(results.songs.into_iter().filter(|s| s.kind == ItemKind::Song && same_artist(s) && song_title_key(&s.title) == title).collect())
     }
 
     /// The lyrics tab's plain text and source, if the song has one.
@@ -607,6 +621,20 @@ mod tests {
         let found = YouTube::new("en", "US").youtube_search("kai angel stupid").unwrap();
         assert!(found.len() >= 5, "{} results", found.len());
         assert!(found.iter().all(|i| !i.id.is_empty() && i.duration_sec.is_some()));
+    }
+
+    #[test]
+    #[ignore = "live: asks YouTube Music for songs' albums"]
+    fn album_for_live() {
+        let yt = YouTube::new("en", "US");
+        let mut song = yt.search("Radiohead Everything In Its Right Place", Some(SearchFilter::Songs)).unwrap().songs[0].as_track().unwrap();
+        song.album = None;
+        assert_eq!(yt.album_for(&song).unwrap().unwrap().name, "Kid A");
+        // A music video, whose album only its song knows.
+        let mut video = yt.search("Radiohead Karma Police", Some(SearchFilter::Videos)).unwrap().videos[0].as_track().unwrap();
+        video.album = None;
+        let album = yt.album_for(&video).unwrap();
+        assert!(album.as_ref().is_some_and(|a| a.name.starts_with("OK Computer")), "{}: {album:?}", video.title);
     }
 
     #[test]
