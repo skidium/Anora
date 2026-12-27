@@ -302,18 +302,18 @@ struct TrackRow: View {
     }
 }
 
-/// Five bars that dance while the song plays and shrink to dots when it stops, as in Apple Music.
+/// Five bars that follow the playing sound, low to high, and shrink to dots when it stops, as in Apple Music.
 private struct PlayingBars: View {
     var moving: Bool
     @Environment(\.accessibilityReduceMotion) private var still
 
     var body: some View {
-        TimelineView(.animation(paused: !moving || still)) { context in
-            let time = context.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(paused: !moving || still)) { _ in
+            let levels = heard
             HStack(spacing: 1.1) {
                 ForEach(0..<5, id: \.self) { bar in
                     Capsule()
-                        .frame(width: 2.33, height: moving ? height(bar, at: time) : 2.33)
+                        .frame(width: 2.33, height: moving ? 2.33 + 10.4 * CGFloat(levels[bar]) : 2.33)
                         .animation(.easeOut(duration: 0.12), value: moving)
                 }
             }
@@ -323,13 +323,11 @@ private struct PlayingBars: View {
         .accessibilityLabel("Playing")
     }
 
-    /// Two waves of different length, so no bar seems to repeat itself.
-    // shortcut: the bars don't follow the sound, until the player hands out its loudness.
-    private func height(_ bar: Int, at time: Double) -> CGFloat {
-        let place = Double(bar)
-        let quick = 2.6 * sin(time * 9.1 + place * 2.3)
-        let slow = 1.8 * sin(time * 5.7 + place * 4.1)
-        return CGFloat(8.3 + quick + slow)
+    // shortcut: over Bluetooth the bars run ahead by its delay, until they wait for the session's output latency.
+    private var heard: [Float] {
+        var levels = [Float](repeating: 0.5, count: 5)
+        if !still { anora_levels(&levels) }
+        return levels
     }
 }
 

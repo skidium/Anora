@@ -226,6 +226,15 @@ pub unsafe extern "C" fn anora_free(answer: *mut c_char) {
     }
 }
 
+/// The playing sound's five bands from 0 to 1, low to high.
+///
+/// # Safety
+/// `out` must hold five floats.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anora_levels(out: *mut f32) {
+    unsafe { out.cast::<[f32; 5]>().write(audio::levels()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

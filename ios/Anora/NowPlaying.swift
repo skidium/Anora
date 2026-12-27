@@ -63,9 +63,9 @@ struct PlayerCard: View {
             let insets = safe.safeAreaInsets
             let full = CGSize(width: safe.size.width + insets.leading + insets.trailing, height: safe.size.height + insets.top + insets.bottom)
             let mini = router.miniFrame(in: full)
-            // As round as the screen itself, where the screen is round.
             let miniGone = Animation.linear(duration: 0.1).delay(0.065), glassGone = Animation.linear(duration: 0.1).delay(0.35)
-            let corner = insets.top > 30 ? 55 : min(40, pull * 2)
+            // A little less round than the screen, 47 on iPhone 14 and 55 or more on those with the island: any rounder bares the page behind in the corners.
+            let corner = insets.top >= 59 ? 53 : insets.top >= 47 ? 41 : insets.top > 30 ? 38 : min(40, pull * 2)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(folded ? 0 : 0.35 * max(0, 1 - pull / full.height))
                 ZStack(alignment: .topLeading) {

@@ -14,7 +14,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 
 use crate::automix::{self, Analyzer, BeatGrid};
-use crate::dsp::{self, CHANNELS, Equalizer, Resampler, SilenceSkipper, TimeStretch};
+use crate::dsp::{self, CHANNELS, Equalizer, METER_BANDS, Meter, Resampler, SilenceSkipper, TimeStretch};
 use crate::source::{self, Media};
 
 /// How much decoded audio a deck keeps ready, in seconds.
@@ -297,7 +297,7 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
         let track = format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL).ok_or_else(|| anyhow!("no audio track"))?.clone();
         let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).context("no decoder for this codec")?;
         let cp = &track.codec_params;
-        let src_rate = cp.sample_rate.unwrap_or(44_100);
+        let mut src_rate = cp.sample_rate.unwrap_or(44_100);
         let duration = cp.n_frames.zip(cp.time_base).map(|(n, tb)| {
             let t = tb.calc_time(n);
             t.seconds as f64 + t.frac
@@ -397,6 +397,13 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
                 continue;
             }
             let spec_ = *decoded.spec();
+            // HE-AAC files name twice the rate the decoder gives: they'd play at double speed.
+            if spec_.rate != src_rate {
+                src_rate = spec_.rate;
+                stretch = TimeStretch::new(src_rate);
+                silence = SilenceSkipper::new(src_rate);
+                analyzer = Analyzer::new(src_rate, start);
+            }
             let buf = sample_buf.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec_));
             if buf.capacity() < decoded.capacity() * spec_.channels.count() {
                 *buf = SampleBuffer::new(decoded.capacity() as u64, spec_);
@@ -492,6 +499,15 @@ fn decode(deck: &Deck, spec: &TrackSpec, p: &DeckParams) -> Result<()> {
 
 // ---- Mixer -----------------------------------------------------------------------------
 
+/// How strongly each band sounds now, low to high. Outside the engine, so
+/// drawing never waits for one of its locks.
+static LEVELS: [AtomicU32; METER_BANDS] = [const { AtomicU32::new(0) }; METER_BANDS];
+
+/// The playing sound's bands from 0 to 1, low to high, for the moving bars.
+pub fn levels() -> [f32; METER_BANDS] {
+    std::array::from_fn(|i| f32::from_bits(LEVELS[i].load(Ordering::Relaxed)))
+}
+
 struct Fade {
     incoming: Arc<Deck>,
     total: usize,
@@ -513,6 +529,7 @@ pub(crate) struct Mixer {
     sleep_gain: f32,
     transition: Transition,
     eq: Equalizer,
+    meter: Meter,
     events: Sender<Event>,
     buffering: bool,
     scratch_a: Vec<f32>,
@@ -534,6 +551,7 @@ impl Mixer {
             sleep_gain: 1.0,
             transition: Transition::Gapless,
             eq: Equalizer::new(out_rate),
+            meter: Meter::new(out_rate),
             events,
             buffering: false,
             scratch_a: Vec::new(),
@@ -650,6 +668,10 @@ impl Mixer {
         }
 
         self.eq.process(out);
+        // Before the volume, so the bars move the same however quiet it plays.
+        for (shared, level) in LEVELS.iter().zip(self.meter.process(out)) {
+            shared.store(level.to_bits(), Ordering::Relaxed);
+        }
         let gain = self.volume * self.sleep_gain;
         let ramp_step = 1.0 / (self.out_rate as f32 * 0.005);
         for f in out.chunks_exact_mut(CHANNELS) {
