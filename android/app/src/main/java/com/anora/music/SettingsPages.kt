@@ -1,6 +1,8 @@
 package com.anora.music
 
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -21,6 +23,8 @@ fun SettingsBody() {
     val languageNames = remember { listOf("" to "Same as Phone") + languages.split(' ').map { it to named(it) }.sortedBy { it.second.lowercase() } }
     val regionNames = remember { listOf("" to "Same as Phone") + regions.split(' ').map { it to Locale("", it).displayCountry }.sortedBy { it.second } }
     val context = LocalContext.current
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { if (it != null) Backup.save(context, it) }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) Backup.restore(context, it) }
     DetailList {
         title("Settings")
         item("anora") {
@@ -47,6 +51,8 @@ fun SettingsBody() {
                 Pick("Theme", Settings.theme, listOf("system" to "Same as Phone", "light" to "Light", "dark" to "Dark")) { Settings.theme = it }
                 Pick("Language", Settings.language, languageNames) { Settings.language = it }
                 Pick("Region", Settings.region, regionNames) { Settings.region = it }
+                Pick("Moving Album Covers", Settings.moving, listOf("wifi" to "On Wi-Fi", "on" to "Always", "off" to "Off"), "Some albums have one. Each is about 5 MB, loaded once.") { Settings.moving = it }
+                Switch("Keep Screen On", Settings.keepOn, "While the player is open.") { Settings.keepOn = it }
                 Switch("Hide Explicit Content", Settings.hideExplicit) { Settings.hideExplicit = it }
                 Pick(
                     "Artist Photos", Settings.artistArt,
@@ -64,6 +70,8 @@ fun SettingsBody() {
                 Switch("Automix", Settings.automix, "Blends songs into each other on the beat.") { Settings.automix = it }
                 if (Settings.automix) Pick("Blend Bars", Settings.automixBars, listOf("4", "8", "16", "32").map { it to it }) { Settings.automixBars = it }
                 else Slide("Crossfade", Settings.crossfade, 0f..12f, 1f, { if (it == 0f) "Off" else "${it.toInt()} s" }) { Settings.crossfade = it }
+                Switch("Play When Bluetooth Connects", Settings.playOnBluetooth, "While Anora is still open in the background.") { Settings.playOnBluetooth = it }
+                Switch("Stop When Closed", Settings.stopWhenClosed, "Swiping Anora away from the recent apps stops the music.") { Settings.stopWhenClosed = it }
                 Row("Equalizer", value = if (Settings.equalizer) Settings.preset else "Off", arrow = true, onTap = { Nav.open(Route.Equalizer) })
                 Row("Sleep Timer", value = SleepTimer.left?.let { "%d:%02d".format(it / 60, it % 60) } ?: "Off", arrow = true, onTap = { Nav.open(Route.Sleep) })
             }
@@ -76,17 +84,27 @@ fun SettingsBody() {
                     Switch("Dim Inactive Lines", Settings.dimLyrics) { Settings.dimLyrics = it }
                     Switch("Letter-by-Letter Lyrics", Settings.letters, "In word-by-word lyrics, each letter rises a little as it's sung.") { Settings.letters = it }
                     Switch("Prefer Syllable Timing", Settings.syllables, "Keep looking for word-by-word timing when a source only times whole lines.") { Settings.syllables = it }
+                    Pick("Translation", Settings.translate, listOf("" to "Off", "phone" to "Phone's Language") + languageNames.drop(1), "Shown under each line. The words are sent to Google Translate.") { Settings.translate = it }
+                    Slide("Timing", Settings.lyricsLate, -3f..3f, 0.1f, { if (kotlin.math.abs(it) < 0.05f) "On Time" else "%.1f s %s".format(kotlin.math.abs(it), if (it > 0) "later" else "earlier") }) { Settings.lyricsLate = it }
                     Row("Lyric Sources", arrow = true, onTap = { Nav.open(Route.LyricSources) })
                 }
             }
         }
         item("songs") {
             Group("Downloads & Files", "Songs come from YouTube Music as AAC at 128 kbps, the only quality it offers.") {
+                Switch("Download Only on Wi-Fi", Settings.wifiDownloads, "Anora asks before it uses mobile data.") { Settings.wifiDownloads = it }
+                Switch("Download Songs I Add", Settings.downloadSaved, "A song you add to your library is also kept on this phone.") { Settings.downloadSaved = it }
                 Switch("Artwork in Downloads", Settings.embedArtwork) { Settings.embedArtwork = it }
                 Switch("Lyrics in Downloads", Settings.embedLyrics) { Settings.embedLyrics = it }
                 Switch("Play My Own Files", Settings.ownFiles, "When a song is also in your music folders, play that file instead.") { Settings.ownFiles = it }
                 Row("Music Folders", value = Settings.folders.size.takeIf { it > 0 }?.toString() ?: "None", arrow = true, onTap = { Nav.open(Route.LocalFiles) })
                 Row("Edited Songs", value = Settings.edited.size.takeIf { it > 0 }?.toString() ?: "None", arrow = true, onTap = { Nav.open(Route.EditedSongs) })
+            }
+        }
+        item("backup") {
+            Group("Backup", "Your library, Anora playlists and settings in one file. Sign-ins and downloaded songs aren't in it.") {
+                Row("Save a Backup", icon = "lucide-download", onTap = { save.launch("Anora backup.json") })
+                Row("Restore a Backup", icon = "lucide-folder", onTap = { restore.launch(arrayOf("*/*")) })
             }
         }
         item("privacy") {

@@ -6,6 +6,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -243,4 +246,6 @@ class Lyrics(json: JSONObject) {
     val label = json.str("label")
     val synced = json.optBoolean("synced")
     val lines = json.list("lines", ::LyricLine)
+    /** The same lines in the listener's language, empty where there is nothing to add. */
+    var translated by mutableStateOf(emptyList<String>())
 }

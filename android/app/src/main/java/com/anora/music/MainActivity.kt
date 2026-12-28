@@ -1,69 +1,76 @@
 package com.anora.music
 
+import android.content.Intent
 import android.graphics.Color.TRANSPARENT
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
-import androidx.activity.compose.LocalActivity
-import androidx.core.view.WindowCompat
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.view.WindowCompat
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(SystemBarStyle.auto(TRANSPARENT, TRANSPARENT), SystemBarStyle.auto(TRANSPARENT, TRANSPARENT))
         if (android.os.Build.VERSION.SDK_INT >= 29) window.isNavigationBarContrastEnforced = false
+        if (savedInstanceState == null) openLink(intent)
         setContent { Root() }
     }
+
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); openLink(intent) }
 
     override fun onStart() { super.onStart(); Player.visible = true }
     override fun onStop() { Player.visible = false; super.onStop() }
@@ -87,6 +94,10 @@ private fun Root() {
     val darkBars = !isDark() && !Nav.player
     if (window != null) LaunchedEffect(window, darkBars) {
         WindowCompat.getInsetsController(window, window.decorView).run { isAppearanceLightStatusBars = darkBars; isAppearanceLightNavigationBars = darkBars }
+    }
+    if (window != null) LaunchedEffect(window, Nav.player && Settings.keepOn) {
+        val on = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (Nav.player && Settings.keepOn) window.addFlags(on) else window.clearFlags(on)
     }
     val scrolled = remember {
         object : NestedScrollConnection {
@@ -153,73 +164,90 @@ private fun Root() {
 }
 
 /** Where the bars at the bottom are. `small` goes from 0 to 1 as they shrink into one row. */
-class BarsPlace(val small: Float, val search: Boolean, val x: Dp, val y: Dp, val width: Dp, val miniX: Dp, val miniY: Dp, val miniWidth: Dp, val typing: Boolean)
+class BarsPlace(val small: Float, val x: Dp, val y: Dp, val width: Dp, val miniX: Dp, val miniY: Dp, val miniWidth: Dp)
 
 val MiniHeight = 48.dp
 private val TabsHeight = 62.dp
-private var typing by mutableStateOf(false)
 
 @Composable
 private fun barsPlace(width: Dp, height: Dp): BarsPlace {
-    val search = Nav.tab == Tab.Search && Nav.stack.isEmpty()
-    val small by animateFloatAsState(if (Nav.small && !search) 1f else 0f, bouncy(0.38, 0.12))
-    val keyboard = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    val bottom = maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 6.dp, keyboard + 8.dp).coerceAtLeast(18.dp)
-    val row = if (search) MiniHeight else lerp(TabsHeight, MiniHeight, small)
-    val y = height - bottom - row
+    val small by animateFloatAsState(if (Nav.small) 1f else 0f, bouncy(0.38, 0.12))
+    val bottom = (WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 6.dp).coerceAtLeast(18.dp)
+    val y = height - bottom - lerp(TabsHeight, MiniHeight, small)
     val side = 21.dp
-    return BarsPlace(
-        small, search, side, y, width - side * 2, lerp(side, side + MiniHeight + 8.dp, small), lerp(y - 8.dp - MiniHeight, y, small),
-        lerp(width - side * 2, width - side * 2 - (MiniHeight + 8.dp) * 2, small), typing && keyboard > 0.dp,
-    )
+    val room = (MiniHeight + 8.dp) * small
+    return BarsPlace(small, side, y, width - side * 2, side + room, lerp(y - 8.dp - MiniHeight, y, small), width - side * 2 - room)
 }
 
+/** The tabs. A lens slides to the one tapped, or follows a finger drawn across them. */
 @Composable
 private fun Bars(at: BarsPlace) {
-    if (at.search) return SearchBar(at)
-    val height = lerp(TabsHeight, MiniHeight, at.small)
-    val tabs = Tab.entries - Tab.Search
-    val wide = lerp(at.width - TabsHeight - 8.dp, MiniHeight, at.small)
-    Box(Modifier.offset(at.x, at.y).size(wide, height).glass(CircleShape), Alignment.Center) {
-        if (at.small < 0.5f) Row(Modifier.requiredWidth(at.width - TabsHeight - 8.dp).alpha(1 - at.small * 2).padding(4.dp)) {
-            for (tab in tabs) {
-                val on = tab == Nav.tab
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().tap { Nav.show(tab) }.semantics { selected = on }.background(if (on) Ink.fill else androidx.compose.ui.graphics.Color.Transparent, CircleShape),
-                    Arrangement.Center, Alignment.CenterHorizontally,
-                ) {
-                    Icon(tab.icon, 25.dp, if (on) Ink.accent else Ink.primary)
-                    Text(tab.title, 10, weight = Semibold, color = if (on) Ink.accent else Ink.primary)
-                }
-            }
-        } else Box(Modifier.fillMaxSize().alpha(at.small * 2 - 1).tap(label = "Show tabs") { Nav.small = false }, Alignment.Center) {
-            Icon((if (Nav.tab == Tab.Search) Nav.before else Nav.tab).icon, 24.dp, Ink.accent)
-        }
+    val under = LocalBackdrop.current
+    val picture = rememberGraphicsLayer()
+    val seen = rememberGraphicsLayer()
+    val lens = remember { if (bends) Lens() else null }
+    var corner by remember { mutableStateOf(Offset.Zero) }
+    val scope = rememberCoroutineScope()
+    val place = remember { Animatable(Nav.tab.ordinal.toFloat()) }
+    var dragged by remember { mutableStateOf(false) }
+    var sliding by remember { mutableStateOf(false) }
+    val lift = animateFloatAsState(if (dragged || sliding) 1f else 0f, spring(0.65f, 250f))
+    val strength = animateFloatAsState(if (dragged || sliding) 1f else 0f, spring(1f, 1000f))
+    LaunchedEffect(Nav.tab, dragged) {
+        val to = Nav.tab.ordinal.toFloat()
+        val way = abs(to - place.value)
+        if (dragged || way == 0f) return@LaunchedEffect
+        sliding = true
+        // It lands just before it arrives.
+        try { place.animateTo(to, spring(0.94f, 280f)) { if (abs(to - value) < way * 0.08f) sliding = false } } finally { sliding = false }
     }
+    val near by remember { derivedStateOf { place.value.roundToInt().coerceIn(0, Tab.entries.lastIndex) } }
+    val fill = Ink.fill
+    val edge = 4.dp
     Box(
-        Modifier.offset(at.x + at.width - height, at.y).size(height).glass(CircleShape).tap(label = "Search") { Nav.show(Tab.Search) }, Alignment.Center,
-    ) { Icon("nav-search", 26.dp, if (Nav.tab == Tab.Search) Ink.accent else Ink.primary, label = "Search") }
-}
-
-@Composable
-private fun SearchBar(at: BarsPlace) {
-    val focus = LocalFocusManager.current
-    Box(Modifier.offset(at.x, at.y).size(MiniHeight).glass(CircleShape).tap(label = Nav.before.title) { focus.clearFocus(); Nav.show(Nav.before) }, Alignment.Center) {
-        Icon(Nav.before.icon, 24.dp, label = Nav.before.title)
-    }
-    Row(
-        Modifier.offset(at.x + MiniHeight + 8.dp, at.y).size(at.width - MiniHeight - 8.dp, MiniHeight).glass(CircleShape).padding(start = 14.dp, end = 6.dp),
-        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+        Modifier.offset(at.x, at.y).size(lerp(at.width, MiniHeight, at.small), lerp(TabsHeight, MiniHeight, at.small)).onGloballyPositioned { corner = it.positionInRoot() }.drawWithContent {
+            val clear = strength.value * (1 - at.small * 2)
+            if (lens == null || under == null || clear < 0.01f) return@drawWithContent drawContent()
+            picture.record { this@drawWithContent.drawContent() }
+            drawLayer(picture)
+            val tab = (size.width - edge.toPx() * 2) / Tab.entries.size
+            val stretch = (abs(place.velocity) * 0.012f).coerceAtMost(0.12f)
+            val wide = (tab + 14.dp.toPx() * lift.value) * (1 + stretch)
+            val high = (size.height - edge.toPx() * 2 + 16.dp.toPx() * lift.value) * (1 - stretch)
+            val middle = Offset(edge.toPx() + tab * (place.value + 0.5f), size.height / 2)
+            lens(lens, seen, Rect(middle - Offset(wide / 2, high / 2), Size(wide, high)), clear) {
+                translate(-corner.x, -corner.y) { drawLayer(under) }
+                drawLayer(picture)
+            }
+        },
     ) {
-        Icon("nav-search", 22.dp, Ink.secondary)
-        Box(Modifier.weight(1f)) {
-            if (Search.text.isEmpty()) Text("Artists, Songs, Lyrics, and More", 17, color = Ink.secondary)
-            BasicTextField(
-                Search.text, { Search.type(it) }, Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused }.semantics { contentDescription = "Search" }, singleLine = true,
-                textStyle = TextStyle(Ink.primary, 17.sp, fontFamily = font()), cursorBrush = SolidColor(Ink.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); Search.type(Search.text, 0) }),
-            )
+        Box(Modifier.fillMaxSize().glass(), Alignment.Center) {
+            if (at.small < 0.5f) Row(
+                Modifier.requiredWidth(at.width).alpha(1 - at.small * 2).padding(edge).pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { dragged = true },
+                        onDragEnd = { Tab.entries[place.targetValue.roundToInt()].let { if (it != Nav.tab) Nav.show(it) }; dragged = false },
+                        onDragCancel = { dragged = false },
+                    ) { change, _ ->
+                        change.consume()
+                        val to = (change.position.x / size.width * Tab.entries.size - 0.5f).coerceIn(0f, Tab.entries.lastIndex.toFloat())
+                        scope.launch { place.animateTo(to, spring(1f, 1600f)) }
+                    }
+                }.drawBehind {
+                    val tab = size.width / Tab.entries.size
+                    drawRoundRect(fill, Offset(tab * place.value, 0f), Size(tab, size.height), CornerRadius(size.height / 2), alpha = if (lens != null) 1 - strength.value else 1f)
+                },
+            ) {
+                for (tab in Tab.entries) {
+                    val color = if (tab.ordinal == near) Ink.accent else Ink.primary
+                    Column(Modifier.weight(1f).fillMaxHeight().tap { Nav.show(tab) }.semantics { selected = tab == Nav.tab }, Arrangement.Center, Alignment.CenterHorizontally) {
+                        Icon(tab.icon, 25.dp, color)
+                        Text(tab.title, 10, weight = Semibold, color = color)
+                    }
+                }
+            } else Box(Modifier.fillMaxSize().alpha(at.small * 2 - 1).tap(label = "Show tabs") { Nav.small = false }, Alignment.Center) {
+                Icon(Nav.tab.icon, 24.dp, Ink.accent)
+            }
         }
-        if (Search.text.isNotEmpty()) Box(Modifier.size(36.dp).tap(label = "Clear") { Search.type("") }, Alignment.Center) { Icon("lucide-x", 18.dp, Ink.secondary, label = "Clear") }
     }
 }

@@ -320,6 +320,9 @@ impl YouTube {
             }
             last = format!("{}: {status}: {reason}", client.name);
             log::debug!("{last}");
+            if reason.contains("not a bot") {
+                last = "YouTube is refusing songs on this internet connection right now. Try again later, or switch between Wi-Fi and mobile data.".into();
+            }
         }
         if let Some((reason, age_gated)) = permanent {
             bail!(Unplayable { reason, age_gated });

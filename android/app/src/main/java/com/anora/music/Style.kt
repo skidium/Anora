@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -97,9 +98,13 @@ private val icons = HashMap<String, ImageVector>()
 /** One of the desktop app's icons (crates/ui/icons/web). `label` is what a screen reader says. */
 @Composable
 fun Icon(name: String, size: Dp, color: Color = Ink.primary, modifier: Modifier = Modifier, label: String? = null) {
+    Image(iconPainter(name), label, modifier.size(size), colorFilter = ColorFilter.tint(color))
+}
+
+@Composable
+fun iconPainter(name: String): Painter {
     val context = LocalContext.current
-    val icon = icons.getOrPut(name) { readIcon(context, name) }
-    Image(rememberVectorPainter(icon), label, modifier.size(size), colorFilter = ColorFilter.tint(color))
+    return rememberVectorPainter(icons.getOrPut(name) { readIcon(context, name) })
 }
 
 /** The parts of SVG these icons use. */

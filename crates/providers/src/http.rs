@@ -1,6 +1,6 @@
 //! One shared HTTP agent: connection reuse, sane timeouts, a desktop UA.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -9,15 +9,24 @@ use serde_json::Value;
 pub const CHROME_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
-pub fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+static AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
+
+pub fn agent() -> ureq::Agent {
+    let new = || {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30))
             .user_agent(CHROME_UA)
             .build()
-    })
+    };
+    AGENT.lock().unwrap().get_or_insert_with(new).clone()
+}
+
+/// The phone moved to another network: the connections kept for reuse belong to
+/// the old one, and a request on one of them fails or hangs.
+pub fn network_changed() {
+    *AGENT.lock().unwrap() = None;
+    crate::lyrics::providers::network_changed();
 }
 
 /// Turns a ureq error into one that says what the server answered.
@@ -123,6 +132,34 @@ pub fn redact(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_network_gets_new_connections() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let opened = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let count = opened.clone();
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            for socket in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    for line in std::io::BufReader::new(socket.try_clone().unwrap()).lines().map_while(|l| l.ok()) {
+                        if line.is_empty() {
+                            (&socket).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let get = || {
+            get_text(&url, &[]).unwrap();
+            opened.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        assert_eq!((get(), get()), (1, 1), "a connection is used again");
+        network_changed();
+        assert_eq!(get(), 2);
+    }
 
     #[test]
     fn a_dropped_connection_is_not_a_bad_song() {

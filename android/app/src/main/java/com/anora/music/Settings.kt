@@ -21,7 +21,7 @@ object Settings {
     private val all = mutableListOf<Pref<*>>()
 
     /** One choice. `then` tells whoever has to know. Lists are kept as one text, a line each. */
-    class Pref<T : Any>(private val name: String, first: T, private val then: () -> Unit) {
+    class Pref<T : Any>(val name: String, first: T, private val then: () -> Unit) {
         private var now by mutableStateOf(first)
         operator fun getValue(owner: Any?, property: KProperty<*>): T = now
         operator fun setValue(owner: Any?, property: KProperty<*>, value: T) {
@@ -48,7 +48,26 @@ object Settings {
                 else -> saved.getString(name, "")!!.split('\n').filter { it.isNotEmpty() }
             } as T
         }
+
+        fun save(to: JSONObject) { to.put(name, now.let { if (it is List<*>) JSONArray(it) else if (it is Float) it.toDouble() else it }) }
+
+        /** From a backup: only what is of the right kind. */
+        @Suppress("UNCHECKED_CAST")
+        fun restore(from: JSONObject) {
+            val value: Any = when (now) {
+                is Boolean -> from.opt(name) as? Boolean
+                is Float -> (from.opt(name) as? Number)?.toFloat()
+                is String -> from.opt(name) as? String
+                else -> from.optJSONArray(name)?.let { list -> List(list.length()) { list.optString(it) } }
+            } ?: return
+            this.setValue(null, ::now, value as T)
+        }
     }
+
+    /** What belongs to this phone alone stays out of a backup. */
+    private val here = setOf("folders", "told_version")
+    fun saved() = JSONObject().also { to -> all.filter { it.name !in here }.forEach { it.save(to) } }
+    fun restore(from: JSONObject) = all.filter { it.name !in here }.forEach { it.restore(from) }
 
     private fun <T : Any> pref(name: String, first: T, then: () -> Unit = {}) = Pref(name, first, then).also { all += it }
 
@@ -56,6 +75,19 @@ object Settings {
     /** Empty: the phone's own. */
     var language by pref("language", "", ::newPlace)
     var region by pref("region", "", ::newPlace)
+
+    /** The album covers that move: "wifi", "on" or "off". */
+    var moving by pref("moving_covers", "wifi")
+    var keepOn by pref("keep_screen_on", false)
+    /** Albums, artists and playlists at the top of the Library, each a JSON object on a line of its own. */
+    private var pins by pref("pinned", emptyList<String>())
+    val pinned get() = pins.map { Item(JSONObject(it)) }
+    fun pin(item: Item) { pins = if (pinned.any { it.id == item.id }) pins.filter { Item(JSONObject(it)).id != item.id } else pins + item.json.toString() }
+
+    var stopWhenClosed by pref("stop_when_closed", false)
+    var playOnBluetooth by pref("play_on_bluetooth", false)
+    var wifiDownloads by pref("wifi_downloads", false)
+    var downloadSaved by pref("download_saved", false)
 
     var hideExplicit: Boolean by pref("hide_explicit", false) { app.launch { options(); Feeds.reset() } }
     var artistArt by pref("artist_art", "apple-music", ::tell)
@@ -72,6 +104,10 @@ object Settings {
     var dimLyrics by pref("dim_lyrics", true)
     var letters by pref("letters", false)
     var syllables by pref("syllables", false, ::newLyrics)
+    /** Empty: off. "phone": the phone's language. */
+    var translate: String by pref("translate", "") { Player.translate() }
+    /** Seconds the words come later than the song says, for headphones that lag. */
+    var lyricsLate by pref("lyrics_late", 0f)
     var lyricOrder by pref("lyric_order", lyricSources.map { it.first }, ::newLyrics)
     var lyricsOff by pref("lyrics_off", emptyList<String>(), ::newLyrics)
 

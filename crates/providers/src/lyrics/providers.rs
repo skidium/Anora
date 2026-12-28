@@ -39,11 +39,17 @@ impl LyricsQuery {
 
 // ---- HTTP ---------------------------------------------------------------------------------
 
-fn agent() -> &'static ureq::Agent {
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+static AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
+
+fn agent() -> ureq::Agent {
+    let new = || {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(5)).timeout(Duration::from_secs(10)).user_agent(crate::http::CHROME_UA).build()
-    });
-    &AGENT
+    };
+    AGENT.lock().unwrap().get_or_insert_with(new).clone()
+}
+
+pub(crate) fn network_changed() {
+    *AGENT.lock().unwrap() = None;
 }
 
 /// A GET that answers `None` for anything but a 2xx body.

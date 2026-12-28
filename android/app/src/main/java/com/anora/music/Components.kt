@@ -3,7 +3,6 @@ package com.anora.music
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -13,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.snapping.SnapPosition
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.*
@@ -26,32 +26,28 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -134,31 +130,6 @@ fun Spinner(size: Dp = 26.dp, color: Color = Ink.secondary) {
             drawLine(color, Offset(r, r * 0.12f), Offset(r, r * 0.5f), r * 0.2f, StrokeCap.Round, alpha = 1f - ((now - i + 8) % 8) * 0.11f)
         }
     }
-}
-
-// Glass
-
-/** What the bars blur: the picture of the pages under them. */
-val LocalBackdrop = staticCompositionLocalOf<GraphicsLayer?> { null }
-
-fun Modifier.glass(shape: Shape) = composed {
-    val under = LocalBackdrop.current
-    val own = rememberGraphicsLayer()
-    var at by remember { mutableStateOf(Offset.Zero) }
-    val tint = Ink.glass
-    val blurs = under != null && Build.VERSION.SDK_INT >= 31
-    onGloballyPositioned { at = it.positionInRoot() }
-        .shadow(12.dp, shape, ambientColor = Color.Black.copy(0.3f), spotColor = Color.Black.copy(0.3f))
-        .clip(shape)
-        .drawBehind {
-            if (blurs) {
-                own.renderEffect = BlurEffect(18.dp.toPx(), 18.dp.toPx(), TileMode.Clamp)
-                own.record { translate(-at.x, -at.y) { drawLayer(under) } }
-                drawLayer(own)
-            }
-            drawRect(tint.copy(if (blurs) 0.72f else 0.96f))
-        }
-        .border(0.5.dp, Ink.primary.copy(0.1f), shape)
 }
 
 /** A round button on a page's top bar. Not blurred: it is part of the picture the bars blur. */
@@ -259,10 +230,16 @@ fun trackMenu(context: Context, track: Track, list: String? = null): List<Choice
     addAll(goTo(track, true))
 }
 
+fun pinChoice(item: Item): Choice {
+    val pinned = Settings.pinned.any { it.id == item.id }
+    return Choice(if (pinned) "Unpin from Library" else "Pin to Library", if (pinned) "t-star-filled" else "t-star") { Settings.pin(item) }
+}
+
 /** What an album, playlist, artist or song on a shelf offers when it is held. */
 fun itemMenu(context: Context, item: Item): List<Choice> = item.track?.let { trackMenu(context, it) } ?: buildList {
     val saved = Library.has(item.id)
     add(Choice(if (saved) "Remove from Library" else "Add to Library", if (saved) "lucide-trash2" else "lucide-plus") { Library.toggle(item) })
+    add(pinChoice(item))
     if (item.isArtist && !item.id.startsWith("navidrome:")) add(Choice("Share Artist", "menu-share") { share(context, "https://music.youtube.com/channel/${item.id}") })
 }
 
@@ -336,10 +313,45 @@ fun TrackRow(song: Track, modifier: Modifier = Modifier, number: Int? = null, ar
     }
 }
 
+/** Pushed to the right, a song plays next. The same is in its menu. */
+@Composable
+fun Modifier.swipeForNext(track: Track): Modifier {
+    if (!track.playable) return this
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val pushed = remember { Animatable(0f) }
+    val icon = iconPainter("menu-play-next")
+    return pointerInput(track.id) {
+        val far = 72.dp.toPx()
+        var at = 0f
+        fun back() = scope.launch { pushed.animateTo(0f, spring(1f, 500f)) }
+        detectHorizontalDragGestures(
+            onDragStart = { at = 0f },
+            onDragEnd = { if (at >= far) Player.enqueue(listOf(track), true); back() },
+            onDragCancel = { back() },
+        ) { change, by ->
+            change.consume()
+            val was = at
+            at = (at + by).coerceIn(0f, far * 1.4f)
+            if (was < far && at >= far) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            scope.launch { pushed.snapTo(at) }
+        }
+    }.drawWithContent {
+        val x = pushed.value
+        if (x > 0) {
+            val side = 24.dp.toPx()
+            translate((x - side) / 2, (size.height - side) / 2) {
+                with(icon) { draw(Size(side, side), (x / 72.dp.toPx()).coerceIn(0f, 1f), ColorFilter.tint(Ink.accent)) }
+            }
+        }
+        translate(x) { this@drawWithContent.drawContent() }
+    }
+}
+
 /** A list's songs, with lines between them. */
 fun LazyListScope.tracks(tracks: List<Track>, source: Source, numbered: Boolean = false) = items(tracks.size, { "${tracks[it].id} $it" }, { "track" }) { i ->
     Column(Modifier.padding(horizontal = 20.dp)) {
-        TrackRow(tracks[i], number = if (numbered) tracks[i].index ?: (i + 1) else null, artist = !numbered, list = source.id?.takeIf { it.startsWith("own:") }) { Player.play(tracks, i, source) }
+        TrackRow(tracks[i], Modifier.swipeForNext(tracks[i]), number = if (numbered) tracks[i].index ?: (i + 1) else null, artist = !numbered, list = source.id?.takeIf { it.startsWith("own:") }) { Player.play(tracks, i, source) }
         if (i < tracks.lastIndex) Divider(if (numbered) 38.dp else 60.dp)
     }
 }

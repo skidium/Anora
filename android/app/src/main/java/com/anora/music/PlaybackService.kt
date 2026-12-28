@@ -66,11 +66,18 @@ class PlaybackService : Service() {
         // Android wants this within seconds of the start, also before there is a song.
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
         else startForeground(ID, notification())
-        when (intent?.action) {
-            "Previous" -> Player.back()
-            "Pause" -> Player.pause()
-            "Play" -> Player.resume()
-            "Next" -> Player.next()
+        val action = intent?.action
+        // A button on the home screen may be what starts the app.
+        if (action != null) app.launch {
+            Player.ready.join()
+            when (action) {
+                "Previous" -> Player.back()
+                "Pause" -> Player.pause()
+                "Play" -> Player.resume()
+                "Next" -> Player.next()
+                "Toggle" -> Player.toggle()
+            }
+            if (Player.track == null) stopSelf()
         }
         show()
         return START_NOT_STICKY
@@ -78,7 +85,8 @@ class PlaybackService : Service() {
 
     /** Swiped away from the recent apps: the music goes on, a paused player goes too. */
     override fun onTaskRemoved(intent: Intent?) {
-        if (!Player.playing) stopSelf()
+        if (Settings.stopWhenClosed) Player.pause()
+        if (Settings.stopWhenClosed || !Player.playing) stopSelf()
     }
 
     override fun onDestroy() {

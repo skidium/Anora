@@ -28,7 +28,7 @@ object Playlists {
     }
 
     fun delete(id: String, name: String) = Card.ask("Delete “$name”?", "Its songs stay in your library. This can't be undone.", "Delete") {
-        act { Core.call("delete_playlist", "id" to id); if ((Nav.stack.lastOrNull()?.route as? Route.Playlist)?.id == id) Nav.back(); load() }
+        act { Core.call("delete_playlist", "id" to id); Settings.pinned.firstOrNull { it.id == id }?.let(Settings::pin); if ((Nav.stack.lastOrNull()?.route as? Route.Playlist)?.id == id) Nav.back(); load() }
     }
 
     fun add(id: String, tracks: List<Track>) = act {

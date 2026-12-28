@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
@@ -82,6 +83,9 @@ private class Glide(count: Int) {
     }
 }
 
+/** Where the words are in the song, in milliseconds. */
+private fun sungAt() = (Player.position() - Settings.lyricsLate) * 1000
+
 /** The words. `controls` is 1 while the player's controls are under them, which take all but `room`. */
 @Composable
 fun LyricsPanel(room: Dp, controls: Float, onControls: (Boolean) -> Unit) {
@@ -100,13 +104,13 @@ fun LyricsPanel(room: Dp, controls: Float, onControls: (Boolean) -> Unit) {
         val scroll = remember { ScrollState(0) }
         val glide = remember { Glide(lines.size) }
         val times = remember { lightTimes(lines.map { it.start }, lines.map { it.end }) }
-        val now = remember { mutableDoubleStateOf(Player.position() * 1000) }
+        val now = remember { mutableDoubleStateOf(sungAt()) }
         var active by remember { mutableIntStateOf(-1) }
         var browsing by remember { mutableIntStateOf(0) }
         var smooth by remember { mutableStateOf(false) }
         if (lyrics.synced) LaunchedEffect(Unit) {
             while (true) withFrameNanos {
-                val at = Player.position() * 1000
+                val at = sungAt()
                 if (abs(at - now.doubleValue) >= 1000) smooth = false
                 now.doubleValue = at
                 val next = times.indexOfLast { it <= at }
@@ -149,9 +153,11 @@ fun LyricsPanel(room: Dp, controls: Float, onControls: (Boolean) -> Unit) {
                     val lit = !lyrics.synced || active >= 0 && i in rest..active
                     Box(
                         Modifier.fillMaxWidth().onPlaced { glide.tops[i] = it.positionInParent().y }.graphicsLayer { translationY = glide.offset(i) }
-                            .clickable(null, null, lyrics.synced, "Play from here") { browsing = 0; Player.seek(line.start / 1000) }
+                            .combinedClickable(null, null, onClickLabel = if (lyrics.synced) "Play from here" else null, onLongClickLabel = "Share", onLongClick = { Player.track?.let { shareLyrics(it, lines, i) } }) {
+                                if (lyrics.synced) { browsing = 0; Player.seek(line.start / 1000 + Settings.lyricsLate) } else onControls(true)
+                            }
                             .padding(start = if (line.trailing) 56.dp else 32.dp, end = if (line.trailing) 32.dp else 56.dp, bottom = 26.dp),
-                    ) { LineView(line, lit, lyrics.synced, if (lit) 0 else abs(i - rest), browsing > 0, now) }
+                    ) { LineView(line, lyrics.translated.getOrNull(i).orEmpty(), lit, if (lit) 0 else abs(i - rest), browsing > 0, now) }
                 }
                 if (lyrics.label.isNotEmpty()) Text("Lyrics from ${lyrics.label}", 13, Modifier.padding(horizontal = 32.dp), color = Color.White.copy(0.5f))
                 Spacer(Modifier.height(if (lyrics.synced) 460.dp else this@BoxWithConstraints.maxHeight * (1 - end) + 60.dp))
@@ -161,7 +167,7 @@ fun LyricsPanel(room: Dp, controls: Float, onControls: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun LineView(line: LyricLine, lit: Boolean, synced: Boolean, away: Int, browsing: Boolean, now: State<Double>) {
+private fun LineView(line: LyricLine, translated: String, lit: Boolean, away: Int, browsing: Boolean, now: State<Double>) {
     val dim by animateFloatAsState(if (lit || !browsing) 0f else 1f, tween(250))
     val on by animateFloatAsState(if (lit) 1f else 0f, tween(if (lit) 200 else 350))
     val size by animateFloatAsState(if (lit) 1f else 0.98f, bouncy(0.5))
@@ -180,6 +186,7 @@ private fun LineView(line: LyricLine, lit: Boolean, synced: Boolean, away: Int, 
         Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp)) {
             Words(line.text, line.words, big, line.trailing, now, base) { on }
             if (line.adlib.isNotEmpty()) Words(line.adlib, line.adlibWords, big * 20 / 34, line.trailing, now, { base() * 0.7f }) { on * 0.7f }
+            if (translated.isNotEmpty()) Text(translated, big * 19 / 34, Modifier.fillMaxWidth().graphicsLayer { alpha = lerp(base(), 0.75f, on) }, Bold, Color.White, lines = 6, align = if (line.trailing) TextAlign.End else TextAlign.Start)
         }
     }
 }

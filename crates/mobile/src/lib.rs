@@ -44,6 +44,7 @@ enum Command {
     Playlist { id: String },
     Artist { id: String },
     Search { q: String },
+    Track { id: String },
     Lyrics { track: Track, sources: Option<Vec<String>>, prefer_syllables: Option<bool> },
     Configure { settings: state::PlaybackSettings },
     SleepGain { gain: f32 },
@@ -52,6 +53,10 @@ enum Command {
     /// Puts back the queue the last run left, when nothing plays yet.
     Restore,
     ArtistArt { name: String },
+    /// The phone moved between Wi-Fi and mobile data.
+    NetworkChanged,
+    /// The song's album cover as a short video file, when Apple Music has one that moves.
+    MovingCover { track: Track },
     /// The listener's Navidrome server; its albums, playlists and artists open by their ids.
     Navidrome,
     NavidromeSearch { q: String },
@@ -229,6 +234,7 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
         Command::Playlist { id } if id.starts_with(songs::OWN) => serde_json::to_value(core.songs.own_playlist(&id)?)?,
         Command::Playlist { id } => serde_json::to_value(yt.playlist(&id)?)?,
         Command::Artist { id } => serde_json::to_value(yt.artist(&id)?)?,
+        Command::Track { id } => serde_json::to_value(yt.track(&id)?.context("YouTube Music doesn't have this video.")?)?,
         Command::Search { q } => serde_json::to_value(search(yt, &q)?)?,
         Command::Lyrics { track, sources, prefer_syllables } => lyrics(core, &track, sources, prefer_syllables),
         Command::Configure { settings } => core.configure(settings),
@@ -240,6 +246,12 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
         }
         Command::Restore => core.restore(),
         Command::ArtistArt { name } => serde_json::to_value(core.songs.artist_art(&name)?)?,
+        Command::NetworkChanged => {
+            providers::http::network_changed();
+            audio::source::network_changed();
+            Value::Null
+        }
+        Command::MovingCover { track } => serde_json::to_value(core.songs.moving_cover(&track)?)?,
         Command::Songs => core.songs.list()?,
         Command::Download { tracks } => core.download(tracks)?,
         Command::CancelDownload { id } => {

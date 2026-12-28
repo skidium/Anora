@@ -95,7 +95,6 @@ fun NowPlaying(bars: BarsPlace, width: Dp, height: Dp) {
         }
     }
     BackHandler(open) { Nav.player = false }
-    val hidden by animateFloatAsState(if (bars.typing) 1f else 0f)
     val left = with(density) { bars.miniX.toPx() }
     val top = with(density) { bars.miniY.toPx() }
     val miniWidth = with(density) { bars.miniWidth.toPx() }
@@ -103,7 +102,7 @@ fun NowPlaying(bars: BarsPlace, width: Dp, height: Dp) {
 
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = 0.35f * shown.value.coerceIn(0f, 1f) * (1 - pull.value / h).coerceIn(0f, 1f) }.background(Color.Black))
     // The bar's glass, under the card while that is only a bar.
-    if (hidden < 1f) Box(Modifier.offset(bars.miniX, bars.miniY).size(bars.miniWidth, MiniHeight).graphicsLayer { alpha = (1 - shown.value * 6).coerceIn(0f, 1f) * (1 - hidden) }.glass(CircleShape))
+    Box(Modifier.offset(bars.miniX, bars.miniY).size(bars.miniWidth, MiniHeight).graphicsLayer { alpha = (1 - shown.value * 6).coerceIn(0f, 1f) }.glass())
     Box(
         Modifier.fillMaxSize().graphicsLayer {
             val s = shown.value
@@ -113,7 +112,6 @@ fun NowPlaying(bars: BarsPlace, width: Dp, height: Dp) {
             val corner = lerp(miniHeight / 2, minOf(40.dp.toPx(), pull.value * 2), c)
             shape = CardShape(lerp(miniWidth, w, c), lerp(miniHeight, h, c), corner)
             clip = true
-            alpha = 1 - hidden
         }.pointerInput(open) {
             if (!open) return@pointerInput
             val speed = VelocityTracker()
@@ -350,6 +348,8 @@ private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, he
         if (ready != null || url == null) last[0] = ready
         val image = last[0]
         if (image == null) Icon("lucide-music", 80.dp, Color.White.copy(0.4f)) else Picture(image, Modifier.fillMaxSize())
+        // Gone where the cover is as small as a letter; it stands still while the player is pulled down.
+        if (track != null && id == strip.covers.at && rest != 30.dp) MovingCover(track, Nav.player && compact < 0.5f && Player.playing && Player.visible)
     } }
     // Lies still while the covers move, or it would lose the finger.
     if (!alone && Nav.player) Box(

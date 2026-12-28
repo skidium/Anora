@@ -240,6 +240,37 @@ impl Songs {
         let _ = db.cache_put(&key, &serde_json::to_string(&art)?, if art.is_some() { 7 * 86_400 } else { 86_400 });
         Ok(art)
     }
+
+    pub fn moving_cover(&self, track: &Track) -> Result<Option<String>> {
+        let (Some(artist), Some(album)) = (track.artists.first(), &track.album) else { return Ok(None) };
+        let (db, key) = (self.db()?, format!("moving-cover:{}:{}", providers::apple::normalized(&artist.name), providers::apple::normalized(&album.name)));
+        let address: Option<String> = match db.cache_get(&key).and_then(|v| serde_json::from_str(&v).ok()) {
+            Some(saved) => saved,
+            None => {
+                let found = providers::apple::moving_cover(&artist.name, &album.name)?;
+                let _ = db.cache_put(&key, &serde_json::to_string(&found)?, 7 * 86_400);
+                found
+            }
+        };
+        let Some(address) = address else { return Ok(None) };
+        let dir = storage::cache_dir().join("moving");
+        let file = dir.join(address.rsplit('/').next().unwrap_or_default());
+        if !file.exists() {
+            let bytes = providers::http::get_bytes(&address, 25 << 20)?;
+            std::fs::create_dir_all(&dir)?;
+            // Never half a file under its own name.
+            let part = file.with_extension("part");
+            std::fs::write(&part, bytes)?;
+            std::fs::rename(&part, &file)?;
+            // The 30 newest stay, about 150 MB.
+            let mut all: Vec<_> = std::fs::read_dir(&dir)?.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+            all.sort();
+            for (_, old) in all.iter().rev().skip(30) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+        Ok(Some(file.to_string_lossy().into()))
+    }
 }
 
 impl Core {

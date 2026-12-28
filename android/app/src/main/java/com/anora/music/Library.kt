@@ -45,6 +45,7 @@ object Library {
         songs = if (has(track)) songs.filter { it.id != track.id } else listOf(track) + songs
         save()
         if (track.id.isVideo) act { Core.call("like", "id" to track.id, "liked" to has(track)) }
+        if (Settings.downloadSaved && has(track)) Files.downloadSaved(track)
         // The star in the notification.
         Player.onChange?.invoke()
     }
@@ -59,15 +60,22 @@ object Library {
         save()
     }
 
+    fun saved(): JSONObject = JSONObject().put("songs", json(songs.map { it.json })).put("items", json(items.map { it.json })).put("recent", json(recent.map { it.json }))
+
+    /** A backup's library joins this one. */
+    fun add(saved: JSONObject) {
+        songs = (songs + saved.list("songs", ::Track)).distinctBy { it.id }
+        items = (items + saved.list("items", ::Item)).distinctBy { it.id }
+        recent = (recent + saved.list("recent", ::Track)).distinctBy { it.id }.take(50)
+        save()
+    }
+
     private fun save() {
-        val songs = songs.map { it.json }
-        val items = items.map { it.json }
-        val recent = recent.map { it.json }
+        val saved = saved()
         disk.execute {
             val atomic = AtomicFile(file)
             var out: java.io.FileOutputStream? = null
             try {
-                val saved = JSONObject().put("songs", json(songs)).put("items", json(items)).put("recent", json(recent))
                 out = atomic.startWrite()
                 out.write(saved.toString().toByteArray())
                 atomic.finishWrite(out)

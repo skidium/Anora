@@ -10,8 +10,8 @@ android {
         applicationId = "com.anora.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.11.0"
+        versionCode = 5
+        versionName = "1.11.1"
     }
     buildFeatures { compose = true }
     // The desktop app's icons and fonts, without copies.

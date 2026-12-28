@@ -1,10 +1,12 @@
 package com.anora.music
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
@@ -28,6 +30,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.graphics.SolidColor
 
 /** Where a tap can lead. */
 sealed interface Route {
@@ -73,7 +84,7 @@ enum class Tab(val title: String, val icon: String) {
 
 object Nav {
     var tab by mutableStateOf(Tab.Home); private set
-    /** The tab the search came from, which its bar leads back to. */
+    /** The tab the search came from, which Back leads to. */
     var before by mutableStateOf(Tab.Home); private set
     val stacks = Tab.entries.associateWith { mutableStateListOf<Entry>() }
     val stack get() = stacks.getValue(tab)
@@ -258,6 +269,12 @@ private fun LibraryPage() = Page {
             Divider(40.dp)
         }
     }
+    // As the library has them now: a name or a cover may have changed.
+    val pinned = Settings.pinned.map { pin -> Library.items.firstOrNull { it.id == pin.id } ?: pin }
+    if (pinned.isNotEmpty()) {
+        item("pinned") { Text("Pinned", 22, Modifier.padding(20.dp, 24.dp, 20.dp, 12.dp), Bold) }
+        grid(pinned)
+    }
     val items = Library.items.take(30)
     if (items.isNotEmpty()) {
         item("recent") { Text("Recently Added", 22, Modifier.padding(20.dp, 24.dp, 20.dp, 12.dp), Bold) }
@@ -310,6 +327,7 @@ object Server : Finder("navidrome_search") {
 private fun ServerBody() {
     LaunchedEffect(Unit) { Accounts.load() }
     if (Accounts.all[Service.Navidrome]?.expired != false) return AccountBody(Service.Navidrome)
+    val hideKeyboard = hideKeyboard()
     // One list for both, so the search box keeps the keyboard when the first letter is typed.
     Loaded(Server.home) { shelves ->
         val results = Server.results
@@ -322,7 +340,7 @@ private fun ServerBody() {
                 shelves(shelves)
             } else if (error != null) item("error") { Empty("Can't Search", error, Modifier.fillMaxWidth()) }
             else if (results == null) item("wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Spinner() } }
-            else found(Server, results)
+            else found(Server, results, hideKeyboard)
         }
     }
 }
@@ -330,20 +348,56 @@ private fun ServerBody() {
 @Composable
 private fun ServerSearch() = Field(Server.text, "Search Your Server", Modifier.padding(horizontal = 20.dp).padding(bottom = 18.dp)) { Server.type(it) }
 
+/** Leaves the search box: the focus goes too, or its blue handle stays on top of the player. */
+@Composable
+private fun hideKeyboard(): () -> Unit {
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    return { focus.clearFocus(); keyboard?.hide() }
+}
+
 @Composable
 private fun SearchPage() {
     val results = Search.results
     val error = Search.error
-    if (error != null) return Empty("Can't Search", error)
-    if (Search.text.isBlank()) return SearchCategories()
-    if (results == null) return Box(Modifier.fillMaxSize(), Alignment.Center) { Spinner() }
-    Page {
+    val groups = Feeds.moods.value
+    val hideKeyboard = hideKeyboard()
+    val list = rememberLazyListState()
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) { if (dragged) hideKeyboard() }
+    // One list for all of it, so the search box keeps the keyboard.
+    LazyColumn(Modifier.fillMaxSize().imePadding(), list, contentPadding = rootPadding()) {
         title("Search")
-        found(Search, results)
+        item("search") { SearchField() }
+        if (Search.text.isBlank()) {
+            if (groups == null) item("loading") { Box(Modifier.fillMaxWidth().padding(top = 60.dp)) { Loaded(Feeds.moods) {} } } else categories(groups)
+        } else if (error != null) item("error") { Empty("Can't Search", error, Modifier.fillMaxWidth()) }
+        else if (results == null) item("wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Spinner() } }
+        else found(Search, results, hideKeyboard)
     }
 }
 
-private fun LazyListScope.found(search: Finder, results: SearchResults) {
+@Composable
+private fun SearchField() {
+    val hideKeyboard = hideKeyboard()
+    Row(
+        Modifier.padding(horizontal = 20.dp).padding(bottom = 14.dp).fillMaxWidth().height(44.dp).background(Ink.fill, CircleShape).padding(start = 14.dp, end = 4.dp),
+        Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+    ) {
+        Icon("nav-search", 20.dp, Ink.secondary)
+        Box(Modifier.weight(1f)) {
+            if (Search.text.isEmpty()) Text("Artists, Songs, Lyrics, and More", 17, color = Ink.secondary)
+            BasicTextField(
+                Search.text, { Search.type(it) }, Modifier.fillMaxWidth().semantics { contentDescription = "Search" }, singleLine = true,
+                textStyle = TextStyle(Ink.primary, 17.sp, fontFamily = font()), cursorBrush = SolidColor(Ink.accent),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions(onSearch = { hideKeyboard(); Search.type(Search.text, 0) }),
+            )
+        }
+        if (Search.text.isNotEmpty()) Box(Modifier.size(36.dp).tap(label = "Clear") { Search.type("") }, Alignment.Center) { Icon("lucide-x", 18.dp, Ink.secondary, label = "Clear") }
+    }
+}
+
+private fun LazyListScope.found(search: Finder, results: SearchResults, picked: () -> Unit) {
     val filters = listOf("Top Results" to results.top, "Songs" to results.songs, "Albums" to results.albums, "Artists" to results.artists, "Playlists" to results.playlists)
     val items = filters.first { it.first == search.filter }.second
     item("filters") {
@@ -360,7 +414,7 @@ private fun LazyListScope.found(search: Finder, results: SearchResults) {
         val item = items[i]
         Column(Modifier.padding(horizontal = 20.dp)) {
             val track = item.track
-            if (track != null) TrackRow(track) { Player.play(track, Source("Search", "search")) } else ItemRow(item)
+            if (track != null) TrackRow(track, Modifier.swipeForNext(track)) { picked(); Player.play(track, Source("Search", "search")) } else ItemRow(item)
             Divider(60.dp)
         }
     }
@@ -381,18 +435,14 @@ private fun ItemRow(item: Item) {
     }
 }
 
-@Composable
-private fun SearchCategories() = Loaded(Feeds.moods) { groups ->
-    Page {
-        title("Search")
-        for (group in groups) {
-            item { Text(group.title, 22, Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 10.dp), Bold) }
-            val rows = group.categories.chunked(2)
-            items(rows.size, contentType = { "tiles" }) { i ->
-                Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
-                    for (category in rows[i]) Tile(category, Modifier.weight(1f))
-                    if (rows[i].size == 1) Spacer(Modifier.weight(1f))
-                }
+private fun LazyListScope.categories(groups: List<CategoryGroup>) {
+    for (group in groups) {
+        item { Text(group.title, 22, Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 10.dp), Bold) }
+        val rows = group.categories.chunked(2)
+        items(rows.size, contentType = { "tiles" }) { i ->
+            Row(Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+                for (category in rows[i]) Tile(category, Modifier.weight(1f))
+                if (rows[i].size == 1) Spacer(Modifier.weight(1f))
             }
         }
     }
@@ -511,9 +561,10 @@ fun PlayButtons(tracks: List<Track>, source: Source, modifier: Modifier = Modifi
 private fun RowScope.ListButtons(entry: Entry, album: Boolean) {
     val page = entry.list.value ?: return
     val saved = Library.has(page.id)
+    val header = page.header
+    val item = Item.of(if (album) "album" else "playlist", page.id, header.title, header.subtitle, header.artistsJson, header.thumbnail)
     if (!page.id.startsWith("own:")) RoundButton(if (saved) "lucide-check" else "lucide-plus", if (saved) "Remove from Library" else "Add to Library", if (saved) Ink.accent else Ink.primary) {
-        val header = page.header
-        Library.toggle(Item.of(if (album) "album" else "playlist", page.id, header.title, header.subtitle, header.artistsJson, header.thumbnail))
+        Library.toggle(item)
     }
     Box {
         var menu by remember { mutableStateOf(false) }
@@ -524,6 +575,7 @@ private fun RowScope.ListButtons(entry: Entry, album: Boolean) {
                 Choice("Play Next", "menu-play-next") { Player.enqueue(page.tracks, true) }, Choice("Play Last", "menu-play-last") { Player.enqueue(page.tracks, false) },
                 Choice("Download", "menu-download", line = true) { Files.download(page.tracks) },
                 Choice("Add to Playlist", "menu-add-to-playlist", Playlists.choices(page.tracks)),
+                pinChoice(item),
                 if (album || Accounts.all[Service.YouTube] == null || !(own || page.id.startsWith("spotify:"))) null else Choice("Copy to YouTube Music", "brand-si-youtubemusic") {
                     Card.say("Copying…", "This can take a minute for a long playlist. You can keep using Anora.")
                     act {

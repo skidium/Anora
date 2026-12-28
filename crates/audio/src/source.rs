@@ -20,13 +20,20 @@ pub enum Media {
     Segments { urls: Vec<String>, durations: Vec<f64> },
 }
 
+static AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
+
 /// Shared keep-alive HTTP client so opening a track or advancing a window
 /// reuses existing TCP/TLS connections instead of handshaking every time.
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn agent() -> ureq::Agent {
+    let new = || {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(20)).build()
-    })
+    };
+    AGENT.lock().get_or_insert_with(new).clone()
+}
+
+/// The phone moved to another network, and the connections kept for reuse belong to the old one.
+pub fn network_changed() {
+    *AGENT.lock() = None;
 }
 
 /// Worded without the URL: a stream address is long and only means
@@ -272,7 +279,6 @@ fn parse_fmp4_index(buf: &[u8]) -> Option<FragIndex> {
 /// Seeks instead reopen directly at the target `sidx` fragment offset with the
 /// cached init bytes spliced in front.
 pub struct HttpSource {
-    agent: &'static ureq::Agent,
     url: String,
     len: u64,
     pos: u64,
@@ -300,12 +306,11 @@ impl HttpSource {
     }
 
     fn open_at(url: &str, length: Option<u64>, start_sec: f64) -> io::Result<Self> {
-        let agent = agent();
         let len = match length {
             Some(l) => l,
             None => {
                 // A one-byte range tells the total in Content-Range.
-                let resp = agent.get(url).set("Range", "bytes=0-0").call().map_err(http_err)?;
+                let resp = agent().get(url).set("Range", "bytes=0-0").call().map_err(http_err)?;
                 resp.header("Content-Range")
                     .and_then(|r| r.rsplit('/').next())
                     .and_then(|n| n.parse().ok())
@@ -314,7 +319,6 @@ impl HttpSource {
             }
         };
         let mut src = Self {
-            agent,
             url: url.into(),
             len,
             pos: 0,
@@ -413,7 +417,7 @@ impl HttpSource {
         let end = ((start / CHUNK + 1) * CHUNK).min(self.len) - 1;
         let mut attempt = 0;
         loop {
-            let result = self.agent.get(&self.url).set("Range", &format!("bytes={start}-{end}")).call();
+            let result = agent().get(&self.url).set("Range", &format!("bytes={start}-{end}")).call();
             match result {
                 Ok(resp) => {
                     let span = (end - start + 1) as usize;
@@ -589,7 +593,6 @@ impl MediaSource for HttpSource {
 /// Segments read one after another as one stream. Not byte-seekable; the
 /// decoder seeks by reopening from the segment that holds the time.
 pub struct SegmentSource {
-    agent: &'static ureq::Agent,
     urls: Vec<String>,
     next: usize,
     current: Option<Box<dyn Read + Send + Sync>>,
@@ -604,7 +607,7 @@ impl SegmentSource {
         }
         let first_media = if has_init { 1 } else { 0 };
         order.extend(urls.into_iter().skip(first_media + from));
-        Self { agent: agent(), urls: order, next: 0, current: None }
+        Self { urls: order, next: 0, current: None }
     }
 }
 
@@ -620,7 +623,7 @@ impl Read for SegmentSource {
             }
             let Some(url) = self.urls.get(self.next) else { return Ok(0) };
             self.next += 1;
-            let resp = self.agent.get(url).call().map_err(http_err)?;
+            let resp = agent().get(url).call().map_err(http_err)?;
             let mut bytes = Vec::new();
             resp.into_reader().read_to_end(&mut bytes).map_err(cut_off)?;
             self.current = Some(Box::new(io::Cursor::new(bytes)));

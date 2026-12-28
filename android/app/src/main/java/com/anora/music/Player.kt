@@ -12,6 +12,8 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.PowerManager
 import android.os.SystemClock
 import android.system.Os
@@ -67,16 +69,18 @@ object Player {
     /** Shown once as an alert. */
     var problem by mutableStateOf<String?>(null)
     /** Whether the app is on the screen. */
-    var visible = false
+    private var seen by mutableStateOf(false)
+    var visible
+        get() = seen
         set(value) {
-            field = value
+            seen = value
             // Out of sight, the connection to a computer rests.
             app.launch { runCatching { Core.call("remote_awake", "on" to value, "name" to phone) } }
         }
     /** What computers call this phone. */
     val phone: String get() = android.provider.Settings.Global.getString(context.contentResolver, "device_name") ?: android.os.Build.MODEL
 
-    private lateinit var context: Context
+    lateinit var context: Context; private set
     private lateinit var audio: AudioManager
     private lateinit var awake: PowerManager.WakeLock
     private var pending: Pair<Boolean, Long>? = null
@@ -94,6 +98,9 @@ object Player {
     private var resuming = false
     /** Tells the lock screen; the service sets it while it runs. */
     var onChange: (() -> Unit)? = null
+    /** Done once the song from last time is back. */
+    val ready = Job()
+    private var translating: Job? = null
 
     /** The play button follows the finger, not the network. */
     val playing get() = state.wantPlay && state.status != "error"
@@ -129,10 +136,15 @@ object Player {
         awake = context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "anora:playing")
         awake.setReferenceCounted(false)
         observeSystem()
+        context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { app.launch { runCatching { Core.call("network_changed") } } }
+        })
         app.launch {
             Settings.sendAll()
             // The song from last time, paused where it was.
             runCatching { Core.call("restore", on = Core.player) }
+            refresh()
+            ready.complete()
             app.launch { runCatching { Playlists.load() }; Accounts.load(); Files.load(); Files.scan() }
             while (true) {
                 refresh()
@@ -294,7 +306,11 @@ object Player {
         shown = sampled
     }
 
-    private fun changed() { onChange?.invoke() }
+    private fun changed() {
+        onChange?.invoke()
+        Widget.show(context)
+        PlayTile.show()
+    }
 
     fun reloadLyrics() { track?.let(::loadLyrics) }
 
@@ -315,6 +331,24 @@ object Player {
             if (state.track?.id != track.id) return@launch
             lyrics = found
             lyricsLoading = false
+            translate()
+        }
+    }
+
+    fun translate() {
+        translating?.cancel()
+        val lyrics = lyrics ?: return
+        lyrics.translated = emptyList()
+        if (Settings.translate.isEmpty()) return
+        translating = app.launch {
+            try {
+                lyrics.translated = translate(lyrics.lines.map { it.text }, translateTo())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The song's own words are there all the same.
+                android.util.Log.w("Anora", "lyrics not translated", e)
+            }
         }
     }
 
@@ -347,13 +381,19 @@ object Player {
             override fun onReceive(context: Context, intent: Intent) { if (playing && state.device == null) pause() }
         }, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         audio.registerAudioDeviceCallback(object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = readOutput()
+            /** Android first names what was there all along. */
+            private var known = false
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+                readOutput()
+                if (known && Settings.playOnBluetooth && track != null && !playing && state.device == null && added.any { it.type in bluetooth }) resume()
+                known = true
+            }
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = readOutput()
         }, null)
     }
 
+    private val bluetooth = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, 26 /* TYPE_BLE_HEADSET */, 27 /* TYPE_BLE_SPEAKER */)
     private fun readOutput() {
-        val bluetooth = listOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, 26 /* TYPE_BLE_HEADSET */, 27 /* TYPE_BLE_SPEAKER */)
         output = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in bluetooth }?.productName?.toString()
     }
 

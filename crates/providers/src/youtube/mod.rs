@@ -456,6 +456,12 @@ impl YouTube {
         Ok(parse::radio(&resp))
     }
 
+    /// The track behind a shared link. Searching for the id may find other copies only.
+    pub fn track(&self, video_id: &str) -> Result<Option<Track>> {
+        let next = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
+        Ok(parse::radio(&next).into_iter().find(|t| t.video_id == video_id))
+    }
+
     /// YouTube Music's kind for `video_id`: `MUSIC_VIDEO_TYPE_ATV` for a song,
     /// `_OMV` for an official music video, `_UGC` for an upload.
     pub fn music_video_type(&self, video_id: &str) -> Result<Option<String>> {
@@ -478,8 +484,7 @@ impl YouTube {
     /// some searches leave it out. `None` for an upload that is on no album.
     pub fn album_for(&self, track: &Track) -> Result<Option<AlbumRef>> {
         if is_video_id(&track.video_id) {
-            let next = self.call("next", json!({ "videoId": track.video_id, "isAudioOnly": true }))?;
-            let album = parse::radio(&next).into_iter().find(|t| t.video_id == track.video_id).and_then(|t| t.album);
+            let album = self.track(&track.video_id)?.and_then(|t| t.album);
             if album.is_some() {
                 return Ok(album);
             }
@@ -622,6 +627,16 @@ mod tests {
         let found = YouTube::new("en", "US").youtube_search("kai angel stupid").unwrap();
         assert!(found.len() >= 5, "{} results", found.len());
         assert!(found.iter().all(|i| !i.id.is_empty() && i.duration_sec.is_some()));
+    }
+
+    #[test]
+    #[ignore = "live: asks YouTube Music for one video"]
+    fn track_live() {
+        let yt = YouTube::new("en", "US");
+        for id in ["TyHvyGVs42U", "kJQP7kiw5Fk"] {
+            assert_eq!(yt.track(id).unwrap().unwrap().video_id, id);
+        }
+        assert!(yt.track("AAAAAAAAAAA").ok().flatten().is_none());
     }
 
     #[test]

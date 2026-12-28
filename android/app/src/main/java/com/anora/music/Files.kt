@@ -37,8 +37,15 @@ object Files {
     fun download(tracks: List<Track>) {
         val new = tracks.filter { it.playable && it.id.isVideo && saved(it.id) == null }
         if (new.isEmpty()) return Card.say("Nothing to Download", "These songs are already on this phone, or can't be downloaded.")
-        act { Core.call("download", "tracks" to json(new.map { Settings.edited(it).json })) }
+        if (Settings.wifiDownloads && !freeNetwork(Player.context)) Card.ask("You're Not on Wi-Fi", "Download with mobile data this time?", "Download") { start(new) } else start(new)
     }
+
+    /** A song added to the library, when the listener wants those kept on the phone. */
+    fun downloadSaved(track: Track) {
+        if (track.playable && track.id.isVideo && saved(track.id) == null && (!Settings.wifiDownloads || freeNetwork(Player.context))) start(listOf(track))
+    }
+
+    private fun start(tracks: List<Track>) = act { Core.call("download", "tracks" to json(tracks.map { Settings.edited(it).json })) }
 
     fun cancel(id: String) = act { Core.call("cancel_download", "id" to id) }
     fun delete(track: Track) = act { track.json.text("local_path")?.let { Core.call("delete_song", "path" to it) } }
