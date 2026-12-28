@@ -87,7 +87,8 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("track").waitForExistence(timeout: 10), "One tap didn't open the album")
         sleep(1)
         shot("6 Navidrome album")
-        app.buttons["track"].firstMatch.tap()
+        // Each row's More button carries the same identifier.
+        app.buttons.matching(NSPredicate(format: "identifier == 'track' AND label CONTAINS 'Server Song 1'")).firstMatch.tap()
         sleep(4)
         XCTAssertFalse(app.alerts.firstMatch.exists, "The server's song didn't play")
         shot("6 Navidrome playing")
@@ -133,7 +134,8 @@ final class AnoraUITests: XCTestCase {
         sleep(5)
         for name in ["Continue", "Get Started"] where shortcuts.buttons[name].exists { shortcuts.buttons[name].tap(); sleep(2) }
         let listed = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anora'")).firstMatch
-        if !listed.waitForExistence(timeout: 10), shortcuts.tabBars.buttons.count > 1 { shortcuts.tabBars.buttons.element(boundBy: 0).tap() }
+        // It opens on the person's own shortcuts; the apps' are one page back.
+        if !listed.waitForExistence(timeout: 10), shortcuts.buttons["BackButton"].exists { shortcuts.buttons["BackButton"].tap() }
         let there = listed.waitForExistence(timeout: 10)
         keep("12 Shortcuts")
         XCTAssert(there, "The Shortcuts app doesn't list Anora")
