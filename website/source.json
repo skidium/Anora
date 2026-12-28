@@ -1,0 +1,50 @@
+{
+  "name": "Anora",
+  "identifier": "app.anora.source",
+  "sourceURL": "https://skidium.github.io/Anora/source.json",
+  "subtitle": "The Anora music player for iPhone",
+  "description": "Add this once, and AltStore or SideStore offers every new version of Anora.",
+  "iconURL": "https://skidium.github.io/Anora/assets/logo.png",
+  "website": "https://skidium.github.io/Anora/",
+  "tintColor": "#FA233B",
+  "featuredApps": [
+    "app.anora.ios"
+  ],
+  "apps": [
+    {
+      "name": "Anora",
+      "bundleIdentifier": "app.anora.ios",
+      "developerName": "skidium",
+      "subtitle": "Music player with synced lyrics",
+      "localizedDescription": "Play YouTube Music, your Spotify playlists, Navidrome and your own files, with synced lyrics and downloads, and control the music on your computer over Wi-Fi.",
+      "iconURL": "https://skidium.github.io/Anora/assets/logo.png",
+      "tintColor": "#FA233B",
+      "category": "entertainment",
+      "screenshotURLs": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "To play and control the music on your computer, on the same Wi-Fi."
+        }
+      },
+      "versions": [
+        {
+          "version": "1.10.1",
+          "buildVersion": "1",
+          "date": "2026-12-28T09:50:58Z",
+          "localizedDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.10.1",
+          "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.10.1/Anora-iOS-1.10.1.ipa",
+          "size": 8117320,
+          "sha256": "ecbbf87136e25a9fc636164f5f89ec63311f74210bf42e9613beef45b9818ef1",
+          "minOSVersion": "26.0"
+        }
+      ],
+      "version": "1.10.1",
+      "versionDate": "2026-12-28T09:50:58Z",
+      "versionDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.10.1",
+      "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.10.1/Anora-iOS-1.10.1.ipa",
+      "size": 8117320
+    }
+  ],
+  "news": []
+}

@@ -277,6 +277,8 @@ pub struct Anora {
     /// stream: `(entry_id, attempts_used)`. Caps retries so a persistent
     /// refusal moves on instead of looping.
     pub stream_retry: Option<(String, u32)>,
+    /// Songs in a row that couldn't play.
+    pub failures: u32,
     pub accounts: Accounts,
     /// The browser-extension bridge (None when its port was busy).
     pub bridge: Option<auth::bridge::Bridge>,
@@ -605,6 +607,7 @@ impl Anora {
             prepared_next: None,
             late_prepared: None,
             stream_retry: None,
+            failures: 0,
             accounts: Accounts::default(),
             bridge: None,
             bridge_error: None,
@@ -695,6 +698,8 @@ impl Anora {
         app.apply_engine_settings();
         if !app.settings.onboarded && std::env::var_os("ANORA_SHOWCASE_NAME").is_none() {
             app.onboarding = Some(0);
+        } else {
+            app.invite_to_discord(cx);
         }
         // Development aid: `ANORA_DEV_ONBOARDING=<step>` opens the guide at that step.
         if let Some(step) = std::env::var("ANORA_DEV_ONBOARDING").ok().and_then(|v| v.parse().ok()) {
@@ -1466,7 +1471,7 @@ impl Anora {
         };
         match route {
             Route::Home => self.bg(cx, move || yt.home().map(|home| Page::Home(crate::showcase::home(&yt, home))), finish),
-            Route::New => self.bg(cx, move || yt.new_releases().map(Page::Browse), finish),
+            Route::New => self.bg(cx, move || library::new_music(&yt, &db, || yt.new_releases()).map(Page::Browse), finish),
             Route::Search { query } if query.is_empty() => self.bg(cx, move || yt.moods_and_genres().map(Page::Categories), finish),
             Route::Search { query } => match self.scope.clone() {
                 Scope::Module(url) => {
@@ -1844,9 +1849,8 @@ impl Anora {
         if !self.player.start_radio(&track) {
             self.begin(0, true, cx);
         }
-        let yt = self.yt.clone();
-        let id = track.video_id.clone();
-        self.bg(cx, move || yt.radio(&id), move |this, res, cx| match res {
+        let (yt, db, seed) = (self.yt.clone(), self.db.clone(), track.clone());
+        self.bg(cx, move || yt.radio(&library::on_youtube(&yt, &db, &seed)?.video_id), move |this, res, cx| match res {
             Ok(list) => {
                 this.player.append_radio(&track, list, state::queue::Tier::Context);
                 this.prepared_next = None;
@@ -2027,7 +2031,7 @@ impl Focusable for Anora {
     }
 }
 
-pub fn settings_sections() -> [SettingsSection; 14] {
+pub fn settings_sections() -> [SettingsSection; 13] {
     SettingsSection::ALL
 }
 

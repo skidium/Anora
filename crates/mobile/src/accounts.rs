@@ -11,7 +11,7 @@ use model::{HeaderInfo, ItemKind, MusicItem, PlaylistPage, Track};
 use parking_lot::Mutex;
 use providers::navidrome;
 use providers::scrobble::{LastFm, ListenBrainz, Scrobble};
-use providers::spotify::{LIKED_SONGS_ID, Library, SpotifyPlaylist, SpotifyTrack, WebLibrary, match_on_youtube};
+use providers::spotify::{LIKED_SONGS_ID, Library, SpotifyPlaylist, WebLibrary};
 use providers::youtube::{Credentials, YouTube};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -369,7 +369,7 @@ fn spotify_item(p: &SpotifyPlaylist) -> MusicItem {
 }
 
 /// A Spotify playlist as any other. Its songs are looked up on YouTube Music
-/// when they play (`song_for`), so a long one opens at once.
+/// when they play (`library::on_youtube`), so a long one opens at once.
 pub fn spotify_playlist(id: &str) -> Result<PlaylistPage> {
     let (list, songs) = spotify().playlist(id)?;
     let tracks = songs.iter().map(|s| Track { unavailable: None, ..s.as_pending_track() }).collect::<Vec<_>>();
@@ -378,22 +378,6 @@ pub fn spotify_playlist(id: &str) -> Result<PlaylistPage> {
         header: HeaderInfo { title: list.name, subtitle: list.owner, meta: format!("{} songs", tracks.len()), thumbnail: list.image, ..Default::default() },
         tracks,
     })
-}
-
-/// A Spotify song on YouTube Music, where its sound comes from.
-pub fn song_for(yt: &YouTube, track: &Track) -> Result<Track> {
-    let wanted = SpotifyTrack {
-        id: track.video_id.trim_start_matches(SPOTIFY).into(),
-        title: track.title.clone(),
-        artists: track.artists.iter().map(|a| a.name.clone()).collect(),
-        album: track.album.as_ref().map(|a| a.name.clone()),
-        duration_sec: track.duration_sec.unwrap_or(0),
-        explicit: track.explicit,
-        image: track.thumbnail.clone(),
-    };
-    let mut song = match_on_youtube(yt, &wanted)?.with_context(|| format!("“{}” isn't on YouTube Music", track.title))?;
-    song.thumbnail = song.thumbnail.or(wanted.image);
-    Ok(song)
 }
 
 #[cfg(test)]
@@ -415,7 +399,7 @@ mod tests {
     #[test]
     fn nothing_is_timed_without_an_account_paused_or_in_a_private_session() {
         let accounts = Accounts::default();
-        let track = SpotifyTrack { id: "1".into(), title: "T".into(), artists: vec!["A".into()], album: None, duration_sec: 100, explicit: false, image: None }.as_pending_track();
+        let track = providers::spotify::SpotifyTrack { id: "1".into(), title: "T".into(), artists: vec!["A".into()], album: None, duration_sec: 100, explicit: false, image: None }.as_pending_track();
         accounts.heard(Some(("e", &track, 100)), true);
         assert_eq!(accounts.plays.lock().clock.key(), None);
         // A key that can't reach anyone: only the clock is looked at.

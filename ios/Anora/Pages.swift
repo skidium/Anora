@@ -35,7 +35,7 @@ struct HomeView: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink { MobileSettingsView() } label: { Label("Settings", systemImage: "gearshape") }
+                NavigationLink(value: Route.settings) { Label("Settings", systemImage: "gearshape") }
             }
         }
     }

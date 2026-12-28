@@ -12,7 +12,7 @@ use parking_lot::Mutex;
 use providers::navidrome;
 use providers::youtube::{YouTube, is_video_id};
 use serde_json::{Value, json};
-use state::player::{BackPlan, Handoff, NextPlan, PlayerState};
+use state::player::{BackPlan, Handoff, NextPlan, PlayerState, portable};
 use state::queue::{QueueEntry, QueueSource, Tier};
 use state::settings::PlaybackSettings;
 
@@ -250,7 +250,7 @@ impl Core {
 
     pub fn hand_over(&self) -> Option<Handoff> {
         let s = self.inner.lock();
-        s.player.hand_over(self.position(&s), s.want_play)
+        s.player.hand_over(self.position(&s), s.want_play, portable)
     }
 
     pub fn take_over(&self, from: &Handoff) {
@@ -454,6 +454,9 @@ impl Core {
         }
         if track.video_id.starts_with("local:") {
             bail!("This file isn't on the phone any more");
+        }
+        if let Some(id) = track.video_id.strip_prefix("shared:") {
+            return Ok((None, file(self.shared_song(id)?.to_string_lossy().into())));
         }
         if track.video_id.starts_with(navidrome::PREFIX) {
             let (source, _) = navidrome::stream(&track.video_id, &storage::cache_dir().join("navidrome"))?;

@@ -12,11 +12,12 @@ use model::Track;
 use remote::{Friend, Host, HostEvent, Me};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use state::player::{Handoff, PlayerStatus, elsewhere};
+use state::player::{Handoff, PlayerState, PlayerStatus, elsewhere, portable};
 use state::queue::QueueSource;
-use storage::Secrets;
+use storage::{Database, Secrets};
 
 use crate::app::Anora;
+use crate::sharing::Shares;
 use crate::views::dialogs::DialogRequest;
 
 const KEY_ME: &str = "remote.me";
@@ -70,6 +71,8 @@ pub struct Remote {
     /// The Add a Phone window is open.
     pub adding: bool,
     told: Told,
+    /// The songs of On This Computer that phones may play.
+    shares: Option<Arc<Shares>>,
 }
 
 /// What the phones were last told.
@@ -98,6 +101,24 @@ impl Remote {
         self.near.iter().any(|p| p.playing().is_some())
     }
 
+    pub fn sharing(&self) -> bool {
+        self.shares.as_ref().is_some_and(|s| s.on())
+    }
+
+    /// A song as the phones get it.
+    fn outward(&self, track: &Track) -> Track {
+        elsewhere(&self.shares.as_ref().map_or_else(|| track.clone(), |s| s.outward(track)))
+    }
+
+    /// A song a phone asked for. Whatever it sends, no file of this computer is opened by its path.
+    fn inward(&self, track: &Track) -> Track {
+        self.shares.as_ref().and_then(|s| s.inward(track)).unwrap_or_else(|| elsewhere(track))
+    }
+
+    fn hand_over(&self, player: &PlayerState, position: f64, play: bool) -> Option<Handoff> {
+        player.hand_over(position, play, |t| portable(&self.outward(t)))
+    }
+
     fn send(&self, phone: &str, message: Value) {
         if let Some(out) = &self.out {
             let _ = out.send((phone.into(), message));
@@ -113,7 +134,7 @@ fn computer_name() -> String {
     named.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "Computer".into())
 }
 
-fn listen() -> anyhow::Result<Remote> {
+fn listen(db: Arc<Database>) -> anyhow::Result<Remote> {
     let id = match Secrets.get(KEY_ME) {
         Some(id) => id,
         None => {
@@ -124,9 +145,11 @@ fn listen() -> anyhow::Result<Remote> {
     };
     let paired: Vec<Friend> = Secrets.get_json(KEY_PHONES).unwrap_or_default();
     let (tx, events) = mpsc::channel();
+    let shares = Arc::new(Shares::new(db, id.clone()));
+    let shared = shares.clone();
     let host = Host::start(Me { id, name: computer_name() }, paired.clone(), move |e| {
         let _ = tx.send(e);
-    })?;
+    }, move |question| shared.answer(question))?;
     // A phone that stops reading must not hold up the window.
     let (out, letters) = mpsc::channel::<(String, Value)>();
     let post = host.clone();
@@ -135,7 +158,7 @@ fn listen() -> anyhow::Result<Remote> {
             post.send(&phone, &message);
         }
     })?;
-    Ok(Remote { host: Some(host), events: Some(events), out: Some(out), paired, ..Default::default() })
+    Ok(Remote { host: Some(host), events: Some(events), out: Some(out), paired, shares: Some(shares), ..Default::default() })
 }
 
 impl Anora {
@@ -144,7 +167,7 @@ impl Anora {
         if !self.settings.desktop.phone_control || self.remote.host.is_some() {
             return;
         }
-        match listen() {
+        match listen(self.db.clone()) {
             Ok(remote) => self.remote = remote,
             Err(e) => self.toast_error(format!("Phones can't connect: {e:#}")),
         }
@@ -156,6 +179,30 @@ impl Anora {
         if self.remote.host.is_some() {
             self.show_adding();
         }
+    }
+
+    /// Lets paired phones play the songs of On This Computer, or stops that.
+    pub fn toggle_sharing(&mut self, cx: &mut Context<Self>) {
+        if let Some(shares) = self.remote.shares.as_ref().filter(|s| s.on()) {
+            shares.stop();
+            self.toast("Your phone can't play these songs any more");
+        } else {
+            self.update_settings(cx, |s| s.desktop.phone_control = true);
+            self.start_remote();
+            // Without one, the reason is already on screen.
+            let Some(shares) = &self.remote.shares else { return };
+            if let Err(e) = shares.start() {
+                return self.toast_error(format!("Sharing didn't start: {e:#}"));
+            }
+            if self.remote.paired.is_empty() {
+                self.show_adding();
+            } else {
+                self.toast("Open Library, then Shared Files, on your phone");
+            }
+        }
+        // The queue on the phones gains or loses these songs.
+        self.remote.told.queue = None;
+        cx.notify();
     }
 
     /// The Add a Phone window closes, with a word for the phone it asked about.
@@ -219,7 +266,7 @@ impl Anora {
                 Err(e) => log::info!("a phone asked for something unknown: {e}"),
             }
         } else if message.get("take").is_some() {
-            let hand = self.player.hand_over(self.position(), self.is_playing());
+            let hand = self.remote.hand_over(&self.player, self.position(), self.is_playing());
             if hand.is_some() && self.is_playing() {
                 self.play_pause(cx);
             }
@@ -228,7 +275,7 @@ impl Anora {
             match serde_json::from_value::<Handoff>(hand.take()) {
                 Ok(mut hand) => {
                     for entry in &mut hand.queue {
-                        entry.track = elsewhere(&entry.track);
+                        entry.track = self.remote.inward(&entry.track);
                     }
                     self.player.take_over(&hand);
                     self.load_current(hand.play, hand.position, cx);
@@ -240,8 +287,7 @@ impl Anora {
     }
 
     fn carry_out(&mut self, order: Order, cx: &mut Context<Self>) {
-        // Whatever a phone sends, no file of this computer is opened by its path.
-        let safe = |list: Vec<Track>| list.iter().map(elsewhere).collect::<Vec<_>>();
+        let safe = |this: &Self, list: Vec<Track>| list.iter().map(|t| this.remote.inward(t)).collect::<Vec<_>>();
         let requeued = |this: &mut Self, cx: &mut Context<Self>| {
             this.prepared_next = None;
             this.prepare_next(cx);
@@ -252,16 +298,16 @@ impl Anora {
                     self.player.shuffle = on;
                     self.update_settings(cx, |s| s.playback.shuffle = on);
                 }
-                self.play_list(&safe(tracks), start, source, cx);
+                self.play_list(&safe(self, tracks), start, source, cx);
             }
             Order::PlayTrack { track, source } => {
-                let at = self.player.play_track(elsewhere(&track), source);
+                let at = self.player.play_track(self.remote.inward(&track), source);
                 self.begin(at, true, cx);
             }
-            Order::Radio { track } => self.start_radio(elsewhere(&track), cx),
+            Order::Radio { track } => self.start_radio(self.remote.inward(&track), cx),
             Order::Enqueue { tracks, next } => {
                 let first = self.player.current().is_none();
-                self.player.insert_user(&safe(tracks), None, next);
+                self.player.insert_user(&safe(self, tracks), None, next);
                 if first && !self.player.queue.is_empty() { self.begin(0, true, cx) } else { requeued(self, cx) }
             }
             Order::Play if !self.is_playing() => self.play_pause(cx),
@@ -327,14 +373,14 @@ impl Anora {
         }
         let state = json!({ "state": {
             "status": status, "want_play": self.is_playing(), "error": self.player.error,
-            "entry_id": current.map(|e| &e.entry_id), "track": current.map(|e| elsewhere(&e.track)),
+            "entry_id": current.map(|e| &e.entry_id), "track": current.map(|e| self.remote.outward(&e.track)),
             "position": position, "duration": Some(self.duration()).filter(|d| *d > 0.0),
             "shuffle": self.player.shuffle, "repeat": self.player.repeat, "autoplay": self.player.autoplay,
             "revision": told.revision, "volume": volume, "speed": speed,
         } });
         let entries = new_queue.then(|| {
             let mut entries = self.player.queue.clone();
-            entries.iter_mut().for_each(|e| e.track = elsewhere(&e.track));
+            entries.iter_mut().for_each(|e| e.track = self.remote.outward(&e.track));
             json!({ "queue": { "index": self.player.index, "entries": entries } })
         });
         for phone in &self.remote.near {
@@ -371,7 +417,7 @@ pub fn devices_menu(menu: PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> Popup
         } else if a.player.current().is_some() {
             m = m.label(format!("{} is connected", phone.me.name));
             m = m.item(act(format!("Play on {}", phone.me.name), Box::new(move |a, cx| {
-                match a.player.hand_over(a.position(), a.is_playing()) {
+                match a.remote.hand_over(&a.player, a.position(), a.is_playing()) {
                     Some(mut hand) => {
                         hand.play = true;
                         if a.is_playing() {

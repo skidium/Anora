@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.PI
@@ -19,8 +20,18 @@ fun SettingsBody() {
     LaunchedEffect(Unit) { Accounts.load() }
     val languageNames = remember { listOf("" to "Same as Phone") + languages.split(' ').map { it to named(it) }.sortedBy { it.second.lowercase() } }
     val regionNames = remember { listOf("" to "Same as Phone") + regions.split(' ').map { it to Locale("", it).displayCountry }.sortedBy { it.second } }
+    val context = LocalContext.current
     DetailList {
         title("Settings")
+        item("anora") {
+            val new = Updates.ready
+            Group {
+                if (new == null) Row("Check for Updates", value = Updates.current(context), onTap = { act { Updates.check(context); if (Updates.ready == null) Card.say("You're Up to Date", "Anora ${Updates.current(context)} is the newest version.") } })
+                else if (Updates.progress >= 0) Row("Downloading Anora ${new.version}", value = "${Updates.progress}%")
+                else Row("Update to Anora ${new.version}", "You have ${Updates.current(context)}", color = Ink.accent, icon = "lucide-download", onTap = { Updates.install(context) })
+                Row("Discord", "Report bugs, ask for features and hear about new versions", icon = "brand-si-discord", arrow = true, onTap = { browse(context, DISCORD) })
+            }
+        }
         item("accounts") {
             Group("Accounts") {
                 for (service in Service.entries) {

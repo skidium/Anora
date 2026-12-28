@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -125,10 +127,25 @@ private fun Root() {
             NowPlaying(bars, maxWidth, maxHeight)
         }
         LaunchedEffect(Player.problem) { Player.problem?.let { Card.say("Can't Play", it); Player.problem = null } }
+        val context = LocalContext.current
         LaunchedEffect(Unit) {
-            if (Settings.askedToSignIn) return@LaunchedEffect
-            Settings.askedToSignIn = true
-            Card.ask("Sign In to Anora", "Use your own playlists and recommendations from YouTube Music or Spotify, and keep a record of what you play. You can also do this later from Library, under Settings.", "Sign In") { Nav.show(Tab.Library); Nav.open(Route.Settings) }
+            suspend fun closed() = snapshotFlow { Card.open }.first { it == null }
+            if (!Settings.askedDiscord) {
+                Settings.askedDiscord = true
+                Card.ask("Join Anora on Discord?", "It's the easiest place to report bugs, ask for features and hear about new versions. You can also join later from Settings.", "Join", "Not Now") { browse(context, DISCORD) }
+                closed()
+            }
+            if (!Settings.askedToSignIn) {
+                Settings.askedToSignIn = true
+                Card.ask("Sign In to Anora", "Use your own playlists and recommendations from YouTube Music or Spotify, and keep a record of what you play. You can also do this later from Library, under Settings.", "Sign In") { Nav.show(Tab.Library); Nav.open(Route.Settings) }
+                closed()
+            }
+            // Without a connection there is nothing to tell.
+            runCatching { Updates.check(context) }
+            val release = Updates.ready?.takeIf { it.version != Settings.toldVersion } ?: return@LaunchedEffect
+            closed()
+            Settings.toldVersion = release.version
+            Card.ask("Anora ${release.version} Is Available", "It downloads here, then Android asks you to confirm. Your music and settings stay.", "Update", "Not Now") { Nav.show(Tab.Library); Nav.open(Route.Settings); Updates.install(context) }
         }
         Web.page?.let { WebPage(it) }
         Card.open?.invoke()

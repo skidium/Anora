@@ -21,7 +21,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // shortcut: this PC's test key signs it, and an update must have the same key; its own key before a public release
+            // Only for trying it out: sign.sh gives a published one Anora's own key.
             signingConfig = signingConfigs["debug"]
         }
     }

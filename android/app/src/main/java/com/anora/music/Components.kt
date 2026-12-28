@@ -2,6 +2,7 @@ package com.anora.music
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -223,6 +224,9 @@ fun share(context: Context, address: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, address)
     context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
+
+/** Opens a web address in the app it belongs to. */
+fun browse(context: Context, address: String) = act { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 
 /** Where a song leads: its playlist, album and artists. */
 fun goTo(track: Track, line: Boolean = false): List<Choice> = buildList {

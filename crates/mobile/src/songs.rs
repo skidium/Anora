@@ -19,7 +19,7 @@ use state::player::Handoff;
 use state::settings::{ArtistArtSource, ContentSettings, DownloadSettings, LibrarySettings, LyricsSettings, ScrobbleSettings};
 use storage::Database;
 
-use crate::accounts::{SPOTIFY, song_for, use_saved_login};
+use crate::accounts::{SPOTIFY, use_saved_login};
 use crate::player::Core;
 
 const DOWNLOADS_AT_ONCE: usize = 2;
@@ -242,32 +242,30 @@ impl Songs {
     }
 }
 
-/// A Navidrome cover as a file; the apps can't ask for it without the sign-in.
-pub fn cover(address: &str) -> Result<String> {
-    let dir = storage::covers_dir();
-    let name: String = address.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-    let file = dir.join(name);
-    if !file.exists() {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::write(&file, providers::navidrome::cover(address)?)?;
-    }
-    Ok(file.to_string_lossy().into())
-}
-
 impl Core {
+    /// A Navidrome cover or a computer's as a file; the apps can't ask for it without the sign-in.
+    pub fn cover(&self, address: &str) -> Result<String> {
+        let dir = storage::covers_dir();
+        let name: String = address.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let file = dir.join(name);
+        if !file.exists() {
+            let bytes = if address.starts_with("shared:") {
+                self.computers_cover(address)?
+            } else if self.computer_shows(address) {
+                // Its server may not be this phone's, or this phone has none.
+                self.computers_cover(address).or_else(|_| providers::navidrome::cover(address))?
+            } else {
+                providers::navidrome::cover(address)?
+            };
+            std::fs::create_dir_all(&dir)?;
+            std::fs::write(&file, bytes)?;
+        }
+        Ok(file.to_string_lossy().into())
+    }
+
     /// A song as YouTube Music has it: a Spotify song's match is remembered.
     pub fn on_youtube(&self, track: &Track) -> Result<Track> {
-        if is_video_id(&track.video_id) {
-            return Ok(track.clone());
-        }
-        let Some(id) = track.video_id.strip_prefix(SPOTIFY) else { return song_for(&self.yt, track) };
-        let db = self.songs.db()?;
-        if let Some(Some(found)) = library::remembered_match(&db, id) {
-            return Ok(found);
-        }
-        let found = song_for(&self.yt, track)?;
-        library::remember_match(&db, id, Some(&found));
-        Ok(found)
+        library::on_youtube(&self.yt, &*self.songs.db()?, track)
     }
 
     // ---- Downloads -----------------------------------------------------------------

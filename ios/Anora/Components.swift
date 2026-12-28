@@ -32,7 +32,7 @@ enum ImageLoader {
         if let image = cached(url, pixels: pixels) { return image }
         let address = address(url, pixels: pixels)
         var link = address.hasPrefix("file://") ? file(address) : URL(string: address)
-        if address.hasPrefix("navidrome:") {
+        if address.hasPrefix("navidrome:") || address.hasPrefix("shared:") {
             guard let path: String = try? await Core.call(Command(cmd: "cover", address: address)) else { return nil }
             link = URL(fileURLWithPath: path)
         }
@@ -86,7 +86,8 @@ struct Picture: View {
         Rectangle()
             .fill(.quaternary)
             .overlay {
-                if let url, let image = loaded?.url == url ? loaded?.image : ImageLoader.cached(url, pixels: pixels) {
+                // The last picture stays until the new one is there.
+                if let url, let image = (loaded?.url == url ? nil : ImageLoader.cached(url, pixels: pixels)) ?? loaded?.image {
                     Image(uiImage: image).resizable().scaledToFill()
                 } else {
                     Image(systemName: "music.note").foregroundStyle(.tertiary)
@@ -94,8 +95,9 @@ struct Picture: View {
             }
             .clipped()
             .task(id: url) {
-                guard let url, let image = await ImageLoader.load(url, pixels: pixels) else { return }
-                loaded = (url, image)
+                guard let url else { return loaded = nil }
+                let image = await ImageLoader.load(url, pixels: pixels)
+                if !Task.isCancelled { loaded = image.map { (url, $0) } }
             }
             .accessibilityHidden(true)
     }

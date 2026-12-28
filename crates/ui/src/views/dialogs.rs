@@ -59,6 +59,9 @@ fn filter_and_sort_playlists<'a>(
     matched.into_iter().map(|(_, entry)| entry).collect()
 }
 
+/// Anora's own Discord server.
+pub const DISCORD: &str = "https://discord.gg/P4dJtnqy7D";
+
 #[derive(Clone)]
 pub enum DialogRequest {
     SongInfo(Track),
@@ -72,6 +75,8 @@ pub enum DialogRequest {
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
     PairExtension(String),
+    /// The invitation to Anora's Discord.
+    Discord,
     /// How to add a phone, then whether to let in the one that asks.
     AddPhone,
     /// Download one or more tracks (song, album, playlist) via loaded plugins.
@@ -106,24 +111,11 @@ impl Anora {
     pub fn open_add_to_playlist(&mut self, mut track: Track, cx: &mut Context<Self>) {
         // Ensure the library playlists page is loaded so sidebar sorting matches it.
         let _ = self.sidebar_playlists(cx);
-        let yt = self.yt.clone();
+        let (yt, db) = (self.yt.clone(), self.db.clone());
         let t = track.clone();
         let find = move || -> anyhow::Result<(String, Vec<(String, String)>)> {
             // Files, Spotify and module songs go in as their YouTube Music match.
-            let id = if t.video_id.contains(':') {
-                let st = providers::spotify::SpotifyTrack {
-                    id: String::new(),
-                    title: t.title.clone(),
-                    artists: t.artists.iter().map(|a| a.name.clone()).collect(),
-                    album: t.album.as_ref().map(|a| a.name.clone()),
-                    duration_sec: t.duration_sec.unwrap_or(0),
-                    explicit: t.explicit,
-                    image: None,
-                };
-                providers::spotify::match_on_youtube(&yt, &st)?.ok_or_else(|| anyhow::anyhow!("“{}” isn't on YouTube Music", t.title))?.video_id
-            } else {
-                t.video_id.clone()
-            };
+            let id = library::on_youtube(&yt, &db, &t)?.video_id;
             let lists = yt.editable_playlists(&id)?;
             Ok((id, lists))
         };
@@ -473,6 +465,30 @@ impl Anora {
                                     }),
                             ),
                         )
+                });
+            }
+            DialogRequest::Discord => {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let Some(app) = weak.upgrade() else { return dialog };
+                    let (join, later) = app.update(cx, |app, cx| {
+                        (
+                            pill_button("discord-join", None, "Join", true, app, |_, window, cx| {
+                                window.close_dialog(cx);
+                                let _ = crate::services::open_url(DISCORD);
+                            }, cx),
+                            pill_button("discord-later", None, "Not Now", false, app, |_, window, cx| window.close_dialog(cx), cx),
+                        )
+                    });
+                    dialog.title("Join Anora on Discord?").w(px(420.0)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.0))
+                            .child(div().ty(ty::BODY_TALL).text_color(app.read(cx).palette.secondary).child(
+                                "It's the easiest place to report bugs, ask for features and hear about new versions. You can also join later from Settings › Discord.",
+                            ))
+                            .child(div().flex().justify_end().gap(px(8.0)).child(later).child(join)),
+                    )
                 });
             }
             DialogRequest::PairExtension(browser) => {

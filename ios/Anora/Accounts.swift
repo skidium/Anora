@@ -90,17 +90,72 @@ struct Logins: Decodable {
     }
 }
 
-/// Offers to sign in at the first start, and keeps private plays from Last.fm.
+let anoraDiscord = URL(string: "https://discord.gg/P4dJtnqy7D")!
+
+/// The newest version on GitHub, when it is later than this one. iPhone apps from outside the App Store can't update themselves.
+struct NewVersion {
+    var name: String
+    var page: URL
+
+    static let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+
+    static func find() async -> NewVersion? {
+        struct Release: Decodable {
+            struct File: Decodable { var name: String }
+            var tag_name: String
+            var assets: [File]
+        }
+        guard let (data, _) = try? await URLSession.shared.data(from: URL(string: "https://api.github.com/repos/skidium/Anora/releases/latest")!),
+              let release = try? JSONDecoder().decode(Release.self, from: data), release.assets.contains(where: { $0.name.hasSuffix(".ipa") }) else { return nil }
+        let name = String(release.tag_name.drop { $0 == "v" })
+        guard name.compare(current, options: .numeric) == .orderedDescending,
+              let page = URL(string: "https://github.com/skidium/Anora/releases/tag/\(release.tag_name)") else { return nil }
+        return NewVersion(name: name, page: page)
+    }
+}
+
+/// Offers Anora's Discord and to sign in at the first start, tells of a new version, and keeps private plays from Last.fm.
 struct AccountsStart: ViewModifier {
     @Environment(Library.self) private var library
     @AppStorage("askedToSignIn") private var asked = false
+    @AppStorage("askedDiscord") private var invited = false
+    @AppStorage("toldVersion") private var told = ""
+    @Environment(\.openURL) private var openURL
     @State private var asking = false
+    @State private var inviting = false
+    @State private var telling = false
+    @State private var new: NewVersion?
+
+    private func askToSignIn() {
+        asking = !asked
+        asked = true
+    }
 
     func body(content: Content) -> some View {
         content
             .onAppear {
-                asking = !asked
-                asked = true
+                inviting = !invited
+                invited = true
+                if !inviting { askToSignIn() }
+            }
+            .alert("Join Anora on Discord?", isPresented: $inviting) {
+                Button("Join") { openURL(anoraDiscord); askToSignIn() }
+                Button("Not Now", role: .cancel) { askToSignIn() }
+            } message: {
+                Text("It's the easiest place to report bugs, ask for features and hear about new versions. You can also join later from Settings.")
+            }
+            .task {
+                // Over another question it would be lost; then the next start tells.
+                guard let found = await NewVersion.find(), found.name != told, !inviting, !asking else { return }
+                new = found
+                told = found.name
+                telling = true
+            }
+            .alert("Anora \(new?.name ?? "") Is Available", isPresented: $telling, presenting: new) { new in
+                Button("See It") { openURL(new.page) }
+                Button("Not Now", role: .cancel) {}
+            } message: { _ in
+                Text("You have \(NewVersion.current). If you added Anora's source to AltStore or SideStore, update it there. If not, download the new file from Anora's page and install it the way you installed this one.")
             }
             .sheet(isPresented: $asking) {
                 NavigationStack {
@@ -424,7 +479,7 @@ struct AccountPlaylistsView: View {
 extension Track {
     /// The song's own page, to share.
     var link: URL? {
-        if videoId.hasPrefix("local:") || videoId.hasPrefix("navidrome:") { return nil }
+        if ["local:", "navidrome:", "shared:"].contains(where: videoId.hasPrefix) { return nil }
         if videoId.hasPrefix("spotify:") { return URL(string: "https://open.spotify.com/track/\(videoId.dropFirst(8))") }
         return URL(string: "https://music.youtube.com/watch?v=\(videoId)")
     }

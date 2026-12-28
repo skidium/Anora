@@ -44,6 +44,11 @@ enum Route: Hashable {
     case items(String, [MusicItem])
     case savedSongs
     case saved(String, String)
+    /// The app's own pages. They are routes too: a page pushed around the path
+    /// comes up a second time when something on it is opened.
+    case settings, signIn, lyricSources, editedSongs
+    case ownPlaylists, ownPlaylist(UUID), accountPlaylists(Account)
+    case downloads, localFiles, shared, navidrome, history, wrapped
     /// A page that grows out of the cover it was opened by, and shrinks back into it.
     indirect case zoom(Route, String, Namespace.ID)
 }
@@ -56,20 +61,37 @@ final class Router {
     /// Whether Now Playing should be open. It is still on screen (`playerUp`) while it folds away.
     private(set) var nowPlaying = false
     private(set) var playerUp = false
+    /// Whether the card stands in for the mini player, as it does until it has all but come down to it.
+    private(set) var miniAway = false
     @ObservationIgnored weak var mini: UIView?
     @ObservationIgnored private weak var hidden: UIView?
 
     func showPlayer() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         nowPlaying = true
-        still { playerUp = true }
+        still {
+            playerUp = true
+            miniAway = true
+        }
     }
 
     func hidePlayer() { nowPlaying = false }
 
-    func playerFolded() {
+    /// The mini player is there again, under the card that goes from over it.
+    func showMini() {
         guard !nowPlaying else { return }
         hidden?.alpha = 1
+        still { miniAway = false }
+    }
+
+    /// The mini player goes along with the card, so it's pulled down and springs back as one.
+    func carryMini(by y: CGFloat) {
+        if !nowPlaying { hidden?.transform = CGAffineTransform(translationX: 0, y: y) }
+    }
+
+    func playerFolded() {
+        guard !nowPlaying else { return }
+        hidden?.transform = .identity
         still { playerUp = false }
     }
 
@@ -92,7 +114,9 @@ final class Router {
 
     /// Where the mini player sits on the screen.
     func miniFrame(in screen: CGSize) -> CGRect {
-        if let mini, mini.window != nil, mini.bounds.width > 100 { return mini.convert(mini.bounds, to: nil) }
+        if let mini, mini.window != nil, mini.bounds.width > 100 {
+            return mini.convert(mini.bounds, to: nil).offsetBy(dx: 0, dy: -(hidden?.transform.ty ?? 0))
+        }
         return CGRect(x: 21, y: screen.height - 140, width: screen.width - 42, height: 48)
     }
 
@@ -136,11 +160,15 @@ struct RootView: View {
     private func stack(_ page: Page, @ViewBuilder _ root: () -> some View) -> some View {
         NavigationStack(path: router.path(page)) {
             root().navigationDestination(for: Route.self) { route in
-                if case .zoom(let page, let id, let place) = route {
-                    PageView(route: page).navigationTransition(.zoom(sourceID: id, in: place))
-                } else {
-                    PageView(route: route)
+                Group {
+                    if case .zoom(let page, let id, let place) = route {
+                        PageView(route: page).navigationTransition(.zoom(sourceID: id, in: place))
+                    } else {
+                        PageView(route: route)
+                    }
                 }
+                // A large title would stand in its place before the page has come in.
+                .navigationBarTitleDisplayMode(.inline)
             }
         }
     }
@@ -158,6 +186,19 @@ private struct PageView: View {
         case .items(let title, let items): ItemGrid(title: title, items: items)
         case .savedSongs: SavedSongsView()
         case .saved(let title, let kind): SavedItemsView(title: title, kind: kind)
+        case .settings: MobileSettingsView()
+        case .signIn: SignInView()
+        case .lyricSources: LyricSourcesView()
+        case .editedSongs: EditedSongsView()
+        case .ownPlaylists: PersonalPlaylistsView()
+        case .ownPlaylist(let id): PersonalPlaylistView(id: id)
+        case .accountPlaylists(let account): AccountPlaylistsView(account: account)
+        case .downloads: DownloadsView()
+        case .localFiles: LocalFilesView()
+        case .shared: SharedFilesView()
+        case .navidrome: NavidromeView()
+        case .history: HistoryView()
+        case .wrapped: WrappedView()
         case .zoom: EmptyView()
         }
     }
@@ -193,7 +234,7 @@ struct MiniPlayer: View {
             // Moves as one with the bar around it.
             .geometryGroup()
             // The card has a copy of its own while it is up.
-            .opacity(router.playerUp ? 0 : 1)
+            .opacity(router.miniAway ? 0 : 1)
             .background { Place(router: router) }
     }
 

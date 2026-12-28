@@ -105,6 +105,9 @@ object Settings {
     fun revert(track: Track) { edits = edits.filter { Track(JSONObject(it)).id != track.id } }
 
     var askedToSignIn by pref("asked_to_sign_in", false)
+    var askedDiscord by pref("asked_discord", false)
+    /** The new version the person was told about; Settings keeps showing it. */
+    var toldVersion by pref("told_version", "")
 
     private lateinit var downloads: File
 

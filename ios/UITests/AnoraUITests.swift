@@ -6,7 +6,7 @@ final class AnoraUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = true
-        app.launchArguments = ["-askedToSignIn", "YES"]
+        app.launchArguments = ["-askedDiscord", "YES", "-askedToSignIn", "YES"]
         app.launch()
     }
 
@@ -66,10 +66,41 @@ final class AnoraUITests: XCTestCase {
         shot("5 Library")
     }
 
+    /// One tap opens one page, also from a page the Library opened. The server is .github/navidrome.py.
+    func testNavidrome() {
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Navidrome"].firstMatch.tap()
+        let server = element("navidrome-server")
+        XCTAssert(server.waitForExistence(timeout: 10), "The Navidrome form didn't open")
+        server.tap()
+        server.typeText("127.0.0.1:4533")
+        let user = app.textFields["Username"], password = app.secureTextFields["Password"]
+        user.tap()
+        user.typeText("test")
+        password.tap()
+        password.typeText("test\n")
+        let album = element("card-album")
+        XCTAssert(album.waitForExistence(timeout: 20), "The server's music didn't load")
+        sleep(2)
+        shot("6 Navidrome")
+        album.tap()
+        XCTAssert(element("track").waitForExistence(timeout: 10), "One tap didn't open the album")
+        sleep(1)
+        shot("6 Navidrome album")
+        app.buttons["track"].firstMatch.tap()
+        sleep(4)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "The server's song didn't play")
+        shot("6 Navidrome playing")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(album.waitForExistence(timeout: 5), "Going back didn't show the server's music")
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssert(app.buttons["Spotify Playlists"].firstMatch.waitForExistence(timeout: 5), "Going back twice didn't show the Library")
+    }
+
     /// The first start offers to sign in, on each service's own page.
     func testSignIn() {
         app.terminate()
-        app.launchArguments = ["-askedToSignIn", "NO"]
+        app.launchArguments = ["-askedDiscord", "YES", "-askedToSignIn", "NO"]
         app.launch()
         XCTAssert(element("sign-in-youtube").waitForExistence(timeout: 20), "The sign-in screen didn't open")
         shot("30 Sign in")
@@ -245,6 +276,14 @@ final class AnoraUITests: XCTestCase {
         app.buttons["Queue"].firstMatch.tap()
         sleep(2)
         shot("11 Queue")
+        let handles = app.descendants(matching: .any).matching(identifier: "move-song")
+        if handles.count > 2 {
+            let moved = handles.element(boundBy: 0).label
+            handles.element(boundBy: 0).press(forDuration: 0.2, thenDragTo: handles.element(boundBy: 2), withVelocity: .slow, thenHoldForDuration: 0.5)
+            sleep(1)
+            shot("11 Queue, first song moved down")
+            XCTAssertEqual(handles.element(boundBy: 2).label, moved, "Dragging a song in the queue didn't move it")
+        }
         element("queue").swipeDown()
         sleep(1)
         XCTAssert(playing.exists, "Scrolling the queue closed the player")

@@ -158,7 +158,7 @@ fun AccountBody(service: Service) {
     LaunchedEffect(Unit) { Accounts.load() }
     val account = Accounts.all[service]
     val context = LocalContext.current
-    fun browse(address: String) = act { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    fun browse(address: String) = browse(context, address)
     var key by remember { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }

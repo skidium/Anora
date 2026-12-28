@@ -387,15 +387,7 @@ impl YouTube {
     /// that fails, the five stand.
     pub fn artist(&self, id: &str) -> Result<ArtistPage> {
         const TOP_SONGS: usize = 20;
-        let found;
-        let id = match id.strip_prefix(model::ARTIST_BY_NAME) {
-            Some(name) => {
-                found = self.artist_named(name)?;
-                found.as_str()
-            }
-            None => id,
-        };
-        let mut page = parse::artist(id, &self.browse(id, None)?);
+        let mut page = self.artist_landing(id)?;
         let list = page.top_songs_see_all.as_ref().map(|l| l.browse_id.clone()).filter(|b| b.starts_with("VL"));
         if let Some(list) = list.filter(|_| page.top_songs.len() < TOP_SONGS) {
             // The playlist's first page is enough (it holds 100).
@@ -406,6 +398,15 @@ impl YouTube {
             }
         }
         Ok(page)
+    }
+
+    /// An artist's landing page as it comes, for a look at their releases.
+    pub fn artist_landing(&self, id: &str) -> Result<ArtistPage> {
+        let id = match id.strip_prefix(model::ARTIST_BY_NAME) {
+            Some(name) => self.artist_named(name)?,
+            None => id.to_string(),
+        };
+        Ok(parse::artist(&id, &self.browse(&id, None)?))
     }
 
     /// The channel of the artist called `name`: the exact match among artist

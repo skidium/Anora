@@ -90,6 +90,21 @@ fun LocalFilesBody() {
     }
 }
 
+/** The songs the computer shares while Start Sharing is on there. */
+@Composable
+fun SharedBody() {
+    val shared = remember { Loader { (Core.call("shared") as? JSONArray).map(::Track) } }
+    Loaded(shared) { songs ->
+        if (songs.isEmpty()) return@Loaded Empty("No Songs", "On This Computer has no songs yet. Add a folder there first.")
+        val source = Source("Shared Files", "library")
+        DetailList {
+            title("Shared Files")
+            item("play") { PlayButtons(songs, source, edge.padding(bottom = 10.dp)) }
+            tracks(songs, source)
+        }
+    }
+}
+
 class History {
     val page = Loader { (Core.call("history") as? JSONArray).map(::Track) }
 }

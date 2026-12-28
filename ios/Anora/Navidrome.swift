@@ -65,7 +65,11 @@ struct NavidromeView: View {
             Section {
                 Button("Connect", action: connect).disabled(server.isEmpty || user.isEmpty || busy)
             } footer: {
-                if let problem { Text(problem).foregroundStyle(.red) }
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                    // The very first try fails while iPhone is still asking.
+                    Text("If your iPhone asked to find devices on your network, allow it, then tap Connect again. It is also in Settings > Privacy & Security > Local Network.")
+                }
             }
         }
     }

@@ -8,25 +8,19 @@ struct SongName: View {
     enum Style { case large, compact, mini }
 
     var style: Style
+    /// The player shares one between its names and its cover, so they move as one.
+    var shared: SongStrip?
     @Environment(Player.self) private var player
-    @Environment(\.accessibilityReduceMotion) private var still
-    @State private var titles = Reel()
-    @State private var artists = Reel()
+    @State private var own = SongStrip()
     @State private var width: CGFloat = 1
-    @State private var dragging = false
-    /// Also turns false when the system takes the touch away.
-    @GestureState private var held = false
-    /// The song a swipe has already put on show, until the player gets there.
-    @State private var sent: String?
-    @State private var waiting: Task<Void, Never>?
 
-    private static let slide = Animation.spring(duration: 0.14, bounce: 0.2)
+    private var strip: SongStrip { shared ?? own }
     private var span: CGFloat { width + 24 }
     private var large: Bool { style == .large }
 
     var body: some View {
         VStack(alignment: .leading, spacing: large ? 0.17 : 0) {
-            ReelRow(turn: titles.turn, at: titles.at, items: titles.items(or: player.track), span: span) { track, resting in
+            ReelRow(turn: strip.titles.turn, at: strip.titles.at, items: strip.titles.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
                     HStack(spacing: large ? 4 : 5) {
                         Text(track?.title ?? "Not Playing").font(titleFont)
@@ -35,7 +29,7 @@ struct SongName: View {
                 }
                 .id(track?.title)
             }
-            ReelRow(turn: artists.turn, at: artists.at, items: artists.items(or: player.track), span: span) { track, resting in
+            ReelRow(turn: strip.artists.turn, at: strip.artists.at, items: strip.artists.items(or: player.track), span: span) { track, resting in
                 Marquee(running: resting && style != .mini) {
                     Text(track?.artistLine ?? " ").font(artistFont).opacity(style == .mini ? 1 : 0.44)
                 }
@@ -54,20 +48,9 @@ struct SongName: View {
                     .accessibilityIdentifier("song-name")
             }
         }
-        .highPriorityGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global).updating($held) { _, state, _ in state = true }.onChanged(follow).onEnded(release))
-        .onChange(of: held) {
-            guard !held else { return }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(50))
-                if !held, dragging {
-                    dragging = false
-                    settle()
-                }
-            }
-        }
-        .onAppear { if titles.track == nil { cut(to: player.track) } }
-        .onDisappear { waiting?.cancel() }
-        .onChange(of: player.track) { _, new in changed(to: new) }
+        .modifier(SwipesSongs(strip: strip, span: span))
+        // Skipping with a button, the big name is simply another one; only the mini player's slides.
+        .modifier(FollowsSongs(strip: strip, slides: style == .mini))
     }
 
     private var titleFont: Font {
@@ -97,22 +80,50 @@ struct SongName: View {
         .padding(.leading, -lead)
         .padding(.vertical, -4)
     }
+}
+
+/// The song's name, artist and cover with their neighbours, and how far a finger has moved them.
+@MainActor @Observable
+final class SongStrip {
+    private(set) var titles = Reel()
+    private(set) var artists = Reel()
+    private(set) var covers = Reel()
+    @ObservationIgnored private var dragging = false
+    /// The queue's entry on show. Its song can still be swapped for the same one found elsewhere.
+    @ObservationIgnored private var shown: String?
+    /// The entry a swipe has already put on show, until the player gets there.
+    @ObservationIgnored private var sent: String?
+    @ObservationIgnored private var waiting: Task<Void, Never>?
+
+    private static let slide = Animation.spring(duration: 0.14, bounce: 0.2)
 
     // MARK: Changing songs
 
-    private func changed(to new: Track?) {
-        if new?.videoId == titles.track?.videoId {
-            // Already there by a swipe, or only its details changed.
-            sent = nil
-            waiting?.cancel()
-            titles.refresh(new)
-            artists.refresh(new)
-            return
-        }
+    func start(with track: Track?, entry: String?) {
+        guard titles.track == nil else { return }
+        shown = entry
+        cut(to: track)
+    }
+
+    func changed(to new: Track?, entry: String?, sliding step: Int?) {
+        let same = entry != nil && entry == shown
+        // The song a swipe is leaving changed: too late to show that.
+        if same, sent != nil { return }
+        let arrived = entry != nil && entry == sent
+        shown = entry
         sent = nil
         waiting?.cancel()
-        // Skipping with a button, the big name is simply another one; only the mini player's slides.
-        if style == .mini, !still, titles.track != nil, let new { slide(to: new, by: player.forward ? 1 : -1) } else { cut(to: new) }
+        if titles.track != nil, let new, same || arrived || new.videoId == titles.track?.videoId {
+            // Already there by a swipe, or only its details changed.
+            titles.refresh(new)
+            artists.refresh(new)
+            covers.refresh(new)
+        } else if let step, titles.track != nil, let new {
+            slide(to: new, by: step, with: Self.slide)
+            covers.cut(to: new)
+        } else {
+            cut(to: new)
+        }
     }
 
     private func cut(to track: Track?) {
@@ -121,40 +132,48 @@ struct SongName: View {
         withTransaction(plain) {
             titles.cut(to: track)
             artists.cut(to: track)
+            covers.cut(to: track)
         }
     }
 
-    private func slide(to track: Track, by step: Int) {
+    private func slide(to track: Track, by step: Int, with animation: Animation?, cover: Bool = false) {
         let sameArtist = artists.track?.artistLine == track.artistLine
         titles.put(track, at: step)
         if sameArtist { artists.refresh(track) } else { artists.put(track, at: step) }
-        withAnimation(still ? nil : Self.slide) {
+        if cover { covers.put(track, at: step) }
+        withAnimation(animation) {
             titles.go(step)
             if sameArtist { artists.settle() } else { artists.go(step) }
+            if cover { covers.go(step) }
         }
     }
 
     // MARK: The finger
 
     /// The song a swipe leads to. Back only starts the song over once it has played for ten seconds.
-    private func neighbour(forward: Bool) -> Track? {
-        if forward { return player.upcoming.first?.track }
-        return player.position() > 10 ? nil : player.history.last?.track
+    private func neighbour(_ player: Player, forward: Bool) -> QueueEntry? {
+        if forward { return player.upcoming.first }
+        return player.position() > 10 ? nil : player.history.last
     }
 
-    private func follow(_ drag: DragGesture.Value) {
+    func follow(_ drag: DragGesture.Value, span: CGFloat, cover: Bool, player: Player) {
         let x = drag.translation.width
         guard sent == nil, player.track != nil, dragging || abs(x) > abs(drag.translation.height) else { return }
         dragging = true
         let step = x < 0 ? 1 : -1
-        guard let next = neighbour(forward: x < 0) else {
+        guard let next = neighbour(player, forward: x < 0)?.track else {
             // Nothing there: it gives a little.
             titles.pull(x / 3 / span)
             artists.pull(x / 3 / span)
+            if cover { covers.pull(x / 3 / span) }
             return
         }
         titles.put(next, at: step)
         titles.pull(x / span)
+        if cover {
+            covers.put(next, at: step)
+            covers.pull(x / span)
+        }
         if artists.track?.artistLine == next.artistLine {
             artists.pull(0)
         } else {
@@ -163,40 +182,94 @@ struct SongName: View {
         }
     }
 
-    private func release(_ drag: DragGesture.Value) {
+    func release(_ drag: DragGesture.Value, span: CGFloat, cover: Bool, player: Player, still: Bool) {
         guard dragging else { return }
         dragging = false
         let x = drag.translation.width, far = drag.predictedEndTranslation.width
         let forward = x < 0
-        guard abs(far) > min(120, width / 2), (far < 0) == forward else { return settle() }
-        if let next = neighbour(forward: forward) {
-            sent = next.videoId
-            slide(to: next, by: forward ? 1 : -1)
+        guard abs(far) > min(120, span / 2), (far < 0) == forward else { return settle(cover: cover, still: still) }
+        if let next = neighbour(player, forward: forward) {
+            sent = next.entryId
+            // The cover has further to go, and goes on as fast as the finger let go of it.
+            let left = max(1, span - abs(x))
+            let carry = Animation.interpolatingSpring(duration: 0.36, bounce: 0, initialVelocity: min(12, abs(drag.velocity.width) / left))
+            slide(to: next.track, by: forward ? 1 : -1, with: still ? nil : cover ? carry : Self.slide, cover: cover)
             waiting?.cancel()
             waiting = Task { @MainActor in
                 // Should the player end up elsewhere, so does the name.
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled, sent != nil else { return }
                 sent = nil
+                shown = player.state.entryId
                 if player.track?.videoId != titles.track?.videoId { cut(to: player.track) }
             }
         } else {
-            settle()
+            settle(cover: cover, still: still)
         }
         if forward { player.next() } else { player.back() }
     }
 
-    private func settle() {
-        withAnimation(still ? nil : Self.slide) {
+    /// The system took the touch away.
+    func dropped(cover: Bool, still: Bool) {
+        guard dragging else { return }
+        dragging = false
+        settle(cover: cover, still: still)
+    }
+
+    private func settle(cover: Bool, still: Bool) {
+        withAnimation(still ? nil : cover ? .spring(duration: 0.36, bounce: 0) : Self.slide) {
             titles.settle()
             artists.settle()
+            covers.settle()
         }
+    }
+}
+
+/// Dragged sideways, the song gives way to the next or the last one.
+struct SwipesSongs: ViewModifier {
+    var strip: SongStrip
+    /// From one song to its neighbour.
+    var span: CGFloat
+    var cover = false
+    @Environment(Player.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var still
+    /// Also turns false when the system takes the touch away.
+    @GestureState private var held = false
+
+    func body(content: Content) -> some View {
+        content
+            .highPriorityGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global).updating($held) { _, state, _ in state = true }
+                .onChanged { strip.follow($0, span: span, cover: cover, player: player) }
+                .onEnded { strip.release($0, span: span, cover: cover, player: player, still: still) })
+            .onChange(of: held) {
+                guard !held else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    if !held { strip.dropped(cover: cover, still: still) }
+                }
+            }
+    }
+}
+
+/// Keeps a strip at the playing song.
+struct FollowsSongs: ViewModifier {
+    var strip: SongStrip
+    var slides = false
+    @Environment(Player.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { strip.start(with: player.track, entry: player.state.entryId) }
+            .onChange(of: player.track) { _, new in
+                strip.changed(to: new, entry: player.state.entryId, sliding: slides && !still ? (player.forward ? 1 : -1) : nil)
+            }
     }
 }
 
 /// Songs side by side on a strip that only ever moves on, so a skip during a
 /// skip simply carries on from where the strip is.
-private struct Reel {
+struct Reel {
     struct Item: Identifiable {
         var id: Int
         var track: Track?
@@ -235,7 +308,7 @@ private struct Reel {
 }
 
 /// Works out every place anew for each frame, so a song that has just been added slides too.
-private struct ReelRow<Line: View>: View, Animatable {
+struct ReelRow<Line: View>: View, Animatable {
     var turn: Double
     var at: Int
     var items: [Reel.Item]

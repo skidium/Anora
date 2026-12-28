@@ -135,9 +135,12 @@ final class Player {
     func remove(_ entry: QueueEntry) { edit(entry) { Command(cmd: "remove", index: $0) } }
 
     func move(_ from: Int, to: Int) {
+        guard upcoming.indices.contains(from), upcoming.indices.contains(to) else { return }
         // Rows are counted after the playing song.
         let first = queueIndex + 1
-        send(Command(cmd: "move", from: first + from, to: Double(first + (to > from ? to - 1 : to))))
+        // Shown at once, so the row doesn't jump back until the answer comes.
+        queue.insert(queue.remove(at: first + from), at: first + to)
+        send(Command(cmd: "move", from: first + from, to: Double(first + to)))
     }
 
     func seek(to seconds: Double) {

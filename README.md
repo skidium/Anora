@@ -45,7 +45,7 @@
 
 Music on a PC usually means a browser tab or an Electron app, a few hundred megabytes for what is mostly a play button. Anora is the player without the browser: written in Rust, drawn on the GPU with [GPUI](https://www.gpui.rs), and kept under **250 MB** of memory even with the full-screen player and lyrics open.
 
-Anora started as a native port of the [BitChord](https://bitchord.in) web app and keeps its look and behaviour, then adds what only a desktop app can do: its own audio engine, local files, downloads and a window that stays out of your way.
+Anora is a native music player that does what only a desktop app can: its own audio engine, local files, downloads and a window that stays out of your way.
 
 ---
 
@@ -92,6 +92,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 #### Phones
 - **Anora for iPhone and Android**: both are in the [latest release](https://github.com/skidium/Anora/releases/latest).
+- **Updates on iPhone**: add `https://skidium.github.io/Anora/source.json` as a source in AltStore or SideStore, and they offer every new version.
 - **Control the computer from your phone** over Wi-Fi, and move the music from one to the other without losing your place. Off until you add a phone (devices button in the player).
 
 #### The app
@@ -121,7 +122,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 Get `Anora-Setup-1.10.1.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
-If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
+If you used an earlier version under another name, Anora moves its settings, library and sign-ins over the first time it starts.
 
 **macOS** (11 or later, Apple Silicon or Intel)
 
@@ -243,8 +244,7 @@ Anora/
 
 - **Soda Music (Qishui) lyrics aren't supported**: its API only answers requests signed by its own app.
 - **Spicy Lyrics needs a developer key.** Its API is invite-only; ask at [developers.spicylyrics.org](https://developers.spicylyrics.org) and paste the key in **Settings › Appearance**, under Spicy Lyrics.
-- The lyrics font is Apple's SF Pro Display, inherited from BitChord. Apple's licence only covers its own platforms, so swap it for an open font before you distribute builds widely.
-- Listen Together isn't in the native app yet.
+- The lyrics font is Apple's SF Pro Display. Apple's licence only covers its own platforms, so swap it for an open font before you distribute builds widely.
 - Tests cover parsing, the queue, scrobbling and storage, not the screens.
 
 ---
@@ -253,7 +253,7 @@ Anora/
 
 ## Credits
 
-Anora is a fork of **[BitChord](https://bitchord.in)** and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
+Anora is a fork of BitChord and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
 
 Lyrics come from the community and the services listed above; Anora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
 
@@ -273,4 +273,4 @@ It doesn't host or store anyone's music. It plays what your own accounts can alr
 
 ## License
 
-Anora is free software under the [GNU General Public License v3.0](LICENSE), the same licence as BitChord. You may share and change it under the GPL's terms; a build you distribute must come with its source.
+Anora is free software under the [GNU General Public License v3.0](LICENSE). You may share and change it under the GPL's terms; a build you distribute must come with its source.

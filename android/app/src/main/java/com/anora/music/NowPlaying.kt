@@ -6,13 +6,8 @@ import android.media.MediaRouter2
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.*
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -54,11 +49,17 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -133,12 +134,132 @@ fun NowPlaying(bars: BarsPlace, width: Dp, height: Dp) {
     ) {
         if (large) Large(shown, width, height, w)
         if (!open || shown.value < 0.5f) Mini(shown, bars.miniWidth)
-        if (Player.track != null) CardCover(shown, width, height)
+        if (Player.track != null) CardCover(shown, width, height, w)
+    }
+}
+
+/** Songs side by side on a strip that only ever moves on; [turn] is the place in view, between two while moving. */
+private class Reel {
+    var songs by mutableStateOf(mapOf<Int, Track?>())
+    var at by mutableIntStateOf(0)
+    val turn = Animatable(0f)
+    val track get() = songs[at]
+
+    fun items(or: Track?) = if (songs.isEmpty()) listOf(at to or) else songs.toSortedMap().map { it.key to it.value }
+    fun refresh(track: Track?) { songs = songs + (at to track) }
+    fun put(track: Track, step: Int) { songs = songs.filterKeys { abs(it - at) <= 1 } + (at + step to track) }
+    suspend fun cut(track: Track?) { songs = mapOf(at to track); turn.snapTo(at.toFloat()) }
+    suspend fun settle(spec: AnimationSpec<Float>, speed: Float = 0f) { turn.animateTo(at.toFloat(), spec, speed) }
+}
+
+/** The song's name and cover with their neighbours, and how far a finger has moved them. */
+private class Strip {
+    val names = Reel()
+    val covers = Reel()
+    private var dragging = false
+    private var moved = 0f
+    /** The queue's entry on show. Its song can still be swapped for the same one found elsewhere. */
+    private var shown: String? = null
+    /** The entry a swipe has already put on show, until the player gets there. */
+    private var sent: String? = null
+    private var waiting: Job? = null
+
+    suspend fun changed(to: Track?, slides: Boolean) = coroutineScope {
+        val entry = Player.state.entryId
+        val same = entry != null && entry == shown
+        // The song a swipe is leaving changed: too late to show that.
+        if (same && sent != null) return@coroutineScope
+        val arrived = entry != null && entry == sent
+        shown = entry
+        sent = null
+        waiting?.cancel()
+        val known = names.songs.isNotEmpty()
+        if (known && to != null && (same || arrived || to.id == names.track?.id)) {
+            // Already there by a swipe, or only its details changed.
+            names.refresh(to)
+            covers.refresh(to)
+            // The slide this news cut short goes on.
+            if (same && !dragging) names.settle(bouncy(0.35, threshold = 0.0005f))
+        } else if (known && slides && to != null) {
+            covers.cut(to)
+            slide(names, to, if (Player.forward) 1 else -1)
+            names.settle(bouncy(0.35, threshold = 0.0005f))
+        } else {
+            covers.cut(to)
+            names.cut(to)
+        }
+    }
+
+    private fun slide(reel: Reel, to: Track, step: Int) {
+        reel.put(to, step)
+        reel.at += step
+    }
+
+    /** The song a swipe leads to. Back only starts the song over once it has played for ten seconds. */
+    private fun neighbour(forward: Boolean) = if (forward) Player.upcoming.firstOrNull() else if (Player.position() > 10) null else Player.history.lastOrNull()
+
+    fun begin() { dragging = sent == null && Player.track != null; moved = 0f }
+
+    fun follow(by: Float, span: Float, cover: Boolean, scope: CoroutineScope) {
+        if (!dragging) return
+        moved += by
+        val next = neighbour(moved < 0)?.track
+        for (reel in if (cover) listOf(names, covers) else listOf(names)) {
+            if (reel.songs.isEmpty()) reel.refresh(Player.track)
+            if (next != null) reel.put(next, if (moved < 0) 1 else -1)
+            // Nothing there: it gives a little.
+            val part = moved / span / if (next == null) 3 else 1
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { reel.turn.snapTo(reel.at - part) }
+        }
+    }
+
+    fun release(speed: Float, span: Float, far: Float, cover: Boolean, scope: CoroutineScope) {
+        if (!dragging) return
+        dragging = false
+        val forward = moved < 0
+        val end = moved + speed * 0.15f
+        val skips = abs(end) > far && (end < 0) == forward
+        val next = if (skips) neighbour(forward) else null
+        for (reel in if (cover) listOf(names, covers) else listOf(names)) {
+            if (next != null) slide(reel, next.track, if (forward) 1 else -1)
+            scope.launch { reel.settle(bouncy(if (cover) 0.36 else 0.2, threshold = 0.0005f), if (next != null) -speed / span else 0f) }
+        }
+        if (next != null) {
+            sent = next.id
+            waiting?.cancel()
+            waiting = scope.launch {
+                // Should the player end up elsewhere, so does the name.
+                delay(2000)
+                if (sent != null) { sent = null; shown = Player.state.entryId; if (Player.track?.id != names.track?.id) { names.cut(Player.track); covers.cut(Player.track) } }
+            }
+        }
+        if (skips) if (forward) Player.next() else Player.back()
+    }
+}
+
+/** Dragged sideways, the song gives way to the next or the last one. */
+@Composable
+private fun Modifier.swipesSongs(strip: Strip, span: (Int) -> Float, cover: Boolean = false): Modifier {
+    val scope = rememberCoroutineScope()
+    return pointerInput(strip) {
+        val speed = VelocityTracker()
+        fun done(speed: Float, far: Float) = strip.release(speed, span(size.width), far, cover, scope)
+        detectHorizontalDragGestures(
+            onDragStart = { speed.resetTracking(); strip.begin() },
+            onDragEnd = { done(speed.calculateVelocity().x, minOf(120.dp.toPx(), size.width / 2f)) },
+            onDragCancel = { done(0f, Float.MAX_VALUE) },
+        ) { change, by ->
+            change.consume()
+            speed.addPosition(change.uptimeMillis, change.position)
+            strip.follow(by, span(size.width), cover, scope)
+        }
     }
 }
 
 /** What the cover does, shared by the parts of the player that move with it. */
 private object Stage {
+    /** The name and the cover move as one when the cover is swiped. */
+    val strip = Strip()
     var panel by mutableStateOf(Panel.Cover)
     /** Where the queue's list has the playing song, from its place at the top; null when it is out of sight. */
     var queueShift by mutableStateOf<Float?>(0f)
@@ -152,13 +273,15 @@ private fun Density.shownAt(shift: Float?) = if (shift == null) 0f else (1 + shi
 @Composable
 private fun Mini(shown: Animatable<Float, AnimationVector1D>, width: Dp) {
     val track = Player.track
+    val strip = remember { Strip() }
+    LaunchedEffect(track) { strip.changed(track, true) }
     Row(
         Modifier.size(width, MiniHeight).graphicsLayer { alpha = (1 - shown.value * 5).coerceIn(0f, 1f) }
             .clickable(null, null, track != null, "Open the player") { Nav.player = true }.padding(start = 16.dp, end = 8.dp),
         Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
     ) {
         Box(Modifier.size(30.dp)) { if (track == null) Box(Modifier.fillMaxSize().background(Ink.fill, RoundedCornerShape(6.dp)), Alignment.Center) { Icon("lucide-music", 16.dp, Ink.secondary) } }
-        Swiped(Modifier.weight(1f)) { shownTrack ->
+        Swiped(strip, Modifier.weight(1f)) { shownTrack ->
             Column {
                 Text(shownTrack?.title ?: "Not Playing", 13, weight = Semibold)
                 if (shownTrack != null) Text(shownTrack.artistLine, 12, color = Ink.secondary)
@@ -173,41 +296,22 @@ private fun Mini(shown: Animatable<Float, AnimationVector1D>, width: Dp) {
     }
 }
 
-/** A name that slides to the next one, and skips when it is pushed aside. */
+/** A name that is pushed aside by the next one. Under a finger they move along with it. */
 @Composable
-private fun Swiped(modifier: Modifier = Modifier, content: @Composable (Track?) -> Unit) {
-    val scope = rememberCoroutineScope()
-    val offset = remember { Animatable(0f) }
-    Box(modifier.clipToBounds().pointerInput(Unit) {
-        val speed = VelocityTracker()
-        detectHorizontalDragGestures(
-            onDragStart = { speed.resetTracking() },
-            onDragEnd = {
-                val end = offset.value + speed.calculateVelocity().x * 0.15f
-                if (Player.track != null && abs(end) > minOf(120.dp.toPx(), size.width / 2f)) if (end < 0) Player.next() else Player.back()
-                scope.launch { offset.animateTo(0f, bouncy(0.3)) }
-            },
-            onDragCancel = { scope.launch { offset.animateTo(0f, bouncy(0.3)) } },
-        ) { change, by ->
-            change.consume()
-            speed.addPosition(change.uptimeMillis, change.position)
-            scope.launch { offset.snapTo(offset.value + by) }
+private fun Swiped(strip: Strip, modifier: Modifier = Modifier, content: @Composable (Track?) -> Unit) {
+    val gap = with(LocalDensity.current) { 24.dp.toPx() }
+    Box(modifier.clipToBounds().swipesSongs(strip, { it + gap })) {
+        for ((id, track) in strip.names.items(Player.track)) key(id) {
+            Box(Modifier.fillMaxWidth().graphicsLayer { translationX = (id - strip.names.turn.value) * (size.width + gap) }) { content(track) }
         }
-    }) {
-        AnimatedContent(
-            Player.track, Modifier.graphicsLayer { translationX = offset.value }, contentKey = { it?.id },
-            transitionSpec = {
-                val way = if (Player.forward) 1 else -1
-                slideInHorizontally(bouncy(0.35)) { way * (it + 60) } togetherWith slideOutHorizontally(bouncy(0.35)) { -way * (it + 60) } using SizeTransform(false)
-            },
-        ) { Box(Modifier.fillMaxWidth()) { content(it) } }
     }
 }
 
 /** The one cover: small in the bar, large in the player, and small again above the words and the queue. */
 @Composable
-private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, height: Dp) {
-    val track = Player.track ?: return
+private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, height: Dp, w: Float) {
+    val strip = Stage.strip
+    LaunchedEffect(Player.track) { strip.changed(Player.track, false) }
     val density = LocalDensity.current
     val compact by animateFloatAsState(if (Stage.panel == Panel.Cover) 0f else 1f, bouncy(0.3))
     val beat by animateFloatAsState(if (Player.playing) 1f else 0.73f, if (Player.playing) bouncy(0.51, 0.42) else bouncy(0.434))
@@ -215,7 +319,9 @@ private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, he
     val side = maxOf(100.dp, minOf(width - 48.dp, stage - 89.dp))
     // The large picture looks jagged drawn small, so where the cover rests small it has its own.
     val rest by remember { derivedStateOf { if (shown.value < 0.05f) 30.dp else if (compact > 0.95f && shown.value > 0.95f) 72.dp else null } }
-    Box(
+    // Only the open player's large cover has its neighbours beside it.
+    val alone by remember { derivedStateOf { compact > 0f || shown.value < 0.95f } }
+    for ((id, track) in strip.covers.items(Player.track)) if (!alone || id == strip.covers.at) key(id) { Box(
         Modifier.size(side).graphicsLayer {
             val s = shown.value.coerceIn(0f, 1f)
             val large = side.toPx()
@@ -224,7 +330,7 @@ private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, he
             val shift = if (Stage.panel == Panel.Queue) Stage.queueShift else 0f
             val scale = mix(30.dp.toPx(), large * beat, 72.dp.toPx()) / large
             scaleX = scale; scaleY = scale
-            translationX = mix(31.dp.toPx(), width.toPx() / 2, 68.dp.toPx()) - large / 2
+            translationX = mix(31.dp.toPx(), width.toPx() / 2, 68.dp.toPx()) - large / 2 + (id - strip.covers.turn.value) * w
             translationY = mix(24.dp.toPx(), Stage.top + (room - 89.dp.toPx()) / 2, Stage.top + 40.5.dp.toPx() + (shift ?: 0f)) - large / 2
             alpha = lerp(1f, shownAt(shift), compact)
             shape = RoundedCornerShape(mix(6.dp.toPx(), 10.dp.toPx(), 6.dp.toPx()) / scale)
@@ -234,16 +340,22 @@ private fun CardCover(shown: Animatable<Float, AnimationVector1D>, width: Dp, he
             .background(Color.DarkGray),
         Alignment.Center,
     ) {
-        Crossfade(track.thumbnail, animationSpec = tween(250)) { url ->
-            val mini = rememberCover(url, with(density) { 30.dp.roundToPx() })
-            val small = rememberCover(url, with(density) { 72.dp.roundToPx() })
-            val large = rememberCover(url, 1200)
-            val image = when (rest) { 30.dp -> mini; 72.dp -> small; else -> large } ?: large ?: small ?: mini
-            Box(Modifier.fillMaxSize(), Alignment.Center) {
-                if (image == null) Icon("lucide-music", 80.dp, Color.White.copy(0.4f)) else Picture(image, Modifier.fillMaxSize())
-            }
-        }
-    }
+        val url = track?.thumbnail
+        val mini = rememberCover(url, with(density) { 30.dp.roundToPx() })
+        val small = rememberCover(url, with(density) { 72.dp.roundToPx() })
+        val large = rememberCover(url, 1200)
+        val ready = when (rest) { 30.dp -> mini; 72.dp -> small; else -> large } ?: large ?: small ?: mini
+        // The last cover stays until the new one is there.
+        val last = remember { arrayOf(ready) }
+        if (ready != null || url == null) last[0] = ready
+        val image = last[0]
+        if (image == null) Icon("lucide-music", 80.dp, Color.White.copy(0.4f)) else Picture(image, Modifier.fillMaxSize())
+    } }
+    // Lies still while the covers move, or it would lose the finger.
+    if (!alone && Nav.player) Box(
+        Modifier.offset { IntOffset(((w - side.toPx()) / 2).roundToInt(), (Stage.top + (Stage.height - 89.dp.toPx() - side.toPx()) / 2).roundToInt()) }
+            .size(side).swipesSongs(strip, { w }, cover = true),
+    )
 }
 
 @Composable
@@ -331,7 +443,7 @@ private fun Name(compact: Boolean, modifier: Modifier) = Row(modifier.fillMaxWid
     var places by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     Box(Modifier.weight(1f)) {
-        Swiped { track ->
+        Swiped(Stage.strip) { track ->
             if (track != null) Column(Modifier.clickable(null, null, onClickLabel = "Go to the album or artist") { places = true }) {
                 val slide = Modifier.basicMarquee(Int.MAX_VALUE, repeatDelayMillis = 4300, initialDelayMillis = 4300, spacing = MarqueeSpacing(44.dp), velocity = 51.dp)
                 Row(slide, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {

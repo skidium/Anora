@@ -41,6 +41,7 @@ sealed interface Route {
     data object Songs : Route
     data object Downloads : Route
     data object LocalFiles : Route
+    data object Shared : Route
     data object Navidrome : Route
     data object History : Route
     data object Wrapped : Route
@@ -233,7 +234,7 @@ private data class Spot(val route: Route, val title: String, val icon: String)
 private val savedPlaces = listOf(
     Spot(Route.Saved("Playlists", "playlist"), "Playlists", "lucide-list-music"), Spot(Route.Saved("Artists", "artist"), "Artists", "nav-artists"),
     Spot(Route.Saved("Albums", "album"), "Albums", "nav-albums"), Spot(Route.Songs, "Songs", "nav-songs"), Spot(Route.Downloads, "Downloads", "lucide-download"),
-    Spot(Route.LocalFiles, "Local Files", "lucide-folder"), Spot(Route.Navidrome, "Navidrome", "lucide-headphones"), Spot(Route.OwnPlaylists, "Anora Playlists", "nav-all-playlists"),
+    Spot(Route.LocalFiles, "Local Files", "lucide-folder"), Spot(Route.Shared, "Shared Files", "lucide-monitor-smartphone"), Spot(Route.Navidrome, "Navidrome", "lucide-headphones"), Spot(Route.OwnPlaylists, "Anora Playlists", "nav-all-playlists"),
     Spot(Route.History, "Listening History", "lucide-history"), Spot(Route.Wrapped, "Wrapped", "lucide-sparkles"),
 )
 
@@ -426,6 +427,7 @@ fun EntryPage(entry: Entry) = when (val route = entry.route) {
     Route.Songs -> Detail { SongsBody() }
     Route.Downloads -> Detail { DownloadsBody() }
     Route.LocalFiles -> Detail { LocalFilesBody() }
+    Route.Shared -> Detail { SharedBody() }
     Route.Navidrome -> Detail(right = { if (Service.Navidrome in Accounts.all) RoundButton("lucide-settings", "Server") { Nav.open(Route.Account(Service.Navidrome)) } }) { ServerBody() }
     Route.History -> Detail { HistoryBody() }
     Route.Wrapped -> Detail { WrappedBody() }

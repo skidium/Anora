@@ -321,20 +321,20 @@ struct LibraryRowLabel: View {
 struct MobileLibraryLinks: View {
     var body: some View {
         Group {
-            link("Anora Playlists", "music.note.list") { PersonalPlaylistsView() }
-            link("YouTube Music Playlists", "play.circle") { AccountPlaylistsView(account: .youtube) }
-            link("Spotify Playlists", "waveform.circle") { AccountPlaylistsView(account: .spotify) }
-            link("Downloads", "arrow.down.circle") { DownloadsView() }
-            link("Local Files", "folder") { LocalFilesView() }
-            link("Navidrome", "server.rack") { NavidromeView() }
-            link("Listening History", "clock") { HistoryView() }
-            link("Wrapped", "sparkles") { WrappedView() }
+            link("Anora Playlists", "music.note.list", .ownPlaylists)
+            link("YouTube Music Playlists", "play.circle", .accountPlaylists(.youtube))
+            link("Spotify Playlists", "waveform.circle", .accountPlaylists(.spotify))
+            link("Downloads", "arrow.down.circle", .downloads)
+            link("Local Files", "folder", .localFiles)
+            link("Shared Files", "desktopcomputer", .shared)
+            link("Navidrome", "server.rack", .navidrome)
+            link("Listening History", "clock", .history)
+            link("Wrapped", "sparkles", .wrapped)
         }
     }
 
-    private func link<Destination: View>(_ title: String, _ icon: String,
-                                         @ViewBuilder destination: () -> Destination) -> some View {
-        NavigationLink(destination: destination) {
+    private func link(_ title: String, _ icon: String, _ route: Route) -> some View {
+        NavigationLink(value: route) {
             LibraryRowLabel(title: title, icon: icon)
         }
         .buttonStyle(.plain)
@@ -348,7 +348,7 @@ struct PersonalPlaylistsView: View {
     var body: some View {
         List {
             ForEach(library.mobile.playlists) { list in
-                NavigationLink { PersonalPlaylistView(id: list.id) } label: {
+                NavigationLink(value: Route.ownPlaylist(list.id)) {
                     Label(list.name, systemImage: "music.note.list")
                 }
             }
@@ -397,6 +397,27 @@ struct PersonalPlaylistView: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+}
+
+/// The songs the computer shares while Start Sharing is on there.
+struct SharedFilesView: View {
+    @Environment(Player.self) private var player
+
+    var body: some View {
+        let source = QueueSource(title: "Shared Files", kind: "library")
+        Loading { try await Core.page(Command(cmd: "shared")) as [Track] } content: { tracks in
+            List {
+                PlayButtons(tracks: tracks, source: source)
+                ForEach(Array(tracks.enumerated()), id: \.offset) { i, track in
+                    TrackRow(track: track) { player.play(tracks, from: i, source: source) }
+                }
+            }
+            .overlay {
+                if tracks.isEmpty { ContentUnavailableView("No Songs", systemImage: "desktopcomputer", description: Text("On This Computer has no songs yet. Add a folder there first.")) }
+            }
+        }
+        .navigationTitle("Shared Files")
     }
 }
 
@@ -486,12 +507,22 @@ struct WrappedView: View {
 struct MobileSettingsView: View {
     @Environment(Library.self) private var library
     @State private var sleepMinutes = 30
+    @State private var new: NewVersion?
     @Environment(Player.self) private var player
     var body: some View {
         @Bindable var store = library.mobile
         Form {
+            Section {
+                if let new { Link("Anora \(new.name) Is Available", destination: new.page) }
+                LabeledContent("Version", value: NewVersion.current)
+                Link(destination: anoraDiscord) {
+                    Text("Discord")
+                    Text("Report bugs, ask for features and hear about new versions")
+                }
+            }
+            .task { new = await NewVersion.find() }
             Section("Accounts") {
-                NavigationLink("YouTube Music, Spotify, Last.fm and ListenBrainz") { SignInView() }
+                NavigationLink("YouTube Music, Spotify, Last.fm and ListenBrainz", value: Route.signIn)
             }
             GeneralSettings()
             Section("Playback") {
@@ -549,7 +580,7 @@ struct MobileSettingsView: View {
                         Text("Prefer Syllable Timing")
                         Text("Keep looking for word-by-word timing when a source only times whole lines.")
                     }
-                    NavigationLink("Lyric Sources") { LyricSourcesView() }
+                    NavigationLink("Lyric Sources", value: Route.lyricSources)
                 }
             }
             Section {
@@ -559,8 +590,8 @@ struct MobileSettingsView: View {
                     Text("Play My Own Files")
                     Text("When a song is also in your music folders, play that file instead.")
                 }
-                NavigationLink("Music Folders") { LocalFilesView() }
-                NavigationLink("Edited Songs") { EditedSongsView() }
+                NavigationLink("Music Folders", value: Route.localFiles)
+                NavigationLink("Edited Songs", value: Route.editedSongs)
             } header: {
                 Text("Downloads & Files")
             } footer: {

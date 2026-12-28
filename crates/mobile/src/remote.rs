@@ -3,14 +3,18 @@
 //! `ui/src/remote.rs`.
 
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use model::Track;
 use parking_lot::Mutex;
-use remote::{Found, Friend, Me, Sender};
+use remote::{Files, Found, Friend, Me, Sender};
 use serde_json::{Value, json};
 use state::player::{Handoff, portable};
 use storage::Secrets;
@@ -102,6 +106,97 @@ fn for_computer(mut request: Value) -> Result<Value> {
         request["start"] = json!(before);
     }
     Ok(request)
+}
+
+/// What came back, or why not.
+fn ask(files: &mut Files, question: Value) -> Result<Value> {
+    let answer = files.ask(&question)?;
+    if let Some(e) = answer["error"].as_str() {
+        bail!("{e}");
+    }
+    Ok(answer)
+}
+
+fn bytes(answer: &Value) -> Result<Vec<u8>> {
+    Ok(STANDARD.decode(answer["bytes"].as_str().context("the computer sent nothing")?)?)
+}
+
+// ---- Songs a computer shares ---------------------------------------------------------
+
+impl Core {
+    /// A way to ask the connected computer about its files.
+    /// shortcut: one computer at a time, list them all if people pair several.
+    fn files(&self) -> Result<Files> {
+        let (me, friend) = {
+            let s = self.remote.0.lock();
+            let friend = s.computer.as_ref().filter(|c| c.sender.is_some()).map(|c| c.friend.clone());
+            (s.me.clone().context("not ready yet")?, friend.context("Your computer isn't connected. Open Anora on it, on the same Wi-Fi.")?)
+        };
+        Files::open(&me, &friend)
+    }
+
+    /// The songs the connected computer shares, or what to do to see some.
+    pub fn shared(&self) -> Result<Value> {
+        if self.remote.0.lock().friends.is_empty() {
+            bail!("Your phone isn't paired with a computer yet. On the same Wi-Fi, open the player here, tap the devices button and choose your computer.");
+        }
+        let tracks = ask(&mut self.files()?, json!({ "list": true }))?["tracks"].take();
+        if tracks.is_null() {
+            bail!("Your computer isn't sharing songs right now. In Anora on it, open On This Computer and click Start Sharing.");
+        }
+        Ok(tracks)
+    }
+
+    /// A shared song as a file on this phone.
+    /// shortcut: plays once the whole song is here, stream it if long recordings take too long.
+    pub fn shared_song(&self, id: &str) -> Result<PathBuf> {
+        static PART: AtomicU32 = AtomicU32::new(0);
+        let dir = storage::cache_dir().join("shared");
+        let plain = |s: &str| s.chars().filter(char::is_ascii_alphanumeric).take(40).collect::<String>();
+        let id = plain(id);
+        let kept = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path());
+        if let Some(path) = kept.into_iter().find(|p| p.file_stem().is_some_and(|s| s == id.as_str())) {
+            return Ok(path);
+        }
+        std::fs::create_dir_all(&dir)?;
+        let mut files = self.files()?;
+        // The same song can be on its way twice, when it is next and then chosen.
+        let part = dir.join(format!("{}-part", PART.fetch_add(1, Ordering::Relaxed)));
+        let fetched = (|| {
+            let mut out = std::fs::File::create(&part)?;
+            let mut from = 0;
+            loop {
+                let answer = ask(&mut files, json!({ "song": id, "from": from }))?;
+                let piece = bytes(&answer)?;
+                std::io::Write::write_all(&mut out, &piece)?;
+                from += piece.len() as u64;
+                if from >= answer["size"].as_u64().unwrap_or(0) {
+                    return anyhow::Ok(dir.join(format!("{id}.{}", plain(answer["kind"].as_str().unwrap_or_default()))));
+                }
+                if piece.is_empty() {
+                    bail!("The song didn't arrive whole");
+                }
+            }
+        })();
+        let moved = fetched.and_then(|song| Ok(std::fs::rename(&part, &song).map(|()| song)?));
+        match &moved {
+            Ok(song) => providers::navidrome::forget_old(&dir, song),
+            Err(_) => drop(std::fs::remove_file(&part)),
+        }
+        moved
+    }
+
+    pub fn computers_cover(&self, address: &str) -> Result<Vec<u8>> {
+        bytes(&ask(&mut self.files()?, json!({ "cover": address }))?)
+    }
+
+    /// Whether the player on screen is the computer's and has this cover.
+    pub fn computer_shows(&self, address: &str) -> bool {
+        let s = self.remote.0.lock();
+        s.controlled().is_some_and(|c| {
+            c.state["track"]["thumbnail"] == address || c.queue["entries"].as_array().is_some_and(|q| q.iter().any(|e| e["track"]["thumbnail"] == address))
+        })
+    }
 }
 
 impl Core {
@@ -502,7 +597,7 @@ mod tests {
         let mut player = state::player::PlayerState::default();
         player.play_tracks(&["a", "b"].map(track), 1, source);
         player.index = 1;
-        core.hear(&json!({ "hand": player.hand_over(33.0, true) }), |_| true);
+        core.hear(&json!({ "hand": player.hand_over(33.0, true, portable) }), |_| true);
         let back = core.state();
         assert_eq!((&back["track"]["video_id"], &back["position"], &back["resume"]), (&json!("b"), &json!(33.0), &json!(true)));
         assert!(back.get("device").is_none() && core.elsewhere(&json!({ "cmd": "pause" })).unwrap().is_none());

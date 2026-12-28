@@ -50,10 +50,13 @@ jobs:
           xcrun simctl bootstatus "iPhone 17 Pro" -b
           xcrun simctl io "iPhone 17 Pro" recordVideo --codec=h264 --force walk.mp4 &
           film=$!
+          python3 .github/navidrome.py 2>/dev/null &
+          server=$!
           passed=0
           xcodebuild test -project ios/Anora.xcodeproj -scheme Anora \
             -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet || passed=$?
           kill -INT $film; wait $film || true
+          kill $server
           exit $passed
       - if: always()
         continue-on-error: true

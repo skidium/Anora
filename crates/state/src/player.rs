@@ -137,14 +137,15 @@ pub fn portable(track: &Track) -> Option<Track> {
 /// The song as another device shows it, without the files of this one.
 pub fn elsewhere(track: &Track) -> Track {
     let mut track = Track { local_path: None, ..track.clone() };
-    if track.thumbnail.as_ref().is_some_and(|t| !t.starts_with("http") && !t.starts_with("navidrome:")) {
+    if track.thumbnail.as_ref().is_some_and(|t| !["http", "navidrome:", "shared:"].iter().any(|own| t.starts_with(own))) {
         track.thumbnail = (!track.video_id.contains(':')).then(|| format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", track.video_id));
     }
     track
 }
 
 impl PlayerState {
-    pub fn hand_over(&self, position: f64, play: bool) -> Option<Handoff> {
+    /// `portable` gives a song as the other device can play it, see [`portable`].
+    pub fn hand_over(&self, position: f64, play: bool, portable: impl Fn(&Track) -> Option<Track>) -> Option<Handoff> {
         portable(&self.current()?.track)?;
         let mut index = self.index;
         let mut queue = Vec::with_capacity(self.queue.len());
@@ -259,7 +260,7 @@ impl PlayerState {
         if queued >= MAX_QUEUED_AUTOPLAY {
             return None;
         }
-        let seedable = |id: &str, exhausted: &HashSet<String>| !exhausted.contains(id) && !["local:", "src:", "navidrome:"].iter().any(|own| id.starts_with(own));
+        let seedable = |id: &str, exhausted: &HashSet<String>| !exhausted.contains(id) && !["local:", "src:", "navidrome:", "shared:"].iter().any(|own| id.starts_with(own));
         let mut seed = self.current().map(|e| e.track.clone())?;
         if !seedable(&seed.video_id, &self.exhausted_seeds) {
             seed = self.queue[..self.index as usize]
@@ -515,7 +516,7 @@ mod tests {
         let download = Track { local_path: Some("C:/b.m4a".into()), thumbnail: Some("file://C:/b.jpg".into()), ..track("b") };
         p.play_tracks(&[track("local:C:/a.flac"), download, track("module:0:x"), track("c")], 1, album());
         p.index = 1;
-        let hand = p.hand_over(42.0, true).unwrap();
+        let hand = p.hand_over(42.0, true, portable).unwrap();
         let mut other = PlayerState::default();
         other.take_over(&serde_json::from_str(&serde_json::to_string(&hand).unwrap()).unwrap());
         assert_eq!(other.queue.iter().map(|e| e.track.video_id.as_str()).collect::<Vec<_>>(), ["b", "c"]);
@@ -524,7 +525,7 @@ mod tests {
         assert!(now.thumbnail.as_ref().unwrap().starts_with("https:"));
         assert_eq!(other.now_playing.unwrap().title, "Song b");
         p.index = 0;
-        assert!(p.hand_over(0.0, true).is_none());
+        assert!(p.hand_over(0.0, true, portable).is_none());
     }
 
     fn album() -> QueueSource {

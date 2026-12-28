@@ -127,7 +127,10 @@ fn resolve_module(entry: ModuleEntry, mt: &ModuleTrack) -> Result<Resolved> {
 
 fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin: Option<PluginSource>, streamers: Streamers, track: &Track, stream_retry: u32) -> Result<Resolved> {
     if track.video_id.starts_with("spotify:") {
-        bail!("Still finding this song on YouTube Music");
+        let song = library::on_youtube(yt, db, track)?;
+        let mut found = resolve_youtube(yt, db, modules, plugin, streamers, &song, stream_retry)?;
+        found.song.get_or_insert(song);
+        return Ok(found);
     }
     if let Some(path) = db.downloaded_path(&track.video_id) {
         if std::path::Path::new(&path).exists() {
@@ -444,7 +447,13 @@ impl Anora {
         let mut np = state::NowPlaying::from_track(&song);
         np.stats = stats;
         self.player.now_playing = Some(np);
-        let _ = self.db.replace_last_history(&video.video_id, &song);
+        if video.video_id.starts_with("spotify:") {
+            // Not kept when it started: it was no song that can be played again.
+            let _ = self.db.add_history(&song);
+            self.pages.retain(|k, _| !k.starts_with("Wrapped"));
+        } else {
+            let _ = self.db.replace_last_history(&video.video_id, &song);
+        }
         if self.scrobble_track.as_ref().is_some_and(|(id, _)| id == entry_id) {
             self.scrobble_track = Some((entry_id.to_string(), song.clone()));
             if self.settings.scrobble.send_now_playing {
@@ -564,8 +573,8 @@ impl Anora {
         if let Some(engine) = &self.engine {
             engine.stop();
         }
+        // Not why yet: a phone would show it for every song that is skipped.
         self.player.status = PlayerStatus::Error;
-        self.player.error = Some(message.clone());
         if self.player.current().is_some_and(|e| e.track.local_path.is_some()) {
             return self.give_up(message, play, cx);
         }
@@ -702,7 +711,10 @@ impl Anora {
         log::warn!("gave up on “{title}”: {message}");
         let why = if connection_lost(&message) { "the connection keeps dropping" } else { message.as_str() };
         self.toast_error(format!("Couldn't play “{title}”: {why}"));
-        if !play {
+        self.player.error = Some(message.clone());
+        self.failures += 1;
+        if !play || self.failures >= MAX_TRIES {
+            self.failures = 0;
             return;
         }
         // As the web player does: move on rather than stop the queue.
@@ -827,9 +839,8 @@ impl Anora {
             return;
         }
         let Some(seed) = self.player.autoplay_seed_needed(force) else { return };
-        let yt = self.yt.clone();
-        let id = seed.video_id.clone();
-        self.bg(cx, move || yt.radio(&id), move |this, res, cx| {
+        let (yt, db, from) = (self.yt.clone(), self.db.clone(), seed.clone());
+        self.bg(cx, move || yt.radio(&library::on_youtube(&yt, &db, &from)?.video_id), move |this, res, cx| {
             if let Ok(list) = res {
                 let added = this.player.append_radio(&seed, list, Tier::Autoplay);
                 if added > 0 {
@@ -1255,6 +1266,7 @@ impl Anora {
         match ev {
             Event::Loaded { key, info } => {
                 if Some(&key) == current.as_ref() {
+                    self.failures = 0;
                     if self.stream_retry.as_ref().is_some_and(|(id, _)| *id == key) {
                         self.stream_retry = None;
                     }

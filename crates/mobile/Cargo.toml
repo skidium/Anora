@@ -13,6 +13,7 @@ crate-type = ["staticlib", "rlib"]
 anyhow = "1.0.105"
 audio = { path = "../audio" }
 auth = { path = "../auth" }
+base64 = "0.22"
 library = { path = "../library" }
 log = "0.4.35"
 model = { path = "../model" }

@@ -607,17 +607,25 @@ impl Anora {
         let volume_open = self.volume_open;
         // Left of the speaker (32) and Up Next (32), 4 apart, then 8 clear.
         let vol_slider = self.render_volume_slider(Knob::FullVolume, level, 76.0, 0.0, window, cx);
-        let corners = div()
+        // Above the title bar nothing is clipped or faded with the player, so
+        // while it opens or closes its buttons stay inside it.
+        let still = morph >= 1.0 && self.fs.closing.is_none();
+        let above = move |child: Stateful<Div>| if still { super::title_bar::above_title_bar(child).into_any_element() } else { child.into_any_element() };
+        // The top buttons hang on the player's own top edge, wherever it is.
+        let top_corners = div()
             .absolute()
-            .inset_0()
+            .top(px(top - frame.carry))
+            .left(px(left))
+            .w(px(vw - left - right))
+            .h(px(64.0))
             // The grabber: a click or a pull down closes.
-            .child(super::title_bar::above_title_bar(
+            .child(above(
                 div()
                     .id("fs-grabber")
                     .group("fs-grabber")
                     .absolute()
                     .top_0()
-                    .left(px(vw / 2.0 - 56.0))
+                    .left(px((vw - left - right) / 2.0 - 56.0))
                     .w(px(112.0))
                     .h(px(36.0))
                     .flex()
@@ -635,7 +643,7 @@ impl Anora {
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_pull(cx)))
                     .occlude(),
             ))
-            .child(super::title_bar::above_title_bar(chrome("fs-close", "chevron-down", 22.0, false).absolute().top(px(16.0)).left(px(20.0)).occlude().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_full_screen(cx)))))
+            .child(above(chrome("fs-close", "chevron-down", 22.0, false).absolute().top(px(16.0)).left(px(20.0)).occlude().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_full_screen(cx)))))
             .child({
                 // Beside the window controls when they're drawn (in their row,
                 // centred on them); in its corner otherwise.
@@ -647,8 +655,12 @@ impl Anora {
                     .right(px(right))
                     .occlude()
                     .on_click(|_, window, _| window.toggle_fullscreen());
-                super::title_bar::above_title_bar(button)
-            })
+                above(button)
+            });
+        let corners = div()
+            .absolute()
+            .inset_0()
+            .child(top_corners)
             .child(
                 div()
                     .absolute()

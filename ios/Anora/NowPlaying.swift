@@ -57,6 +57,8 @@ struct PlayerCard: View {
     @State private var down = true
     /// How fast the finger let go, if it flung the card.
     @State private var flung: CGFloat = 0
+    /// Nothing but the mini player left to see, which is there again beneath.
+    @State private var gone = false
 
     var body: some View {
         GeometryReader { safe in
@@ -88,7 +90,8 @@ struct PlayerCard: View {
                 .contentShape(.rect)
                 .gesture(PullDown { pan in follow(pan, height: full.height) })
                 .offset(x: folded ? mini.minX : 0)
-                .offset(y: down ? mini.minY : pull)
+                .modifier(Falling(y: down ? mini.minY : pull, rest: mini.minY))
+                .opacity(gone ? 0 : 1)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .ignoresSafeArea()
@@ -97,8 +100,11 @@ struct PlayerCard: View {
                 withAnimation(Motion.card) { folded = true }
                 withAnimation(Motion.fall(flung / max(1, mini.minY - pull))) { down = true }
                 Task { @MainActor in
-                    // By now it lies on the mini player to the pixel.
-                    try? await Task.sleep(for: .milliseconds(620))
+                    // All but down: the mini player takes over and springs back by itself.
+                    try? await Task.sleep(for: .milliseconds(300))
+                    router.showMini()
+                    withAnimation(.linear(duration: 0.1)) { gone = true }
+                    try? await Task.sleep(for: .milliseconds(320))
                     router.playerFolded()
                 }
             }
@@ -127,6 +133,23 @@ struct PlayerCard: View {
             router.hidePlayer()
         default: withAnimation(Motion.card) { pull = 0 }
         }
+    }
+}
+
+/// The card's height on the screen. The mini player beneath is carried along.
+private struct Falling: ViewModifier, Animatable {
+    var y: CGFloat
+    var rest: CGFloat
+    @Environment(Router.self) private var router
+
+    var animatableData: CGFloat {
+        get { y }
+        set { y = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        let _ = router.carryMini(by: y - rest)
+        content.offset(y: y)
     }
 }
 
@@ -218,6 +241,8 @@ struct NowPlayingView: View {
     @State private var carried: CGFloat = 0
     @State private var editing: TrackEditRequest?
     @State private var choosingDevice = false
+    /// The name and the cover move as one when the cover is swiped.
+    @State private var strip = SongStrip()
     private let margin: CGFloat = 32
     /// What the big title takes from the stage, below the cover.
     private let titleRoom: CGFloat = 89
@@ -334,15 +359,27 @@ struct NowPlayingView: View {
         let x = folded ? 31 : compact ? margin + 36 : size.width / 2
         // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
         let y = folded ? mini / 2 - insets.top - 28 : compact ? 40.5 : (size.height - titleRoom) / 2
+        let alone = compact || folded
+        let songs = strip.covers.items(or: player.track).filter { !alone || $0.id == strip.covers.at }
         return Button { if compact { show(.none) } } label: {
-            Cover(url: player.track?.thumbnail)
-                .frame(width: side, height: side)
-                .clipShape(shape)
-                // Cast by a plain shape, which is far cheaper than by a picture.
-                .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
+            ReelRow(turn: strip.covers.turn, at: strip.covers.at, items: songs, span: size.width) { track, _ in
+                Cover(url: track?.thumbnail)
+                    .frame(width: side, height: side)
+                    .clipShape(shape)
+                    // Cast by a plain shape, which is far cheaper than by a picture.
+                    .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
+            }
+            .frame(width: side, height: side)
         }
         .buttonStyle(.plain)
         .allowsHitTesting(compact)
+        .overlay {
+            if !alone {
+                Color.clear.contentShape(.rect)
+                    .modifier(SwipesSongs(strip: strip, span: size.width, cover: true))
+                    .accessibilityHidden(true)
+            }
+        }
         .accessibilityHidden(!compact)
         .accessibilityLabel("Show artwork")
         .position(x: x, y: y)
@@ -364,7 +401,7 @@ struct NowPlayingView: View {
 
     private func title(large: Bool) -> some View {
         HStack(spacing: 16) {
-            SongName(style: large ? .large : .compact)
+            SongName(style: large ? .large : .compact, shared: strip)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let track = player.track {
                 let saved = library.has(track)
@@ -1224,9 +1261,26 @@ struct QueueView: View {
     @State private var top: CGFloat = 0
     /// Until the list is touched, everything is in its place.
     @State private var touched = false
+    @State private var lifted: Lifted?
     private static let song: CGFloat = 86
     private static let modes: CGFloat = 116
     private static let row: CGFloat = 57
+
+    /// A song on its way to another place in the queue.
+    private struct Lifted {
+        var entry: QueueEntry
+        var from: Int
+        var top: CGFloat
+        var moved: CGFloat = 0
+        var to: Int
+    }
+
+    /// What comes next, with the lifted song where it would land.
+    private var rows: [QueueEntry] {
+        var rows = player.upcoming
+        if let lifted, let i = rows.firstIndex(of: lifted.entry) { rows.insert(rows.remove(at: i), at: min(lifted.to, rows.count)) }
+        return rows
+    }
 
     var body: some View {
         GeometryReader { whole in
@@ -1252,8 +1306,39 @@ struct QueueView: View {
                 .frame(height: Self.modes, alignment: .top)
                 .offset(y: y)
                 .mask { Rectangle().frame(width: whole.size.width, height: whole.size.height).position(x: whole.size.width / 2, y: whole.size.height / 2) }
+            if let lifted {
+                row(lifted.entry, movable: true)
+                    .padding(.leading, 32)
+                    .scaleEffect(1.03)
+                    .offset(y: lifted.top + lifted.moved)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
         .coordinateSpace(.named("queue"))
+        .sensoryFeedback(.selection, trigger: lifted?.to)
+    }
+
+    // shortcut: the list doesn't scroll along at its edges, add it when someone moves songs far
+    private func lift(_ entry: QueueEntry, _ way: Handle.Way) {
+        switch way {
+        case .up(let top):
+            guard lifted == nil, let from = player.upcoming.firstIndex(of: entry) else { return }
+            lifted = Lifted(entry: entry, from: from, top: top, to: from)
+        case .moved(let y):
+            guard var now = lifted, now.entry == entry else { return }
+            now.moved = y
+            now.to = max(0, min(player.upcoming.count - 1, now.from + Int((y / Self.row).rounded())))
+            if now.to == lifted?.to { lifted = now } else { withAnimation(.spring(duration: 0.3, bounce: 0)) { lifted = now } }
+        case .down:
+            guard let now = lifted, now.entry == entry else { return }
+            withAnimation(.spring(duration: 0.25, bounce: 0)) {
+                lifted?.moved = CGFloat(now.to - now.from) * Self.row
+            } completion: {
+                if let from = player.upcoming.firstIndex(of: entry), from != now.to { player.move(from, to: now.to) }
+                lifted = nil
+            }
+        }
     }
 
     private func list(height: CGFloat) -> some View {
@@ -1271,9 +1356,8 @@ struct QueueView: View {
                     .id("now")
                     .accessibilityHidden(true)
                 Color.clear.frame(height: Self.modes).listRowInsets(EdgeInsets()).accessibilityHidden(true)
-                ForEach(player.upcoming) { row($0, movable: true) }
-                    .onMove { from, to in if let first = from.first { player.move(first, to: to) } }
-                    .onDelete { $0.map { player.upcoming[$0] }.forEach(player.remove) }
+                ForEach(rows) { row($0, movable: true).opacity($0.id == lifted?.entry.id ? 0 : 1) }
+                    .onDelete { $0.map { rows[$0] }.forEach(player.remove) }
             }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -1283,6 +1367,7 @@ struct QueueView: View {
         .environment(\.defaultMinListRowHeight, 1)
         .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .scrollDisabled(lifted != nil)
         // With few songs to come, the playing one could not reach the top.
         .contentMargins(.bottom, max(30, height - Self.song - Self.modes - CGFloat(player.upcoming.count) * Self.row), for: .scrollContent)
     }
@@ -1332,23 +1417,87 @@ struct QueueView: View {
     }
 
     private func row(_ entry: QueueEntry, movable: Bool = false) -> some View {
-        Button { player.jump(to: entry) } label: {
-            HStack(spacing: 12) {
-                Artwork(url: entry.track.thumbnail, size: 48, radius: 5)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(entry.track.title)
-                        if entry.track.explicit { ExplicitBadge() }
+        HStack(spacing: 0) {
+            Button { player.jump(to: entry) } label: {
+                HStack(spacing: 12) {
+                    Artwork(url: entry.track.thumbnail, size: 48, radius: 5)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(entry.track.title)
+                            if entry.track.explicit { ExplicitBadge() }
+                        }
+                        Text(entry.track.artistLine).font(.footnote).opacity(0.65)
                     }
-                    Text(entry.track.artistLine).font(.footnote).opacity(0.65)
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                .lineLimit(1)
-                Spacer(minLength: 0)
-                if movable { Image(systemName: "line.3.horizontal").opacity(0.5).accessibilityHidden(true) }
+                .frame(height: Self.row)
+                .contentShape(.rect)
             }
-            .frame(height: Self.row)
-            .contentShape(.rect)
+            if movable {
+                Handle { lift(entry, $0) }
+                    .accessibilityLabel("Move \(entry.track.title)")
+                    .accessibilityAction(named: "Move Up") { shift(entry, by: -1) }
+                    .accessibilityAction(named: "Move Down") { shift(entry, by: 1) }
+            }
         }
-        .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: 32))
+        // The handle reaches to the edge of the screen.
+        .listRowInsets(EdgeInsets(top: 0, leading: 32, bottom: 0, trailing: movable ? 0 : 32))
+    }
+
+    private func shift(_ entry: QueueEntry, by step: Int) {
+        if let i = player.upcoming.firstIndex(of: entry) { player.move(i, to: i + step) }
+    }
+
+    /// The three lines a song is dragged by.
+    private struct Handle: View {
+        enum Way {
+            /// Taken hold of, with the row's place in the queue.
+            case up(CGFloat)
+            case moved(CGFloat)
+            case down
+        }
+
+        var action: (Way) -> Void
+        @State private var top: CGFloat = 0
+
+        var body: some View {
+            Image(systemName: "line.3.horizontal")
+                .opacity(0.5)
+                .padding(.trailing, 32)
+                .frame(width: 76, height: QueueView.row, alignment: .trailing)
+                .contentShape(.rect)
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("queue")).minY } action: { top = $0 }
+                .gesture(Hold { action($0 ?? .up(top)) })
+                .accessibilityElement()
+                .accessibilityIdentifier("move-song")
+        }
+    }
+
+    /// Has the finger from the moment it lands, so the list doesn't scroll away with it.
+    private struct Hold: UIGestureRecognizerRepresentable {
+        /// Nil when the finger lands.
+        var action: (Handle.Way?) -> Void
+
+        final class Start: NSObject { var y: CGFloat = 0 }
+
+        func makeCoordinator(converter: CoordinateSpaceConverter) -> Start { Start() }
+
+        func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+            let hold = UILongPressGestureRecognizer()
+            hold.minimumPressDuration = 0
+            return hold
+        }
+
+        func handleUIGestureRecognizerAction(_ hold: UILongPressGestureRecognizer, context: Context) {
+            let y = hold.location(in: hold.view?.window).y
+            switch hold.state {
+            case .began:
+                context.coordinator.y = y
+                action(nil)
+            case .changed: action(.moved(y - context.coordinator.y))
+            default: action(.down)
+            }
+        }
     }
 }

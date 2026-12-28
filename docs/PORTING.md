@@ -1,4 +1,4 @@
-# Anora: how the BitChord web app maps to Rust
+# Anora: how the web app maps to Rust
 
 The web player (`web/app`, React 19 + Zustand + YouTube.js, ~41k lines) and its
 Electron shell (`web/desktop`) were ported to Anora, a native app on `gpui-kit`
@@ -96,7 +96,7 @@ equalizer, skip silence, local library scanning, playback speed with pitch kept 
   of a pixel (layout snaps every position to whole pixels), and every scrolling list eases a
   mouse wheel's notch over ~180 ms. `ANORA_FPS=1` logs the full-screen player's frame rate; `ANORA_DEV_PLAYER=1` opens it at start (`=pill` only starts playback); `ANORA_DEV_DATA=<folder>` keeps library, settings and downloads there instead; `ANORA_DEV_OFFLINE=<file>` acts offline while that file exists; `ANORA_SCROBBLE_DRY=1` logs scrobbles
   instead of sending them. Logs also go to `anora.log` (beside the exe for a dev build).
-- Listen Together: needs BitChord's relay server; the settings page says it is not available in this build.
+- Listen Together: needs a relay server.
 
 ## Not done yet
 

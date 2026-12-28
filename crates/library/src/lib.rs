@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use model::Track;
+use model::{ArtistPage, ArtistRef, BrowsePage, ItemKind, MusicItem, Shelf, ShelfLayout, Track};
 use providers::youtube::YouTube;
 use storage::LocalTrack;
 
@@ -80,6 +80,29 @@ pub fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Opti
         return None;
     }
     serde_json::from_str::<Track>(&v).ok().map(Some)
+}
+
+/// A song as YouTube Music has it, where its sound comes from. A Spotify song's
+/// match is remembered.
+pub fn on_youtube(yt: &YouTube, db: &storage::Database, track: &Track) -> Result<Track> {
+    if providers::youtube::is_video_id(&track.video_id) {
+        return Ok(track.clone());
+    }
+    let id = track.video_id.strip_prefix("spotify:");
+    let known = id.and_then(|id| remembered_match(db, id)).flatten();
+    let found = match known {
+        Some(song) => Some(song),
+        None => {
+            let found = providers::spotify::match_on_youtube(yt, &providers::spotify::SpotifyTrack::from_track(track))?;
+            if let Some(id) = id {
+                remember_match(db, id, found.as_ref());
+            }
+            found
+        }
+    };
+    let mut song = found.with_context(|| format!("“{}” isn't on YouTube Music", track.title))?;
+    song.thumbnail = song.thumbnail.or(track.thumbnail.clone());
+    Ok(song)
 }
 
 pub fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&Track>) {
@@ -283,12 +306,194 @@ mod local_match_tests {
     }
 }
 
+const NEW_MUSIC_TTL: i64 = 24 * 3600;
+
+/// The New page: this and last year's albums and singles by the artists the
+/// listener plays most, without what they have already heard. With nothing to
+/// go by yet, `general`: YouTube's own page.
+pub fn new_music(yt: &YouTube, db: &storage::Database, general: impl FnOnce() -> Result<BrowsePage>) -> Result<BrowsePage> {
+    const ARTISTS: usize = 16;
+    let played: Vec<Track> = db.history(3000)?.into_iter().map(|h| h.track).collect();
+    let artists = most_played(&played, ARTISTS);
+    if artists.is_empty() {
+        return general();
+    }
+    let pages = artist_pages(db, &artists, |id| yt.artist_landing(id))?;
+    let year = storage::wrapped::civil(storage::now_secs() / 86400).0;
+    let found = releases(&artists, &pages, year);
+    let (albums, singles): (Vec<_>, Vec<_>) = unheard(found, &played).into_iter().partition(|i| i.subtitle.starts_with("Album"));
+    let shelf = |title: &str, items: Vec<MusicItem>| Shelf { title: title.into(), strapline: None, layout: ShelfLayout::Square, items, see_all: None };
+    let shelves: Vec<Shelf> = [shelf("New Albums from Your Artists", albums), shelf("New Singles from Your Artists", singles)].into_iter().filter(|s| !s.items.is_empty()).collect();
+    if shelves.is_empty() {
+        return general();
+    }
+    Ok(BrowsePage { title: "New".into(), shelves, ..Default::default() })
+}
+
+/// Each artist's page, asked for once a day and only a few at a time: Google
+/// blocks connections that ask for much at once. When it does, no more are asked.
+fn artist_pages(db: &storage::Database, artists: &[ArtistRef], ask: impl Fn(&str) -> Result<ArtistPage> + Sync) -> Result<Vec<Option<ArtistPage>>> {
+    let key = |a: &ArtistRef| a.page_id().map(|id| format!("new-music:{id}"));
+    let mut pages: Vec<Option<ArtistPage>> = artists.iter().map(|a| serde_json::from_str(&db.cache_get(&key(a)?)?).ok()).collect();
+    let missing: Vec<usize> = (0..artists.len()).filter(|i| pages[*i].is_none()).collect();
+    for some in missing.chunks(4) {
+        let ask = &ask;
+        let asked: Vec<_> = std::thread::scope(|scope| {
+            let asked: Vec<_> = some.iter().map(|i| scope.spawn(move || artists[*i].page_id().and_then(|id| ask(&id).ok()))).collect();
+            asked.into_iter().map(|a| a.join().ok().flatten()).collect()
+        });
+        if asked.iter().all(Option::is_none) {
+            break;
+        }
+        for (i, page) in some.iter().zip(asked) {
+            if let (Some(key), Some(page)) = (key(&artists[*i]), &page) {
+                db.cache_put(&key, &serde_json::to_string(page)?, NEW_MUSIC_TTL)?;
+            }
+            pages[*i] = page;
+        }
+    }
+    Ok(pages)
+}
+
+/// The first-named artists of the songs, most played first. One play may be chance.
+fn most_played(played: &[Track], count: usize) -> Vec<ArtistRef> {
+    let mut plays: Vec<(ArtistRef, usize)> = Vec::new();
+    for artist in played.iter().filter_map(|t| t.artists.first()).filter(|a| !a.name.trim().is_empty()) {
+        match plays.iter_mut().find(|(a, _)| a.name.eq_ignore_ascii_case(&artist.name)) {
+            Some((a, n)) => {
+                *n += 1;
+                // A song from a file names its artist without a channel.
+                if a.id.is_none() {
+                    a.id = artist.id.clone();
+                }
+            }
+            None => plays.push((artist.clone(), 1)),
+        }
+    }
+    if plays.iter().any(|(_, n)| *n > 1) {
+        plays.retain(|(_, n)| *n > 1);
+    }
+    plays.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    plays.into_iter().take(count).map(|(a, _)| a).collect()
+}
+
+/// The pages' albums and singles of `year` and the year before: this year's
+/// first, the artists taking turns so one with many doesn't fill the page.
+fn releases(artists: &[ArtistRef], pages: &[Option<ArtistPage>], year: i32) -> Vec<MusicItem> {
+    let mut found: Vec<(i32, usize, usize, MusicItem)> = Vec::new();
+    for (place, (artist, page)) in artists.iter().zip(pages).enumerate() {
+        let mut turn = 0;
+        // Only their own: other shelves hold playlists and similar artists.
+        for item in page.iter().flat_map(|p| &p.shelves).flat_map(|s| &s.items).filter(|i| i.kind == ItemKind::Album) {
+            let Some(out) = year_in(&item.subtitle).map(|y| y as i32).filter(|y| *y >= year - 1) else { continue };
+            if found.iter().any(|(.., i)| i.id == item.id) {
+                continue;
+            }
+            let mut item = item.clone();
+            if item.artists.is_empty() {
+                item.artists = vec![artist.clone()];
+            }
+            let kind = item.subtitle.split(" • ").next().filter(|k| year_in(k).is_none()).unwrap_or("Album");
+            item.subtitle = format!("{kind} • {}", artist.name);
+            found.push((year - out, turn, place, item));
+            turn += 1;
+        }
+    }
+    found.sort_by_key(|(age, turn, place, _)| (*age, *turn, *place));
+    found.into_iter().map(|(.., item)| item).collect()
+}
+
+/// Without the releases a song was played from.
+fn unheard(found: Vec<MusicItem>, played: &[Track]) -> Vec<MusicItem> {
+    let fold = providers::youtube::fold_title;
+    let mut heard: HashSet<(String, String)> = HashSet::new();
+    for t in played {
+        for a in &t.artists {
+            heard.extend([Some(&t.title), t.album.as_ref().map(|a| &a.name)].into_iter().flatten().map(|name| (fold(&a.name), fold(name))));
+        }
+    }
+    found.into_iter().filter(|i| !i.artists.iter().any(|a| heard.contains(&(fold(&a.name), fold(&i.title))))).collect()
+}
+
+#[cfg(test)]
+mod new_music_tests {
+    use super::*;
+
+    #[test]
+    fn asks_for_an_artist_once_a_day_and_stops_when_refused() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let db = storage::Database::in_memory().unwrap();
+        let artists: Vec<_> = (0..12).map(|i| ArtistRef { name: format!("{i}"), id: Some(format!("UC{i}")) }).collect();
+        let asked = AtomicUsize::new(0);
+        let page = |id: &str| -> Result<ArtistPage> {
+            asked.fetch_add(1, Ordering::Relaxed);
+            Ok(ArtistPage { id: id.into(), name: String::new(), description: None, hero_image: None, audience: None, top_songs: Vec::new(), top_songs_see_all: None, shelves: Vec::new() })
+        };
+        assert!(artist_pages(&db, &artists[..4], page).unwrap().iter().all(Option::is_some));
+        // The four are remembered; the refusal of the next four spares the last.
+        let refused = AtomicUsize::new(0);
+        let pages = artist_pages(&db, &artists, |_| {
+            refused.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!("refused")
+        })
+        .unwrap();
+        assert_eq!(pages.iter().flatten().count(), 4);
+        assert_eq!((asked.into_inner(), refused.into_inner()), (4, 4));
+    }
+
+    #[test]
+    fn new_releases_of_played_artists_without_the_heard_ones() {
+        let artist = |name: &str| ArtistRef { name: name.into(), id: Some(format!("UC{name}")) };
+        let song = |title: &str, by: &str| Track { title: title.into(), artists: vec![artist(by)], ..serde_json::from_value(serde_json::json!({ "video_id": title, "title": title, "artists": [], "explicit": false })).unwrap() };
+        let played = [song("x", "B"), song("Heard", "A"), song("y", "A"), song("z", "B"), song("w", "A"), song("once", "C")];
+        let artists = most_played(&played, 5);
+        assert_eq!(artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+
+        let item = |title: &str, subtitle: &str| MusicItem { kind: ItemKind::Album, id: title.into(), title: title.into(), subtitle: subtitle.into(), ..Default::default() };
+        let page = |items: Vec<MusicItem>| {
+            Some(ArtistPage {
+                id: String::new(),
+                name: String::new(),
+                description: None,
+                hero_image: None,
+                audience: None,
+                top_songs: Vec::new(),
+                top_songs_see_all: None,
+                shelves: vec![Shelf { title: String::new(), strapline: None, layout: ShelfLayout::Square, items, see_all: None }],
+            })
+        };
+        let pages = [
+            page(vec![item("Heard", "Single • 2026"), item("A2", "Single • 2026"), item("Old", "Album • 2019"), item("Last", "Album • 2025")]),
+            page(vec![item("B1", "2026")]),
+        ];
+        let found = unheard(releases(&artists, &pages, 2026), &played);
+        assert_eq!(found.iter().map(|i| (i.title.as_str(), i.subtitle.as_str())).collect::<Vec<_>>(), [("B1", "Album • B"), ("A2", "Single • A"), ("Last", "Album • A")]);
+    }
+}
+
 #[cfg(test)]
 mod download_tests {
     #[test]
     fn year_from_album_subtitle() {
         assert_eq!(super::year_in("Album • 2016"), Some(2016));
         assert_eq!(super::year_in("EP • Frank Ocean • 12 songs"), None);
+    }
+}
+
+#[cfg(test)]
+mod match_tests {
+    use providers::spotify::SpotifyTrack;
+
+    #[test]
+    fn a_spotify_song_becomes_its_remembered_match() {
+        let db = storage::Database::in_memory().unwrap();
+        let wanted = SpotifyTrack { id: "1".into(), title: "T".into(), artists: vec!["A".into()], album: Some("B".into()), duration_sec: 100, explicit: true, image: Some("cover".into()) };
+        let pending = wanted.as_pending_track();
+        assert_eq!(SpotifyTrack::from_track(&pending), wanted);
+        let match_ = model::Track { video_id: "dQw4w9WgXcQ".into(), thumbnail: None, ..pending.clone() };
+        super::remember_match(&db, "1", Some(&match_));
+        let song = super::on_youtube(&providers::youtube::YouTube::default(), &db, &pending).unwrap();
+        assert_eq!((song.video_id.as_str(), song.thumbnail.as_deref()), ("dQw4w9WgXcQ", Some("cover")));
     }
 }
 

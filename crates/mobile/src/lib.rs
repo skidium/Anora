@@ -56,7 +56,7 @@ enum Command {
     Navidrome,
     NavidromeSearch { q: String },
     NavidromeConnect { server: String, user: String, password: String },
-    /// A `navidrome:cover:` picture as a file on the phone.
+    /// A `navidrome:cover:` or `shared:cover:` picture as a file on the phone.
     Cover { address: String },
     // The listener's songs
     Songs,
@@ -114,6 +114,8 @@ enum Command {
     ForgetDevice { id: String },
     /// Moves the music to a computer, or to this phone without an `id`.
     PlayOn { id: Option<String> },
+    /// The songs the connected computer shares.
+    Shared,
     /// The computer's volume, while it plays.
     Volume { #[allow(dead_code)] to: f32 },
 }
@@ -212,13 +214,13 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
             Value::Null
         }
         Command::Home => serde_json::to_value(yt.home()?)?,
-        Command::Explore => serde_json::to_value(yt.explore()?)?,
+        Command::Explore => serde_json::to_value(library::new_music(yt, core.songs.db()?.as_ref(), || yt.explore())?)?,
         Command::Moods => serde_json::to_value(yt.moods_and_genres()?)?,
         Command::Browse { id, params } => serde_json::to_value(yt.browse_page(&id, params.as_deref())?)?,
         Command::Navidrome => serde_json::to_value(navidrome::home()?)?,
         Command::NavidromeSearch { q } => serde_json::to_value(navidrome::search(&q)?)?,
         Command::NavidromeConnect { server, user, password } => core.accounts.navidrome_connect(&server, &user, &password)?,
-        Command::Cover { address } => json!(songs::cover(&address)?),
+        Command::Cover { address } => json!(core.cover(&address)?),
         Command::Album { id } if id.starts_with(navidrome::PREFIX) => serde_json::to_value(navidrome::album(&id)?)?,
         Command::Playlist { id } if id.starts_with(navidrome::PREFIX) => serde_json::to_value(navidrome::playlist(&id)?)?,
         Command::Artist { id } if id.starts_with(navidrome::PREFIX) => serde_json::to_value(navidrome::artist(&id)?)?,
@@ -311,6 +313,7 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
         Command::Pair { id } => core.pair(&id)?,
         Command::ForgetDevice { id } => core.forget_device(&id),
         Command::PlayOn { id } => core.play_on(id.as_deref())?,
+        Command::Shared => core.shared()?,
         Command::Volume { .. } => Value::Null,
     })
 }

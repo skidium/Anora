@@ -131,8 +131,8 @@ object Card {
 
     fun say(title: String, text: String) { open = { Body(title, text) { Capsule("OK", Modifier.fillMaxWidth()) { close() } } } }
 
-    fun ask(title: String, text: String, yes: String, run: () -> Unit) {
-        open = { Body(title, text) { Buttons(yes, true) { close(); run() } } }
+    fun ask(title: String, text: String, yes: String, no: String = "Cancel", run: () -> Unit) {
+        open = { Body(title, text) { Buttons(yes, true, no) { close(); run() } } }
     }
 
     fun type(title: String, fields: List<Pair<String, String>>, yes: String, run: (List<String>) -> Unit) {
@@ -155,8 +155,8 @@ object Card {
     }
 
     @Composable
-    private fun Buttons(yes: String, enabled: Boolean, run: () -> Unit) = Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp)) {
-        Capsule("Cancel", Modifier.weight(1f), plain = true) { close() }
+    private fun Buttons(yes: String, enabled: Boolean, no: String = "Cancel", run: () -> Unit) = Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(10.dp)) {
+        Capsule(no, Modifier.weight(1f), plain = true) { close() }
         Capsule(yes, Modifier.weight(1f), enabled = enabled, onTap = run)
     }
 }

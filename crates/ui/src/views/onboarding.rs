@@ -26,7 +26,16 @@ impl Anora {
     fn finish_onboarding(&mut self, cx: &mut Context<Self>) {
         self.onboarding = None;
         self.update_settings(cx, |s| s.onboarded = true);
+        self.invite_to_discord(cx);
         cx.notify();
+    }
+
+    /// Asks once, after the guide, to join Anora's Discord.
+    pub fn invite_to_discord(&mut self, cx: &mut Context<Self>) {
+        if !self.settings.invited && std::env::var_os("ANORA_SHOWCASE_NAME").is_none() {
+            self.update_settings(cx, |s| s.invited = true);
+            self.dialog = Some(super::dialogs::DialogRequest::Discord);
+        }
     }
 
     fn onboarding_go(&mut self, step: usize, cx: &mut Context<Self>) {
