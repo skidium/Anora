@@ -29,6 +29,16 @@
       },
       "versions": [
         {
+          "version": "1.11.0",
+          "buildVersion": "1",
+          "date": "2026-12-28T16:32:27Z",
+          "localizedDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.11.0",
+          "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.11.0/Anora-iOS-1.11.0.ipa",
+          "size": 8396014,
+          "sha256": "a61be82f2bb582736d6a124541f275186945575c2e40a6a263dade5927a892b3",
+          "minOSVersion": "26.0"
+        },
+        {
           "version": "1.10.1",
           "buildVersion": "1",
           "date": "2026-12-28T09:50:58Z",
@@ -39,11 +49,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "1.10.1",
-      "versionDate": "2026-12-28T09:50:58Z",
-      "versionDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.10.1",
-      "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.10.1/Anora-iOS-1.10.1.ipa",
-      "size": 8117320
+      "version": "1.11.0",
+      "versionDate": "2026-12-28T16:32:27Z",
+      "versionDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.11.0",
+      "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.11.0/Anora-iOS-1.11.0.ipa",
+      "size": 8396014
     }
   ],
   "news": []
