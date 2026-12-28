@@ -560,7 +560,6 @@ private struct Backdrop: View {
     var body: some View {
         Turning(image: image, still: still)
             .overlay(LinearGradient(colors: [.black.opacity(0.25), .black.opacity(0.6)], startPoint: .top, endPoint: .bottom))
-            .background(.black)
             .clipped()
             .accessibilityHidden(true)
             .task(id: url) {
@@ -588,6 +587,8 @@ private struct Backdrop: View {
         func makeUIView(context: Context) -> Plate {
             let plate = Plate()
             plate.isUserInteractionEnabled = false
+            // As a SwiftUI background it would reach under the status bar, and show black around the card's corners.
+            plate.backgroundColor = .black
             plate.picture.contentMode = .scaleAspectFill
             plate.picture.clipsToBounds = true
             plate.picture.image = image

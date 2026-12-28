@@ -18,11 +18,13 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+  # Siri's one-sentence requests need the iOS 27 tools.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   # One job: GitHub is often short of Macs, and a second one may never start.
   iphone:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -47,14 +49,16 @@ jobs:
       - name: Walk through the app
         # Filmed, since animations don't show in screenshots.
         run: |
-          xcrun simctl bootstatus "iPhone 17 Pro" -b
-          xcrun simctl io "iPhone 17 Pro" recordVideo --codec=h264 --force walk.mp4 &
+          phone=$(xcrun simctl list devices available | awk '/^-- /{on=/iOS 27.2/} on && /iPhone 18 Pro \(/' | grep -oE '[0-9A-F-]{36}' | head -1)
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl io "$phone" recordVideo --codec=h264 --force walk.mp4 &
           film=$!
           python3 .github/navidrome.py 2>/dev/null &
           server=$!
           passed=0
           xcodebuild test -project ios/Anora.xcodeproj -scheme Anora \
-            -destination "platform=iOS Simulator,name=iPhone 17 Pro" -resultBundlePath result.xcresult -quiet || passed=$?
+            -destination "platform=iOS Simulator,id=$phone" -resultBundlePath result.xcresult -quiet || passed=$?
           kill -INT $film; wait $film || true
           kill $server
           exit $passed
@@ -74,6 +78,6 @@ jobs:
         with: { name: screenshots, path: screenshots }
       - name: Sound output in the simulator
         run: |
-          xcrun simctl bootstatus "iPhone 17 Pro" -b
+          xcrun simctl bootstatus "$PHONE" -b
           cargo test --release -p mobile --lib --target aarch64-apple-ios-sim -- --ignored sound_output_runs
         env: { CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted }

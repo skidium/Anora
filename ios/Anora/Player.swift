@@ -157,6 +157,18 @@ final class Player {
 
     func toggleShuffle() { send(Command(cmd: "shuffle")) }
     func cycleRepeat() { send(Command(cmd: "repeat")) }
+    func setShuffle(_ on: Bool) { if state.shuffle != on { toggleShuffle() } }
+    /// "off", "all" or "one", which the button goes through in this order.
+    func setRepeat(_ mode: String) {
+        let order = ["off", "all", "one"]
+        guard let from = order.firstIndex(of: state.repeat), let to = order.firstIndex(of: mode) else { return }
+        for _ in 0..<((to - from + 3) % 3) { cycleRepeat() }
+    }
+    /// Forward, or back when below zero. Past the end is the next song.
+    func skip(_ seconds: Double) {
+        let to = position() + seconds
+        if duration > 0, to >= duration { next() } else { seek(to: max(0, to)) }
+    }
     func toggleAutoplay() { send(Command(cmd: "autoplay", on: !state.autoplay)) }
 
     private func edit(_ entry: QueueEntry, _ command: (Int) -> Command) {
@@ -166,6 +178,11 @@ final class Player {
     /// For commands that may start sound: iOS wants the audio session first.
     /// That can take a while, so it happens on the command's queue and not on the screen's thread.
     private func begin(_ command: Command, on queue: DispatchQueue = Core.player) {
+        // Siri and calls take the output away, and a new song would play into nothing.
+        if outputLost, state.device == nil {
+            outputLost = false
+            begin(Command(cmd: "reopen_output", play: playing))
+        }
         // The sound comes out of the computer.
         if state.device != nil { return send(command, on: queue) }
         send(command, on: queue) {
@@ -192,7 +209,7 @@ final class Player {
 
     // MARK: Following the Rust player
 
-    private func refresh() async {
+    func refresh() async {
         guard var new: PlayerState = try? await Core.call(Command(cmd: "state"), on: Core.player) else { return }
         if let track = new.track { new.track = library?.mobile.edited(track) ?? track }
         let old = state
@@ -214,6 +231,7 @@ final class Player {
         }
         if new.track != track { track = new.track }
         if new != old { state = new }
+        if new.shuffle != old.shuffle || new.repeat != old.repeat { showModes() }
         if let error = new.error, error != old.error { problem = error }
         if new.revision != old.revision, let list: QueueList = try? await Core.call(Command(cmd: "queue"), on: Core.player) {
             queue = list.entries
@@ -264,6 +282,13 @@ final class Player {
 
     /// The lock screen's star.
     func showStar() { MPRemoteCommandCenter.shared().likeCommand.isActive = track.map { library?.has($0) ?? false } ?? false }
+
+    /// What the system answers a shuffle or repeat request by.
+    private func showModes() {
+        let remote = MPRemoteCommandCenter.shared()
+        remote.changeShuffleModeCommand.currentShuffleType = state.shuffle ? .items : .off
+        remote.changeRepeatModeCommand.currentRepeatType = state.repeat == "one" ? .one : state.repeat == "all" ? .all : .off
+    }
 
     private func showNowPlaying() {
         showStar()
@@ -323,6 +348,13 @@ final class Player {
         on(remote.changePlaybackPositionCommand) { p, event in
             if let to = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime { p.seek(to: to) }
         }
+        // Not the skip-by-seconds commands: they take the place of the lock screen's next and back buttons.
+        on(remote.changeShuffleModeCommand) { p, event in
+            if let type = (event as? MPChangeShuffleModeCommandEvent)?.shuffleType { p.setShuffle(type != .off) }
+        }
+        on(remote.changeRepeatModeCommand) { p, event in
+            if let type = (event as? MPChangeRepeatModeCommandEvent)?.repeatType { p.setRepeat(type == .one ? "one" : type == .all ? "all" : "off") }
+        }
 
         let center = NotificationCenter.default
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
@@ -373,6 +405,7 @@ final class Player {
             outputLost = track != nil
             if playing, state.device == nil { pause() }
         } else if resume, track != nil, state.device == nil {
+            outputLost = true
             self.resume()
         }
     }

@@ -1,4 +1,4 @@
-# Build the unsigned .ipa on Intel, installing XcodeGen's universal release binary.
+# Build the unsigned .ipa, installing XcodeGen's universal release binary.
 name: iOS app file
 
 on:
@@ -17,10 +17,12 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+  # Siri's one-sentence requests need the iOS 27 tools.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   ipa:
-    runs-on: macos-26-intel
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4

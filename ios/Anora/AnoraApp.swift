@@ -1,9 +1,20 @@
 import SwiftUI
 
+/// One of each for the screens and for Siri, which can start the app without a screen.
+@MainActor
+enum Shared {
+    static let library = Library()
+    static let player: Player = {
+        let player = Player()
+        player.library = library
+        return player
+    }()
+}
+
 @main
 struct AnoraApp: App {
-    @State private var player = Player()
-    @State private var library = Library()
+    @State private var player = Shared.player
+    @State private var library = Shared.library
     @State private var router = Router()
 
     var body: some Scene {
@@ -15,7 +26,6 @@ struct AnoraApp: App {
                 .environment(router)
                 .tint(.accent)
                 .preferredColorScheme(library.mobile.choices.scheme)
-                .onAppear { player.library = library }
                 .task { await library.mobile.start() }
                 .onChange(of: library.mobile.choices.showLyrics) { player.reloadLyrics() }
                 .onChange(of: library.mobile.preferSyllables) { Task { await library.mobile.sendOptions() }; player.reloadLyrics() }
@@ -265,6 +275,7 @@ struct MiniRow: View {
     var inline = false
     /// Off while the big cover flies to its place.
     var cover = true
+    @Environment(\.colorScheme) private var scheme
     @Environment(Player.self) private var player
     @Environment(Router.self) private var router
 
@@ -285,8 +296,9 @@ struct MiniRow: View {
                 .buttonStyle(TransportStyle(side: 44, disc: 0))
             // Stays in its place beside Play and fades there as the bar gets short.
             SkipButton(name: "Next", size: 14, side: 44, disc: 0, action: player.next)
-                // The bar's glass draws a plain shape paler than the card's copy of it.
-                .foregroundStyle(Color.primary)
+                // The bar's glass draws a shape in the system's own colours paler than the symbol beside it.
+                .foregroundStyle(scheme == .dark ? Color.white : .black)
+                .compositingGroup()
                 .frame(width: 46, height: 44)
                 .animation(.easeOut(duration: 0.2)) { $0.opacity(inline ? 0 : 1) }
                 .frame(width: inline ? 0 : 46, alignment: .leading)

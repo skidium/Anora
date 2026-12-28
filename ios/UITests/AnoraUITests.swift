@@ -126,6 +126,35 @@ final class AnoraUITests: XCTestCase {
     }
 
     /// A misspelt icon is an empty space, and nothing else reports it.
+    /// The phrases reach the system: Apple's Shortcuts app lists them.
+    func testSiri() {
+        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
+        shortcuts.launch()
+        sleep(5)
+        for name in ["Continue", "Get Started"] where shortcuts.buttons[name].exists { shortcuts.buttons[name].tap(); sleep(2) }
+        let listed = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anora'")).firstMatch
+        if !listed.waitForExistence(timeout: 10), shortcuts.tabBars.buttons.count > 1 { shortcuts.tabBars.buttons.element(boundBy: 0).tap() }
+        let there = listed.waitForExistence(timeout: 10)
+        keep("12 Shortcuts")
+        XCTAssert(there, "The Shortcuts app doesn't list Anora")
+        // A simulator may have no Siri, so this only leaves a picture.
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = false
+        XCTExpectFailure("Siri may be missing here", options: options) {
+            XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Skip 10 seconds in Anora")
+            sleep(8)
+            keep("13 Siri")
+        }
+    }
+
+    /// The whole screen, also when another app is in front.
+    private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
     func testIcons() {
         for name in ["play.circle", "waveform.circle", "dot.radiowaves.left.and.right", "airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
                      "plus.circle.fill", "minus.circle.fill", "badge.plus.radiowaves.right", "music.microphone", "square.stack", "music.note.square.stack.fill",
