@@ -242,9 +242,15 @@ final class AnoraUITests: XCTestCase {
         element("mini-player").tap()
         XCTAssert(playing.waitForExistence(timeout: 5), "Now Playing didn't open again")
         sleep(1)
-        for skip in 0..<4 {
+        for skip in 0..<5 {
             let before = element("song-name").label
-            if skip < 3 { element("next-song").tap() } else { element("song-name").swipeLeft() }
+            switch skip {
+            case 0..<3: element("next-song").tap()
+            case 3: element("song-name").swipeLeft()
+            default:
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.35))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.35)))
+            }
             sleep(2)
             XCTAssertNotEqual(element("song-name").label, before, "Skip \(skip) didn't change the song")
             closeRefusal()
@@ -283,6 +289,14 @@ final class AnoraUITests: XCTestCase {
             sleep(1)
             shot("11 Queue, first song moved down")
             XCTAssertEqual(handles.element(boundBy: 2).label, moved, "Dragging a song in the queue didn't move it")
+        }
+        if handles.count > 0 {
+            let queue = element("queue")
+            queue.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: queue.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.75)), withVelocity: .slow, thenHoldForDuration: 0.2)
+            sleep(1)
+            shot("11 Queue, pulled a little")
+            XCTAssertLessThanOrEqual(app.staticTexts["Continue Playing"].firstMatch.frame.maxY, handles.element(boundBy: 0).frame.minY + 1, "The queue's heading lies over its songs")
         }
         element("queue").swipeDown()
         sleep(1)

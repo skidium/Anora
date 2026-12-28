@@ -88,7 +88,7 @@ struct PlayerCard: View {
                         .animation(folded ? nil : glassGone) { $0.opacity(folded ? 1 : 0) }
                 }
                 .contentShape(.rect)
-                .gesture(PullDown { pan in follow(pan, height: full.height) })
+                .gesture(CardPan { pan in follow(pan, height: full.height) })
                 .offset(x: folded ? mini.minX : 0)
                 .modifier(Falling(y: down ? mini.minY : pull, rest: mini.minY))
                 .opacity(gone ? 0 : 1)
@@ -153,11 +153,16 @@ private struct Falling: ViewModifier, Animatable {
     }
 }
 
-/// A finger moving down anywhere but on a control or a list.
-private struct PullDown: UIGestureRecognizerRepresentable {
+/// A finger moving down, or sideways, anywhere but on a control or a list.
+struct CardPan: UIGestureRecognizerRepresentable {
+    var sideways = false
     var moved: (UIPanGestureRecognizer) -> Void
 
     final class Judge: NSObject, UIGestureRecognizerDelegate {
+        let sideways: Bool
+
+        init(sideways: Bool) { self.sideways = sideways }
+
         func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             var view = touch.view
             while let here = view {
@@ -170,11 +175,11 @@ private struct PullDown: UIGestureRecognizerRepresentable {
         func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
             guard !Touch.busy, let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let speed = pan.velocity(in: pan.view)
-            return speed.y > abs(speed.x)
+            return sideways ? abs(speed.x) > abs(speed.y) : speed.y > abs(speed.x)
         }
     }
 
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Judge { Judge() }
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Judge { Judge(sideways: sideways) }
 
     func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
         let pan = UIPanGestureRecognizer()
@@ -376,7 +381,7 @@ struct NowPlayingView: View {
         .overlay {
             if !alone {
                 Color.clear.contentShape(.rect)
-                    .modifier(SwipesSongs(strip: strip, span: size.width, cover: true))
+                    .modifier(SwipesCover(strip: strip, span: size.width))
                     .accessibilityHidden(true)
             }
         }
@@ -1270,6 +1275,7 @@ struct QueueView: View {
     private struct Lifted {
         var entry: QueueEntry
         var from: Int
+        /// On the screen.
         var top: CGFloat
         var moved: CGFloat = 0
         var to: Int
@@ -1286,7 +1292,7 @@ struct QueueView: View {
         GeometryReader { whole in
             let y = max(0, top + Self.song)
             ScrollViewReader { scroll in
-                list(height: whole.size.height)
+                list(whole)
                     .mask {
                         VStack(spacing: 0) {
                             // Rows vanish under the modes once those stick to the top.
@@ -1309,13 +1315,14 @@ struct QueueView: View {
             if let lifted {
                 row(lifted.entry, movable: true)
                     .padding(.leading, 32)
+                    // Or the names beneath would show between its letters.
+                    .background(.regularMaterial)
                     .scaleEffect(1.03)
-                    .offset(y: lifted.top + lifted.moved)
+                    .offset(y: lifted.top - whole.frame(in: .global).minY + lifted.moved)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
         }
-        .coordinateSpace(.named("queue"))
         .sensoryFeedback(.selection, trigger: lifted?.to)
     }
 
@@ -1341,8 +1348,9 @@ struct QueueView: View {
         }
     }
 
-    private func list(height: CGFloat) -> some View {
-        List {
+    private func list(_ whole: GeometryProxy) -> some View {
+        let height = whole.size.height
+        return List {
             Group {
                 if !player.history.isEmpty {
                     Text("History").font(.headline).frame(maxWidth: .infinity, minHeight: 48, maxHeight: 48, alignment: .leading)
@@ -1351,7 +1359,8 @@ struct QueueView: View {
                 }
                 Color.clear.frame(height: Self.song)
                     .listRowInsets(EdgeInsets())
-                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("queue")).minY } action: { move(to: $0) }
+                    // A row of a list doesn't know the names of spaces around the list.
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { move(to: $0 - whole.frame(in: .global).minY) }
                     .onDisappear { move(to: top < height / 2 ? -500 : height + 500) }
                     .id("now")
                     .accessibilityHidden(true)
@@ -1452,7 +1461,7 @@ struct QueueView: View {
     /// The three lines a song is dragged by.
     private struct Handle: View {
         enum Way {
-            /// Taken hold of, with the row's place in the queue.
+            /// Taken hold of, with the row's place on the screen.
             case up(CGFloat)
             case moved(CGFloat)
             case down
@@ -1467,7 +1476,7 @@ struct QueueView: View {
                 .padding(.trailing, 32)
                 .frame(width: 76, height: QueueView.row, alignment: .trailing)
                 .contentShape(.rect)
-                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named("queue")).minY } action: { top = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { top = $0 }
                 .gesture(Hold { action($0 ?? .up(top)) })
                 .accessibilityElement()
                 .accessibilityIdentifier("move-song")

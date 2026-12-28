@@ -285,6 +285,8 @@ struct MiniRow: View {
                 .buttonStyle(TransportStyle(side: 44, disc: 0))
             // Stays in its place beside Play and fades there as the bar gets short.
             SkipButton(name: "Next", size: 14, side: 44, disc: 0, action: player.next)
+                // The bar's glass draws a plain shape paler than the card's copy of it.
+                .foregroundStyle(Color.primary)
                 .frame(width: 46, height: 44)
                 .animation(.easeOut(duration: 0.2)) { $0.opacity(inline ? 0 : 1) }
                 .frame(width: inline ? 0 : 46, alignment: .leading)

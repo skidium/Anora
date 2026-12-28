@@ -156,9 +156,9 @@ final class SongStrip {
         return player.position() > 10 ? nil : player.history.last
     }
 
-    func follow(_ drag: DragGesture.Value, span: CGFloat, cover: Bool, player: Player) {
-        let x = drag.translation.width
-        guard sent == nil, player.track != nil, dragging || abs(x) > abs(drag.translation.height) else { return }
+    func follow(_ moved: CGSize, span: CGFloat, cover: Bool, player: Player) {
+        let x = moved.width
+        guard sent == nil, player.track != nil, dragging || abs(x) > abs(moved.height) else { return }
         dragging = true
         let step = x < 0 ? 1 : -1
         guard let next = neighbour(player, forward: x < 0)?.track else {
@@ -182,17 +182,17 @@ final class SongStrip {
         }
     }
 
-    func release(_ drag: DragGesture.Value, span: CGFloat, cover: Bool, player: Player, still: Bool) {
+    /// `far` is where the finger would have come to rest, `speed` how fast it let go.
+    func release(at x: CGFloat, far: CGFloat, speed: CGFloat, span: CGFloat, cover: Bool, player: Player, still: Bool) {
         guard dragging else { return }
         dragging = false
-        let x = drag.translation.width, far = drag.predictedEndTranslation.width
         let forward = x < 0
         guard abs(far) > min(120, span / 2), (far < 0) == forward else { return settle(cover: cover, still: still) }
         if let next = neighbour(player, forward: forward) {
             sent = next.entryId
             // The cover has further to go, and goes on as fast as the finger let go of it.
             let left = max(1, span - abs(x))
-            let carry = Animation.interpolatingSpring(duration: 0.36, bounce: 0, initialVelocity: min(12, abs(drag.velocity.width) / left))
+            let carry = Animation.interpolatingSpring(duration: 0.36, bounce: 0, initialVelocity: min(12, abs(speed) / left))
             slide(to: next.track, by: forward ? 1 : -1, with: still ? nil : cover ? carry : Self.slide, cover: cover)
             waiting?.cancel()
             waiting = Task { @MainActor in
@@ -225,12 +225,33 @@ final class SongStrip {
     }
 }
 
+/// The cover dragged sideways. Leaves a pull downwards to the card, which a SwiftUI drag would keep from it.
+struct SwipesCover: ViewModifier {
+    var strip: SongStrip
+    /// From one song to its neighbour.
+    var span: CGFloat
+    @Environment(Player.self) private var player
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    func body(content: Content) -> some View {
+        content.gesture(CardPan(sideways: true) { pan in
+            let window = pan.view?.window
+            let moved = pan.translation(in: window), speed = pan.velocity(in: window).x
+            switch pan.state {
+            case .began: pan.setTranslation(.zero, in: window)
+            case .changed: strip.follow(CGSize(width: moved.x, height: 0), span: span, cover: true, player: player)
+            case .ended: strip.release(at: moved.x, far: moved.x + speed * 0.25, speed: speed, span: span, cover: true, player: player, still: still)
+            default: strip.dropped(cover: true, still: still)
+            }
+        })
+    }
+}
+
 /// Dragged sideways, the song gives way to the next or the last one.
 struct SwipesSongs: ViewModifier {
     var strip: SongStrip
     /// From one song to its neighbour.
     var span: CGFloat
-    var cover = false
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var still
     /// Also turns false when the system takes the touch away.
@@ -239,13 +260,13 @@ struct SwipesSongs: ViewModifier {
     func body(content: Content) -> some View {
         content
             .highPriorityGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global).updating($held) { _, state, _ in state = true }
-                .onChanged { strip.follow($0, span: span, cover: cover, player: player) }
-                .onEnded { strip.release($0, span: span, cover: cover, player: player, still: still) })
+                .onChanged { strip.follow($0.translation, span: span, cover: false, player: player) }
+                .onEnded { strip.release(at: $0.translation.width, far: $0.predictedEndTranslation.width, speed: $0.velocity.width, span: span, cover: false, player: player, still: still) })
             .onChange(of: held) {
                 guard !held else { return }
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(50))
-                    if !held { strip.dropped(cover: cover, still: still) }
+                    if !held { strip.dropped(cover: false, still: still) }
                 }
             }
     }
