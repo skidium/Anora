@@ -19,7 +19,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// BitChord's own Discord application (shared/…/DiscordApplication.kt).
+/// The web player's Discord application, until Anora has one of its own.
 pub const DISCORD_CLIENT_ID: &str = "1543679166967193620";
 /// The name the activity asks to be shown under.
 pub const APP_NAME: &str = "Anora";

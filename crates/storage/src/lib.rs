@@ -135,11 +135,11 @@ impl SettingsStore {
             }),
             Err(_) => Settings::default(),
         };
-        // The Discord button saved under the old name points at a repository that's gone.
+        // The Discord button saved under one of the app's old names.
         for b in &mut settings.discord.buttons {
-            if b.url == "https://github.com/skidium/Sonora" {
+            if ["https://github.com/skidium/Sonora", "https://bitchord.in"].contains(&b.url.trim_end_matches('/')) {
                 b.url = "https://github.com/skidium/Anora".into();
-                if b.label == "Get Sonora" {
+                if ["Get Sonora", "Get BitChord"].contains(&b.label.as_str()) {
                     b.label = "Get Anora".into();
                 }
             }

@@ -180,6 +180,10 @@ struct Hello {
     /// The computer: it won't talk to this phone.
     #[serde(default)]
     unknown: bool,
+    /// This connection only carries questions about shared songs, see [`Files`].
+    /// The computer repeats it, which one before 1.11.0 doesn't.
+    #[serde(default)]
+    files: bool,
 }
 
 fn ready(stream: &TcpStream) -> Result<()> {
@@ -215,12 +219,37 @@ impl std::error::Error for NotPaired {}
 /// Connects to a computer as one of `friends`, or asks it to `pair`, which
 /// waits until someone there has clicked.
 pub fn call(address: SocketAddr, me: &Me, friends: &[Friend], pair: bool) -> Result<(Sender, Receiver, Friend)> {
+    connect(address, me, friends, pair, false)
+}
+
+/// A connection of its own for the songs a computer shares, so that a large
+/// answer never holds up the controls.
+pub struct Files(Sender, Receiver);
+
+impl Files {
+    pub fn open(me: &Me, computer: &Friend) -> Result<Self> {
+        let address = computer.address.ok_or(NotPaired)?;
+        let (sender, receiver, _) = connect(address, me, std::slice::from_ref(computer), false, true)?;
+        Ok(Self(sender, receiver))
+    }
+
+    pub fn ask(&mut self, question: &Value) -> Result<Value> {
+        self.0.send(question)?;
+        self.1.receive().context("The computer stopped answering")
+    }
+}
+
+fn connect(address: SocketAddr, me: &Me, friends: &[Friend], pair: bool, files: bool) -> Result<(Sender, Receiver, Friend)> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).context("That computer doesn't answer")?;
     ready(&stream)?;
     let salt = new_id();
     let (own, shown) = if pair { half().map(|(own, shown)| (Some(own), Some(shown)))? } else { (None, None) };
-    write_frame(&mut stream, &serde_json::to_vec(&Hello { id: me.id.clone(), name: me.name.clone(), salt: salt.clone(), pair, half: shown.clone(), unknown: false })?)?;
+    write_frame(&mut stream, &serde_json::to_vec(&Hello { id: me.id.clone(), name: me.name.clone(), salt: salt.clone(), pair, half: shown.clone(), unknown: false, files })?)?;
     let host: Hello = serde_json::from_slice(&read_frame(&mut stream, 4096)?)?;
+    if files && !host.files && !host.unknown {
+        // It would take this for a new remote control and drop the real one.
+        bail!("Update Anora on that computer first");
+    }
     let key = match (own, shown) {
         (Some(own), Some(shown)) => {
             // Until 1.10.0 a code was typed instead.
@@ -314,6 +343,7 @@ pub struct Host {
     refused: Mutex<Option<Instant>>,
     stopped: AtomicBool,
     on: Box<dyn Fn(HostEvent) + Send + Sync>,
+    answers: Box<dyn Fn(&Value) -> Value + Send + Sync>,
 }
 
 fn at_home(address: SocketAddr) -> bool {
@@ -324,17 +354,18 @@ fn at_home(address: SocketAddr) -> bool {
 }
 
 impl Host {
-    pub fn start(me: Me, friends: Vec<Friend>, on: impl Fn(HostEvent) + Send + Sync + 'static) -> Result<Arc<Self>> {
-        Self::start_at(SocketAddr::from(([0, 0, 0, 0], PORT)), me, friends, on)
+    /// `answers` replies to what paired phones ask over [`Files`], on their own threads.
+    pub fn start(me: Me, friends: Vec<Friend>, on: impl Fn(HostEvent) + Send + Sync + 'static, answers: impl Fn(&Value) -> Value + Send + Sync + 'static) -> Result<Arc<Self>> {
+        Self::start_at(SocketAddr::from(([0, 0, 0, 0], PORT)), me, friends, on, answers)
     }
 
-    fn start_at(address: SocketAddr, me: Me, friends: Vec<Friend>, on: impl Fn(HostEvent) + Send + Sync + 'static) -> Result<Arc<Self>> {
+    fn start_at(address: SocketAddr, me: Me, friends: Vec<Friend>, on: impl Fn(HostEvent) + Send + Sync + 'static, answers: impl Fn(&Value) -> Value + Send + Sync + 'static) -> Result<Arc<Self>> {
         let listener = TcpListener::bind(address).context("Another Anora is already listening on this computer")?;
         let doorbell = UdpSocket::bind(address)?;
         listener.set_nonblocking(true)?;
         doorbell.set_read_timeout(Some(Duration::from_millis(500)))?;
         let host = Arc::new(Self {
-            me, friends: Mutex::new(friends), clients: Mutex::default(), asking: Mutex::default(), refused: Mutex::default(), stopped: AtomicBool::new(false), on: Box::new(on),
+            me, friends: Mutex::new(friends), clients: Mutex::default(), asking: Mutex::default(), refused: Mutex::default(), stopped: AtomicBool::new(false), on: Box::new(on), answers: Box::new(answers),
         });
         let bell = host.clone();
         thread::Builder::new().name("remote-doorbell".into()).spawn(move || {
@@ -365,8 +396,17 @@ impl Host {
     }
 
     fn welcome(&self, stream: TcpStream) {
-        let Ok((client, mut receiver)) = self.meet(stream) else { return };
+        let Ok((client, mut receiver, files)) = self.meet(stream) else { return };
         let id = client.phone.id.clone();
+        if files {
+            while let Ok(question) = receiver.read(4096) {
+                let friend = self.friends.lock().iter().any(|f| f.id == id);
+                if self.stopped.load(Ordering::Relaxed) || !friend || client.sender.send(&(self.answers)(&question)).is_err() {
+                    break;
+                }
+            }
+            return client.sender.close();
+        }
         {
             let mut clients = self.clients.lock();
             // The same phone again: its old connection is dead.
@@ -390,7 +430,7 @@ impl Host {
         }
     }
 
-    fn meet(&self, mut stream: TcpStream) -> Result<(Arc<Client>, Receiver)> {
+    fn meet(&self, mut stream: TcpStream) -> Result<(Arc<Client>, Receiver, bool)> {
         stream.set_nonblocking(false)?;
         ready(&stream)?;
         let hello: Hello = serde_json::from_slice(&read_frame(&mut stream, 4096)?)?;
@@ -404,7 +444,7 @@ impl Host {
             key = Some(key_of(&friend)?);
         }
         let salt = new_id();
-        write_frame(&mut stream, &serde_json::to_vec(&Hello { id: self.me.id.clone(), name: self.me.name.clone(), salt: salt.clone(), pair: false, half: shown, unknown: key.is_none() })?)?;
+        write_frame(&mut stream, &serde_json::to_vec(&Hello { id: self.me.id.clone(), name: self.me.name.clone(), salt: salt.clone(), pair: false, half: shown, unknown: key.is_none(), files: hello.files })?)?;
         let key = key.context("not paired")?;
         let (sender, mut receiver) = halves(stream, &key, false, [&hello.salt, &salt])?;
         // Nothing sealed is sent before the phone has shown it knows the key.
@@ -426,7 +466,7 @@ impl Host {
         } else {
             sender.send(&json!({ "hi": true }))?;
         }
-        Ok((Arc::new(Client { phone, sender }), receiver))
+        Ok((Arc::new(Client { phone, sender }), receiver, hello.files))
     }
 
     /// Waits for the yes or no of someone at the computer. One phone at a time.
@@ -505,7 +545,7 @@ mod tests {
     fn pairs_once_then_knows_the_phone() {
         let (tx, events) = mpsc::channel();
         let address = SocketAddr::from(([127, 0, 0, 1], PORT + 1));
-        let host = Host::start_at(address, me("pc"), Vec::new(), move |e| { let _ = tx.send(e); }).unwrap();
+        let host = Host::start_at(address, me("pc"), Vec::new(), move |e| { let _ = tx.send(e); }, |q| json!({ "echo": q })).unwrap();
         let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(knock([address].into_iter(), Duration::from_millis(400)), [Found { id: "pc-id".into(), name: "pc".into(), address }]);
 
@@ -530,12 +570,19 @@ mod tests {
         assert!(host.send("phone-id", &json!({ "n": 1 })));
         assert_eq!(receiver.receive().unwrap()["n"], 1);
 
+        // Questions about files go beside the controls, not instead of them.
+        let mut files = Files::open(&me("phone"), &friend).unwrap();
+        assert_eq!(files.ask(&json!({ "list": 1 })).unwrap()["echo"]["list"], 1);
+        assert!(host.send("phone-id", &json!({ "n": 2 })));
+        assert_eq!(receiver.receive().unwrap()["n"], 2);
+
         // Someone else with the phone's name but not its key.
         let fake = Friend { key: hex::encode([7; 32]), ..friend.clone() };
         assert!(call(address, &me("phone"), &[fake], false).is_err());
 
         host.forget("phone-id");
         assert!(receiver.receive().is_err());
+        assert!(files.ask(&json!({ "list": 1 })).is_err(), "a forgotten phone gets no more songs");
         assert!(call(address, &me("phone"), &[friend], false).is_err());
         host.stop();
     }
@@ -544,7 +591,7 @@ mod tests {
     fn a_refused_phone_is_not_asked_about_again_at_once() {
         let (tx, events) = mpsc::channel();
         let address = SocketAddr::from(([127, 0, 0, 1], PORT + 2));
-        let host = Host::start_at(address, me("pc"), Vec::new(), move |e| { let _ = tx.send(e); }).unwrap();
+        let host = Host::start_at(address, me("pc"), Vec::new(), move |e| { let _ = tx.send(e); }, |q| json!({ "echo": q })).unwrap();
         let phone = thread::spawn(move || call(address, &me("thief"), &[], true));
         events.recv_timeout(Duration::from_secs(5)).unwrap();
         host.answer(&me("thief"), false);

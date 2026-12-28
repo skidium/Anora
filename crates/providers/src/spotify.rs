@@ -46,6 +46,19 @@ pub struct SpotifyTrack {
 }
 
 impl SpotifyTrack {
+    /// Any song as one to look for on YouTube Music.
+    pub fn from_track(track: &Track) -> Self {
+        Self {
+            id: track.video_id.trim_start_matches("spotify:").into(),
+            title: track.title.clone(),
+            artists: track.artists.iter().map(|a| a.name.clone()).collect(),
+            album: track.album.as_ref().map(|a| a.name.clone()),
+            duration_sec: track.duration_sec.unwrap_or(0),
+            explicit: track.explicit,
+            image: track.thumbnail.clone(),
+        }
+    }
+
     /// The row as the page shows it before a YouTube match is known.
     pub fn as_pending_track(&self) -> Track {
         Track {

@@ -1,6 +1,6 @@
 //! Every setting the app keeps, in one serialisable tree. The web app scatters
-//! these over localStorage keys (`bitchord:player`, `bitchord:theme`,
-//! `bitchord:sleep-timer`, lyrics and Discord option stores); here they are
+//! these over localStorage keys (`player`, `theme`,
+//! `sleep-timer`, lyrics and Discord option stores); here they are
 //! one JSON file written by `storage::SettingsStore`.
 //!
 //! Defaults match the web app's. Every field has a serde default so a file
@@ -152,7 +152,7 @@ impl EqualizerSettings {
     }
 }
 
-/// The player's settings (web: `bitchord:player`), plus the native-only DSP options.
+/// The player's settings (web: `player`), plus the native-only DSP options.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlaybackSettings {
@@ -621,6 +621,8 @@ pub struct Settings {
     pub plugins: PluginsSettings,
     /// The first-run guide was finished or skipped.
     pub onboarded: bool,
+    /// The Discord invitation was shown.
+    pub invited: bool,
 }
 
 #[cfg(test)]

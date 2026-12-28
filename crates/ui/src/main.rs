@@ -12,6 +12,7 @@ mod motion;
 mod playback;
 mod remote;
 mod services;
+mod sharing;
 mod showcase;
 mod theme;
 mod autoscroll;

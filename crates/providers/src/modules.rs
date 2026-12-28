@@ -273,7 +273,7 @@ impl Module {
         let base = base_url(&entry.url)?;
         let manifest = parse_manifest(&http::get_json(&endpoint(&base, &["manifest.json"], &[])?, &[])?);
         if manifest.requires_auth {
-            bail!("{} needs BitChord addon auth, which this build doesn't include", manifest.display_name());
+            bail!("{} needs a sign-in that this build doesn't include", manifest.display_name());
         }
         Ok(Self { entry, base, manifest })
     }

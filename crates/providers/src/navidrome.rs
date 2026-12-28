@@ -53,7 +53,7 @@ impl Login {
 }
 
 fn unreachable() -> anyhow::Error {
-    anyhow!("Anora couldn't reach your Navidrome server. Check that it is on, and its address.")
+    anyhow!("Anora couldn't reach your Navidrome server. Check that it is on, and its address. On a Windows computer its firewall may be blocking other devices.")
 }
 
 fn body(mut answer: Value) -> Result<Value> {
@@ -364,7 +364,8 @@ pub fn stream(id: &str, dir: &Path) -> Result<(Source, String)> {
 }
 
 /// Keeps the few newest of the converted songs.
-fn forget_old(dir: &Path, new: &Path) {
+/// Keeps `new` and the five files before it.
+pub fn forget_old(dir: &Path, new: &Path) {
     let mut files: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.path() != new).filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
     files.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, old) in files.into_iter().skip(5) {

@@ -297,7 +297,6 @@ impl Anora {
                         SettingsSection::Extensions => "plug",
                         SettingsSection::Scrobbling => "audio-lines",
                         SettingsSection::Discord => "gamepad-2",
-                        SettingsSection::ListenTogether => "headphones",
                         SettingsSection::Wrapped => "sparkles",
                         SettingsSection::EditedSongs => "pencil",
                         SettingsSection::Desktop => "monitor",
@@ -404,7 +403,6 @@ impl Anora {
             SettingsSection::Extensions => self.settings_extensions(cx),
             SettingsSection::Scrobbling => self.settings_scrobbling(cx),
             SettingsSection::Discord => self.settings_discord(cx),
-            SettingsSection::ListenTogether => self.settings_listen_together(cx),
             SettingsSection::Wrapped => self.settings_wrapped(cx),
             SettingsSection::EditedSongs => self.settings_edited_songs(cx),
             SettingsSection::Desktop => self.settings_desktop(cx),
@@ -1054,6 +1052,11 @@ impl Anora {
             })
             .collect();
         vec![
+            group(self, "Anora's Discord", vec![
+                row(self, "Join the server", "Report bugs, ask for features and hear about new versions", pill_button("discord-server", None, "Join", true, self, |_, _, _| {
+                    let _ = crate::services::open_url(super::dialogs::DISCORD);
+                }, cx).into_any_element()),
+            ]),
             group(self, "Rich Presence", vec![
                 row(self, "Show what I'm listening to", "Through the Discord app on this computer. No Discord token is asked for or stored.", switch("discord-on", d.enabled, self, |a, on, cx| a.update_settings(cx, |s| s.discord.enabled = on), cx)),
                 row(self, "Status", &status, div().into_any_element()),
@@ -1126,15 +1129,6 @@ impl Anora {
             rows.push(row(self, "No edited songs", "Fix a song's title, artist or album from the player's … menu → Edit Song Info. Edits show in Anora and are what Last.fm and ListenBrainz get.", div().into_any_element()));
         }
         vec![group(self, "Edited Songs", rows)]
-    }
-
-    fn settings_listen_together(&mut self, _cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![group(self, "Listen Together", vec![row(
-            self,
-            "Not available in the desktop build",
-            "Listen Together needs a relay server, which Anora doesn't have yet.",
-            div().into_any_element(),
-        )])]
     }
 
     fn settings_desktop(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {

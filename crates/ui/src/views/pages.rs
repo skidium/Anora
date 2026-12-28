@@ -437,6 +437,10 @@ impl Anora {
                             .gap(px(10.0))
                             .when(section == Some(LibrarySection::Local), |d| {
                                 d.child(div().ty(ty::CALLOUT).text_color(p.secondary).child(self.scan_status.clone().unwrap_or_default()))
+                                    .when(!every.is_empty(), |d| {
+                                        let on = self.remote.sharing();
+                                        d.child(pill_button("share-local", Some("lucide-monitor-smartphone"), if on { "Stop Sharing" } else { "Start Sharing" }, on, self, |a, _, cx| a.toggle_sharing(cx), cx))
+                                    })
                                     .child(pill_button("local-add", Some("folder"), "Add Folder…", false, self, |a, _, cx| a.choose_library_folder(cx), cx))
                                     .child(pill_button("rescan", Some("refresh-cw"), "Rescan", false, self, |a, _, cx| a.scan_library(cx), cx))
                             })
@@ -708,7 +712,12 @@ impl Anora {
                 kind: model::ItemKind::SpotifyPlaylist,
                 id: l.id.clone(),
                 title: l.name.clone(),
-                subtitle: format!("{} · {} songs", l.owner, l.track_count),
+                // Spotify's list of playlists comes without their number of songs.
+                subtitle: match (l.owner.as_str(), l.track_count) {
+                    (owner, 0) => owner.into(),
+                    ("", n) => format!("{n} songs"),
+                    (owner, n) => format!("{owner} · {n} songs"),
+                },
                 thumbnail: l.image.clone(),
                 ..Default::default()
             })
