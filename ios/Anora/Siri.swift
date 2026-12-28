@@ -50,6 +50,19 @@ private enum Siri {
         return top?.kind == "video" ? found.songs.first ?? top : top ?? found.songs.first
     }
 
+    static func matches(_ query: String, kind: String) async throws -> [MusicItem] {
+        try await ready()
+        let best = try await find(query)
+        if let best, best.kind == kind { return [best] }
+        let found: SearchResults = try await Core.page(Command(cmd: "search", q: query))
+        switch kind {
+        case "album": return found.albums
+        case "artist": return found.artists
+        case "playlist": return found.playlists
+        default: return found.songs
+        }
+    }
+
     static func tracks(of item: MusicItem) async throws -> [Track] {
         if let track = item.track { return [track] }
         if let own = library.mobile.playlists.first(where: { $0.id.uuidString == item.id }) { return own.tracks }
@@ -271,7 +284,8 @@ struct ArtistEntity {
         name = item.title
     }
 
-    struct ArtistEntityQuery: EntityQuery {
+    struct ArtistEntityQuery: EntityStringQuery {
+        func entities(matching string: String) async throws -> [ArtistEntity] { try await Siri.matches(string, kind: "artist").map { ArtistEntity($0) } }
         func entities(for identifiers: [String]) async throws -> [ArtistEntity] { identifiers.compactMap { MusicItem(siriID: $0) }.map { ArtistEntity($0) } }
     }
 }
@@ -295,7 +309,8 @@ struct AlbumEntity {
         universalProductCode = nil
     }
 
-    struct AlbumEntityQuery: EntityQuery {
+    struct AlbumEntityQuery: EntityStringQuery {
+        func entities(matching string: String) async throws -> [AlbumEntity] { try await Siri.matches(string, kind: "album").map { AlbumEntity($0) } }
         func entities(for identifiers: [String]) async throws -> [AlbumEntity] { identifiers.compactMap { MusicItem(siriID: $0) }.map { AlbumEntity($0) } }
     }
 }
@@ -327,7 +342,8 @@ struct SongEntity {
         internationalStandardRecordingCode = nil
     }
 
-    struct SongEntityQuery: EntityQuery {
+    struct SongEntityQuery: EntityStringQuery {
+        func entities(matching string: String) async throws -> [SongEntity] { try await Siri.matches(string, kind: "song").map { SongEntity($0) } }
         func entities(for identifiers: [String]) async throws -> [SongEntity] { identifiers.compactMap { MusicItem(siriID: $0) }.map { SongEntity($0) } }
     }
 }
@@ -358,7 +374,8 @@ struct PlaylistEntity {
         curatedForMe = nil
     }
 
-    struct PlaylistEntityQuery: EntityQuery {
+    struct PlaylistEntityQuery: EntityStringQuery {
+        func entities(matching string: String) async throws -> [PlaylistEntity] { try await Siri.matches(string, kind: "playlist").map { PlaylistEntity($0) } }
         func entities(for identifiers: [String]) async throws -> [PlaylistEntity] { identifiers.compactMap { MusicItem(siriID: $0) }.map { PlaylistEntity($0) } }
     }
 }
@@ -371,7 +388,8 @@ struct WarmupResult {
     let id: String
     var displayRepresentation: DisplayRepresentation { "Queue" }
 
-    struct WarmupResultQuery: EntityQuery {
+    struct WarmupResultQuery: EntityStringQuery {
+        func entities(matching string: String) async throws -> [WarmupResult] { [] }
         func entities(for identifiers: [String]) async throws -> [WarmupResult] { [] }
     }
 }
