@@ -309,22 +309,20 @@ object Server : Finder("navidrome_search") {
 private fun ServerBody() {
     LaunchedEffect(Unit) { Accounts.load() }
     if (Accounts.all[Service.Navidrome]?.expired != false) return AccountBody(Service.Navidrome)
-    if (Server.text.isBlank()) return Loaded(Server.home) { shelves ->
+    // One list for both, so the search box keeps the keyboard when the first letter is typed.
+    Loaded(Server.home) { shelves ->
+        val results = Server.results
+        val error = Server.error
         DetailList {
             title("Navidrome")
             item("search") { ServerSearch() }
-            if (shelves.isEmpty()) item("none") { Empty("No Music", "Your server has no music yet.", Modifier.fillMaxWidth()) }
-            shelves(shelves)
+            if (Server.text.isBlank()) {
+                if (shelves.isEmpty()) item("none") { Empty("No Music", "Your server has no music yet.", Modifier.fillMaxWidth()) }
+                shelves(shelves)
+            } else if (error != null) item("error") { Empty("Can't Search", error, Modifier.fillMaxWidth()) }
+            else if (results == null) item("wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Spinner() } }
+            else found(Server, results)
         }
-    }
-    val results = Server.results
-    val error = Server.error
-    DetailList {
-        title("Navidrome")
-        item("search") { ServerSearch() }
-        if (error != null) item("error") { Empty("Can't Search", error, Modifier.fillMaxWidth()) }
-        else if (results == null) item("wait") { Box(Modifier.fillMaxWidth().padding(40.dp), Alignment.Center) { Spinner() } }
-        else found(Server, results)
     }
 }
 
