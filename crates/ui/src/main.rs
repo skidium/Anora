@@ -10,6 +10,7 @@ mod assets;
 mod mesh;
 mod motion;
 mod playback;
+mod remote;
 mod services;
 mod showcase;
 mod theme;

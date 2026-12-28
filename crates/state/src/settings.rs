@@ -590,6 +590,8 @@ pub struct DesktopSettings {
     /// Updates wait for a click instead of installing themselves (off by
     /// default: Anora updates itself between songs).
     pub manual_updates: bool,
+    /// Paired phones on this Wi-Fi can connect.
+    pub phone_control: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

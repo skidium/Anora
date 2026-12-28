@@ -170,6 +170,69 @@ const CHUNKED_PREFIX: &str = "bitchord-chunked:";
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Secrets;
 
+/// The iPhone's keychain, which `keyring` turns away.
+#[cfg(target_os = "ios")]
+mod keyring {
+    use security_framework::base::{Error, Result};
+    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+    pub struct Entry(String, String);
+
+    impl Entry {
+        pub fn new(service: &str, key: &str) -> Result<Self> {
+            Ok(Self(service.into(), key.into()))
+        }
+
+        pub fn get_password(&self) -> Result<String> {
+            // -26275 is errSecDecode.
+            String::from_utf8(get_generic_password(&self.0, &self.1)?).map_err(|_| Error::from_code(-26275))
+        }
+
+        pub fn set_password(&self, value: &str) -> Result<()> {
+            set_generic_password(&self.0, &self.1, value.as_bytes())
+        }
+
+        pub fn delete_credential(&self) -> Result<()> {
+            delete_generic_password(&self.0, &self.1)
+        }
+    }
+}
+
+/// Android's own store is Java's, so the app lends it (`crates/mobile`'s `android.rs`).
+#[cfg(target_os = "android")]
+pub mod keyring {
+    use std::sync::OnceLock;
+
+    pub type Result<T> = std::result::Result<T, String>;
+    /// Reads, or with `Some` saves; saving nothing deletes.
+    pub type Vault = fn(name: &str, value: Option<&str>) -> Result<String>;
+    pub static VAULT: OnceLock<Vault> = OnceLock::new();
+
+    pub struct Entry(String);
+
+    impl Entry {
+        pub fn new(service: &str, key: &str) -> Result<Self> {
+            Ok(Self(format!("{service}/{key}")))
+        }
+
+        pub fn get_password(&self) -> Result<String> {
+            self.ask(None)
+        }
+
+        pub fn set_password(&self, value: &str) -> Result<()> {
+            self.ask(Some(value)).map(drop)
+        }
+
+        pub fn delete_credential(&self) -> Result<()> {
+            self.ask(Some("")).map(drop)
+        }
+
+        fn ask(&self, value: Option<&str>) -> Result<String> {
+            VAULT.get().ok_or("the phone's secure storage isn't ready")?(&self.0, value)
+        }
+    }
+}
+
 impl Secrets {
     fn entry(key: &str) -> Result<keyring::Entry> {
         // A test copy keeps its own sign-ins, as it does its own files.
@@ -696,6 +759,21 @@ impl Database {
             params![id, track.video_id, serde_json::to_string(track)?, now_secs()],
         )?;
         Ok(true)
+    }
+
+    /// Its songs, in this order.
+    pub fn set_anora_playlist(&self, id: i64, tracks: &[model::Track]) -> Result<()> {
+        let mut conn = self.conn.lock();
+        let change = conn.transaction()?;
+        change.execute("DELETE FROM anora_playlist_tracks WHERE playlist_id = ?1", [id])?;
+        for track in tracks {
+            change.execute(
+                "INSERT INTO anora_playlist_tracks (playlist_id, video_id, track, added_at) VALUES (?1, ?2, ?3, ?4)",
+                params![id, track.video_id, serde_json::to_string(track)?, now_secs()],
+            )?;
+        }
+        change.commit()?;
+        Ok(())
     }
 
     pub fn remove_from_anora_playlist(&self, id: i64, video_id: &str) -> Result<()> {

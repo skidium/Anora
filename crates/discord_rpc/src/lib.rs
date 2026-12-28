@@ -118,6 +118,8 @@ impl Activity {
             .buttons
             .iter()
             .take(2)
+            // Songs from a file or the listener's own server have no page to open.
+            .filter(|b| !(b.url.contains("{video_id}") && track.video_id.contains(':')))
             .map(|b| Button { label: clip(&b.label, 32), url: fill(&b.url, track) })
             .filter(|b| b.url.starts_with("https://") || b.url.starts_with("http://"))
             .collect();

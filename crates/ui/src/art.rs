@@ -149,6 +149,8 @@ pub fn load(url: &str, max_px: u32) -> Option<Decoded> {
         std::fs::read(path).ok()?
     } else if std::path::Path::new(url).is_absolute() {
         std::fs::read(url).ok()?
+    } else if providers::navidrome::is_cover(url) {
+        providers::navidrome::cover(url).ok()?
     } else {
         providers::http::get_bytes(url, 16 << 20).ok()?
     };

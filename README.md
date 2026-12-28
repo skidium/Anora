@@ -62,6 +62,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Spotify playlists and liked songs**, matched to YouTube Music and played from there.
 - **Your own music**: add folders and Anora scans them. Rescanning updates every page at once.
 - **Age-restricted songs still play**: from another upload of the same song, your own file of it, or an extension that has it.
+- **Navidrome**: connect your own music server and play its albums, playlists and songs.
 - **Downloads** with the album's cover, year, track number and album artist embedded, queued three at a time.
 - **Artist pages** with full-bleed artwork, top songs, latest release and the bio. Pick where the photograph and colours come from: Apple Music, Spotify, YouTube Music, Deezer or Yandex Music.
 - **Anora playlists**: kept on your computer, with songs from YouTube Music, Spotify and your own files side by side. Any song can also go into a YouTube Music playlist, picked from a list you can search and sort A–Z.
@@ -89,6 +90,10 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 - **Then the whole page**, with a button to save your top songs as a playlist.
 - **In the sidebar from December 1**; Settings › Wrapped shows the year so far.
 
+#### Phones
+- **Anora for iPhone and Android**: both are in the [latest release](https://github.com/skidium/Anora/releases/latest).
+- **Control the computer from your phone** over Wi-Fi, and move the music from one to the other without losing your place. Off until you add a phone (devices button in the player).
+
 #### The app
 - **Full-screen player** with an animated backdrop drawn from the artwork.
 - **Album covers up close**: click a cover to bring it up large; it tilts toward the pointer.
@@ -114,7 +119,7 @@ Anora started as a native port of the [BitChord](https://bitchord.in) web app an
 
 **Windows**
 
-Get `Anora-Setup-1.9.1.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.10.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used BitChord's desktop build before, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -179,7 +184,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.9.1.exe`.
+You get `target\installer\Anora-Setup-1.10.0.exe`.
 
 ---
 

@@ -1,0 +1,13 @@
+[package]
+name = "library"
+description = "The listener's own songs: finding, scanning and downloading them, for the desktop and phone apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+model = { path = "../model" }
+providers = { path = "../providers" }
+serde_json = "1.0.157"
+storage = { path = "../storage" }

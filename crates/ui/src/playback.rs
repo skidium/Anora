@@ -12,6 +12,7 @@ use audio::{Event, Media, TrackSpec};
 use model::{AlbumRef, StreamStats, Track};
 use providers::http::{MAX_TRIES, connection_lost};
 use providers::modules::{ModuleEntry, ModuleTrack, Transport};
+use providers::navidrome;
 use providers::youtube::YouTube;
 use state::queue::{QueueEntry, Tier};
 use state::scrobble::ScrobbleEvent;
@@ -42,20 +43,34 @@ fn resolve(yt: &YouTube, db: &Database, modules: &[ModuleEntry], module: Option<
             return Ok(local_file(path, track.duration_sec));
         }
         // Moved or renamed since this list was loaded: the rescanned library's copy.
-        return match crate::services::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path).filter(|p| std::path::Path::new(p).exists()) {
+        return match library::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path).filter(|p| std::path::Path::new(p).exists()) {
             Some(p) => Ok(local_file(&p, track.duration_sec)),
             None => bail!("This file isn't there any more. Rescan your folders in Local Files."),
         };
     }
     // "Play my local files everywhere": the user's own file of this song.
     if local_everywhere && module.is_none() {
-        if let Some(path) = crate::services::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path) {
+        if let Some(path) = library::LocalIndex::new(db).find_track(track).and_then(|f| f.local_path) {
             log::info!("{} plays from your file of it", track.video_id);
             return Ok(local_file(&path, track.duration_sec));
         }
     }
     if let Some((entry, mt)) = module {
         return resolve_module(entry, &mt);
+    }
+    if track.video_id.starts_with(navidrome::PREFIX) {
+        let (source, codec) = navidrome::stream(&track.video_id, &storage::cache_dir().join("navidrome"))?;
+        let media = match source {
+            navidrome::Source::File(path) => Media::File(path),
+            navidrome::Source::Url(url) => Media::Http { url, length: None },
+        };
+        return Ok(Resolved {
+            media,
+            loudness_db: None,
+            duration: track.duration_sec.map(f64::from),
+            stats: StreamStats { codec: Some(codec), source: "Navidrome".into(), ..Default::default() },
+            song: None,
+        });
     }
     resolve_youtube(yt, db, modules, plugin, streamers, track, stream_retry)
 }
@@ -180,7 +195,7 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
                 return Ok(r);
             }
             // Age-restricted: the user's own file of it plays instead.
-            let local = crate::services::LocalIndex::new(db);
+            let local = library::LocalIndex::new(db);
             if let Some(path) = [playing, track].into_iter().find_map(|t| local.find_track(t)).and_then(|f| f.local_path) {
                 log::info!("{} is age-restricted; playing your file of it", playing.video_id);
                 let mut r = local_file(&path, playing.duration_sec);
@@ -386,7 +401,7 @@ impl Anora {
         if let Some(album) = entry.source_album() {
             return self.set_album(&entry, album, cx);
         }
-        if entry.track.local_path.is_some() {
+        if entry.track.local_path.is_some() || entry.track.video_id.starts_with(navidrome::PREFIX) {
             return;
         }
         let (yt, db, track) = (self.yt.clone(), self.db.clone(), entry.track.clone());
@@ -769,7 +784,7 @@ impl Anora {
     }
 
     /// Bookkeeping when a track becomes current.
-    fn on_track_started(&mut self, cx: &mut Context<Self>) {
+    pub fn on_track_started(&mut self, cx: &mut Context<Self>) {
         // The listener's edit of this song's info, before anything shows or scrobbles it.
         if let Some(edit) = self.player.current().and_then(|e| self.song_edit(&e.track.video_id)) {
             let i = self.player.index as usize;
@@ -790,6 +805,10 @@ impl Anora {
         if !track.video_id.starts_with("spotify:") {
             let _ = self.db.add_history(&track);
             self.pages.retain(|k, _| !k.starts_with("Wrapped"));
+        }
+        if track.video_id.starts_with(navidrome::PREFIX) && !self.private_session {
+            let id = track.video_id.clone();
+            self.bg(cx, move || navidrome::played(&id), |this, _, _| this.pages.retain(|k, _| !k.starts_with("Navidrome")));
         }
         self.start_scrobble(&entry.entry_id, &track, cx);
         if self.settings.lyrics.enabled {
@@ -1093,6 +1112,7 @@ impl Anora {
             }
         }
         self.poll_bridge(cx);
+        self.poll_remote(cx);
         self.poll_media_controls(cx);
         crate::views::hosts::meter::slow("bridge poll", t.elapsed());
         let Some(engine) = self.engine.clone() else { return };
