@@ -16,7 +16,8 @@ Anora › Settings › Account › **Show Folder** writes this folder out and op
 
 ## Pair
 
-It pairs by itself. While Anora is running, the extension asks it to pair
+It pairs by itself while Anora isn't signed in. (Already signed in? Choose
+**Pair Extension** in Anora first.) While Anora is running, the extension asks it to pair
 (on browser start, every minute while unpaired, or when you open the popup),
 and Anora asks you: choose **Allow**. A refused or unanswered ask waits ten
 minutes before asking again on its own; **Ask Anora to Pair** in the popup

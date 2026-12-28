@@ -14,7 +14,8 @@
 //!   answers with a random 256-bit key, kept in the OS keychain on this side,
 //!   that every session hand-off must carry as a bearer token:
 //!   - the extension asks (`/pair/request`) and the user allows it in the app,
-//!     which asks every time; a refusal holds further asks off for ten minutes;
+//!     which asks every time; a refusal holds further asks off for ten minutes,
+//!     and someone already signed in is only asked after Pair Extension;
 //!   - or the user types the six-digit code the app shows for five minutes
 //!     (five wrong tries end it).
 //!
@@ -107,11 +108,11 @@ pub struct Bridge {
 impl Bridge {
     /// Starts listening on 127.0.0.1:[`PORT`].
     pub fn start() -> Result<Self> {
-        Self::start_on(PORT)
+        Self::start_on(PORT, signed_in)
     }
 
     /// Starts listening on 127.0.0.1:`port` (0 picks a free one).
-    pub fn start_on(port: u16) -> Result<Self> {
+    fn start_on(port: u16, signed_in: fn() -> bool) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", port)).with_context(|| format!("port {port} is busy"))?;
         let port = listener.local_addr()?.port();
         let pairing = Arc::new(Mutex::new(Pairing::default()));
@@ -122,7 +123,7 @@ impl Bridge {
                 let shared = shared.clone();
                 let tx = tx.clone();
                 std::thread::spawn(move || {
-                    if let Err(e) = serve(stream, &shared, &tx) {
+                    if let Err(e) = serve(stream, &shared, &tx, signed_in) {
                         log::debug!("bridge: {e:#}");
                     }
                 });
@@ -185,6 +186,10 @@ impl Bridge {
     pub fn try_recv(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
+}
+
+fn signed_in() -> bool {
+    !matches!(crate::google::session(), crate::google::Session::Guest) || crate::spotify_web::signed_in()
 }
 
 pub fn paired() -> bool {
@@ -293,7 +298,7 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) -> Result<()> {
+fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>, signed_in: fn() -> bool) -> Result<()> {
     let req = read_request(&mut stream)?;
     let origin_ok = req.origin.as_deref().is_none_or(|o| EXTENSION_ORIGINS.iter().any(|p| o.starts_with(p)));
     let host_ok = req.host.as_deref().is_some_and(|h| {
@@ -341,6 +346,11 @@ fn serve(mut stream: TcpStream, pairing: &Mutex<Pairing>, tx: &Sender<Event>) ->
             let mut p = pairing.lock().unwrap();
             if p.refused_at.is_some_and(|at| at.elapsed() < REFUSED_HOLD) {
                 return respond(&mut stream, 403, &json!({ "state": "refused", "error": "Pairing was turned down in Anora. Try again in a few minutes, or use the code." }));
+            }
+            // The extension asks by itself again and again: only bother someone who still has to
+            // sign in, or who chose Pair Extension.
+            if signed_in() && p.code.as_ref().is_none_or(|(_, at)| at.elapsed() >= PAIRING_TTL) {
+                return respond(&mut stream, 403, &json!({ "state": "refused", "error": "Anora is already signed in. To use this browser's accounts, choose Pair Extension in Anora › Settings › Account first." }));
             }
             let live = p.request.as_ref().filter(|r| r.state == RequestState::Waiting && r.at.elapsed() < REQUEST_TTL).map(|r| r.id.clone());
             let id = match live {
@@ -481,7 +491,7 @@ mod tests {
 
     #[test]
     fn refuses_pages_and_wrong_codes() {
-        let bridge = Bridge::start_on(0).unwrap();
+        let bridge = Bridge::start_on(0, || false).unwrap();
         let send = |raw: &str| send(bridge.port(), raw);
         // A web page is turned away, and so is a rebound host name.
         let r = send("GET /hello HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n");
@@ -508,7 +518,7 @@ mod tests {
 
     #[test]
     fn an_ask_is_paired_only_once_allowed() {
-        let bridge = Bridge::start_on(0).unwrap();
+        let bridge = Bridge::start_on(0, || false).unwrap();
         let send = |raw: &str| send(bridge.port(), raw);
         let body = r#"{"browser":"Chrome"}"#;
         let ask = format!("POST /pair/request HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://abc\r\nContent-Length: {}\r\n\r\n{body}", body.len());
@@ -526,6 +536,17 @@ mod tests {
         bridge.refuse_request();
         assert!(send(&look).contains("\"state\":\"refused\""));
         assert!(send(&ask).starts_with("HTTP/1.1 403"));
+    }
+
+    #[test]
+    fn someone_signed_in_is_only_asked_after_choosing_to_pair() {
+        let bridge = Bridge::start_on(0, || true).unwrap();
+        let ask = "POST /pair/request HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: chrome-extension://abc\r\nContent-Length: 2\r\n\r\n{}";
+        assert!(send(bridge.port(), ask).starts_with("HTTP/1.1 403"));
+        assert_eq!(bridge.try_recv(), None);
+        bridge.begin_pairing();
+        assert!(send(bridge.port(), ask).starts_with("HTTP/1.1 202"));
+        assert!(bridge.pair_request().is_some());
     }
 
     #[test]

@@ -19,11 +19,10 @@ struct DevicesView: View {
     @State private var looked = false
     /// The one the music is moving to; empty for this phone.
     @State private var moving: String?
-    @State private var pairing = false
-    /// The one to pair with; typed by hand if there is none.
-    @State private var partner: Device?
+    /// The one that has to allow this iPhone first: its id, or its address.
+    @State private var asking: String?
+    @State private var typing = false
     @State private var address = ""
-    @State private var code = ""
     @State private var problem: String?
 
     private var here: Bool { player.state.device == nil }
@@ -46,14 +45,14 @@ struct DevicesView: View {
                 Section {
                     ForEach(devices) { device in
                         Button { choose(device) } label: {
-                            row(device.name, about(device), "desktopcomputer", on: device.active, busy: moving == device.id)
+                            row(device.name, about(device), "desktopcomputer", on: device.active, busy: moving == device.id || asking == device.id)
                         }
                         .swipeActions {
                             if device.paired { Button("Forget", role: .destructive) { forget(device) } }
                         }
                     }
                     if looked, !devices.contains(where: \.near) {
-                        Button("Enter an Address") { pair(nil) }
+                        Button("Enter an Address") { typing = true }
                     }
                 } header: {
                     HStack {
@@ -61,7 +60,7 @@ struct DevicesView: View {
                         if !looked { ProgressView() }
                     }
                 } footer: {
-                    Text("To add a computer, click the devices button in Anora's player on it, then Add a Phone. Both need the same Wi-Fi.")
+                    Text(asking != nil ? "Click Allow in Anora on the computer." : "To add a computer, click the devices button in Anora's player on it, then Add a Phone. Both need the same Wi-Fi.")
                 }
             }
             .navigationTitle("Play On")
@@ -78,11 +77,11 @@ struct DevicesView: View {
                 try? await Task.sleep(for: .seconds(3))
             }
         }
-        .alert(partner.map { "Connect to \($0.name)" } ?? "Connect to a Computer", isPresented: $pairing) {
-            if partner == nil { TextField("Address, like 192.168.1.20", text: $address).keyboardType(.decimalPad) }
-            TextField("Code from the computer", text: $code).textInputAutocapitalization(.characters).autocorrectionDisabled()
+        .alert("Connect to a Computer", isPresented: $typing) {
+            TextField("Address, like 192.168.1.20", text: $address).keyboardType(.decimalPad)
             Button("Cancel", role: .cancel) {}
-            Button("Connect", action: connect)
+            // Some keyboards write a comma where the dot goes.
+            Button("Connect") { pair(address.replacingOccurrences(of: ",", with: ".")) }
         }
         .alert("Anora", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {
             Button("OK") {}
@@ -110,6 +109,7 @@ struct DevicesView: View {
     }
 
     private func about(_ device: Device) -> String? {
+        if device.id == asking { return "Click Allow on this computer" }
         if !device.paired { return "Tap to connect" }
         if !device.near { return "Not found. Open Anora on it" }
         return device.playing.map { "Playing \($0)" }
@@ -121,7 +121,7 @@ struct DevicesView: View {
     }
 
     private func choose(_ device: Device) {
-        if !device.paired { pair(device) } else if !device.active { move(device.id) }
+        if !device.paired { pair(device.id) } else if !device.active { move(device.id) }
     }
 
     private func move(_ id: String?) {
@@ -134,18 +134,13 @@ struct DevicesView: View {
         }
     }
 
-    private func pair(_ device: Device?) {
-        partner = device
-        code = ""
-        pairing = true
-    }
-
-    private func connect() {
-        // Some keyboards write a comma where the dot goes.
-        let id = partner?.id ?? address.replacingOccurrences(of: ",", with: ".")
+    private func pair(_ id: String) {
+        guard asking == nil else { return }
+        asking = id
         Task {
-            do { let _: Nothing? = try await Core.call(Command(cmd: "pair", id: id, code: code)) } catch { problem = error.localizedDescription }
+            do { let _: Nothing? = try await Core.call(Command(cmd: "pair", id: id)) } catch { problem = error.localizedDescription }
             await load(look: false)
+            asking = nil
         }
     }
 

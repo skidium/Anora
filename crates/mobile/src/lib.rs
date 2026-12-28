@@ -110,7 +110,7 @@ enum Command {
     RemoteAwake { on: bool, name: String },
     /// The computers known and, with `look`, those found right now.
     Devices { look: bool },
-    Pair { id: String, code: String },
+    Pair { id: String },
     ForgetDevice { id: String },
     /// Moves the music to a computer, or to this phone without an `id`.
     PlayOn { id: Option<String> },
@@ -308,7 +308,7 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
         Command::Queue => core.queue(),
         Command::RemoteAwake { on, name } => core.remote_awake(on, &name)?,
         Command::Devices { look } => core.devices(look),
-        Command::Pair { id, code } => core.pair(&id, &code)?,
+        Command::Pair { id } => core.pair(&id)?,
         Command::ForgetDevice { id } => core.forget_device(&id),
         Command::PlayOn { id } => core.play_on(id.as_deref())?,
         Command::Volume { .. } => Value::Null,

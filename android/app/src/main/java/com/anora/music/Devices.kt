@@ -29,6 +29,9 @@ object Devices {
     /** The one the music is moving to; empty for this phone. */
     private var moving by mutableStateOf<String?>(null)
 
+    /** The one that has to allow this phone first. */
+    private var asking by mutableStateOf<String?>(null)
+
     fun open() { Card.open = { Sheet() } }
 
     private suspend fun load(look: Boolean) {
@@ -51,13 +54,14 @@ object Devices {
         }
     }
 
-    private fun pair(id: String?, name: String) {
-        val address = if (id == null) listOf("Address, like 192.168.1.20" to "") else emptyList()
-        Card.type(name, address + ("Code from the computer" to ""), "Connect") { typed ->
-            app.launch {
-                runCatching { Core.call("pair", "id" to (id ?: typed[0]), "code" to typed.last()) }
-                    .onSuccess { open() }.onFailure { Player.problem = it.message }
-            }
+    /** The computer asks whether to let this phone in; [id] is one in the list, or its address. */
+    private fun pair(id: String) {
+        if (asking != null) return
+        asking = id
+        app.launch {
+            runCatching { Core.call("pair", "id" to id) }.onFailure { Card.close(); Player.problem = it.message }
+            load(false)
+            asking = null
         }
     }
 
@@ -80,23 +84,26 @@ object Devices {
                 if (here) Row("Speakers and Headphones", arrow = true, onTap = { Card.close(); chooseOutput(context) })
                 for (device in list) {
                     val about = when {
+                        device.id == asking -> "Click Allow on this computer"
                         !device.paired -> "Tap to connect"
                         !device.near -> "Not found. Open Anora on it"
                         device.playing != null -> "Playing ${device.playing}"
                         else -> null
                     }
-                    Row(device.name, about, icon = "lucide-monitor", onTap = { if (!device.paired) pair(device.id, "Connect to ${device.name}") else if (!device.active) move(device.id) }) {
-                        Mark(device.active, moving == device.id)
+                    Row(device.name, about, icon = "lucide-monitor", onTap = { if (!device.paired) pair(device.id) else if (!device.active) move(device.id) }) {
+                        Mark(device.active, moving == device.id || asking == device.id)
                         if (device.paired && !device.active) Box(Modifier.tap(label = "Forget ${device.name}") {
-                            Card.ask("Forget ${device.name}?", "To control it again, you need a new code from it.", "Forget") { app.launch { runCatching { Core.call("forget_device", "id" to device.id) }; load(false); open() } }
+                            Card.ask("Forget ${device.name}?", "To control it again, you need to allow it there again.", "Forget") { app.launch { runCatching { Core.call("forget_device", "id" to device.id) }; load(false); open() } }
                         }.padding(4.dp)) { Icon("lucide-x", 17.dp, Ink.tertiary) }
                     }
                 }
                 Text(
-                    if (looking) "Looking for computers…" else "To add a computer, click the devices button in Anora's player on it, then Add a Phone. Both need the same Wi-Fi.",
+                    if (asking != null && list.none { it.id == asking }) "Click Allow in Anora on the computer." else if (looking) "Looking for computers…" else "To add a computer, click the devices button in Anora's player on it, then Add a Phone. Both need the same Wi-Fi.",
                     13, Modifier.padding(16.dp, 8.dp), color = Ink.secondary, lines = 5,
                 )
-                if (list.none { it.near }) Row("Enter an Address", arrow = true, onTap = { pair(null, "Connect to a Computer") })
+                if (list.none { it.near }) Row("Enter an Address", arrow = true, onTap = {
+                    Card.type("Connect to a Computer", listOf("Address, like 192.168.1.20" to ""), "Connect") { open(); pair(it[0]) }
+                })
             }
         }
     }

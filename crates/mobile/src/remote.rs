@@ -227,13 +227,13 @@ impl Core {
             (s.me.clone()?, friends)
         };
         // Where each was last time, then wherever they are now.
-        let known = friends.iter().filter_map(|f| f.address).find_map(|a| remote::call(a, &me, &friends, None).ok());
+        let known = friends.iter().filter_map(|f| f.address).find_map(|a| remote::call(a, &me, &friends, false).ok());
         let (sender, receiver, friend) = known.or_else(|| {
             let found = remote::find(Duration::from_millis(1200));
             let mut link = None;
             for friend in &friends {
                 let Some(at) = found.iter().find(|f| f.id == friend.id) else { continue };
-                match remote::call(at.address, &me, &friends, None) {
+                match remote::call(at.address, &me, &friends, false) {
                     Ok(l) => { link = Some(l); break }
                     Err(e) if e.is::<remote::NotPaired>() => self.remote.0.lock().refused.push(friend.id.clone()),
                     Err(e) => log::info!("{} can't be reached: {e:#}", friend.name),
@@ -357,8 +357,9 @@ impl Core {
         json!(list)
     }
 
-    /// `id` is a computer in the list, or its address typed by hand.
-    pub fn pair(self: &Arc<Self>, id: &str, code: &str) -> Result<Value> {
+    /// Waits until someone has clicked Allow on the computer. `id` is one in the
+    /// list, or its address typed by hand.
+    pub fn pair(self: &Arc<Self>, id: &str) -> Result<Value> {
         let (me, address) = {
             let s = self.remote.0.lock();
             let address = s.found.iter().find(|f| f.id == id).map(|f| f.address)
@@ -366,7 +367,7 @@ impl Core {
                 .or_else(|| Some(SocketAddr::new(id.trim().parse().ok()?, remote::PORT)));
             (s.me.clone().context("not ready yet")?, address.context("That computer isn't on this Wi-Fi any more")?)
         };
-        let (sender, _, friend) = remote::call(address, &me, &[], Some(code))?;
+        let (sender, _, friend) = remote::call(address, &me, &[], true)?;
         // The usual connection takes over from here.
         sender.close();
         let mut s = self.remote.0.lock();

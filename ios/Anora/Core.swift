@@ -36,7 +36,6 @@ struct Command: Encodable {
     var user: String?
     var password: String?
     var address: String?
-    var code: String?
     var look: Bool?
 }
 

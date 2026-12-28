@@ -1,12 +1,12 @@
 //! A phone and a computer on the same Wi-Fi. The computer is the [`Host`]; the
 //! phone looks for it with [`find`] and talks to it over [`call`]. They pair
-//! once with a code shown on the computer and keep a key made then, which every
-//! later message is sealed with.
+//! once, when the computer's owner allows it, and keep a key made then, which
+//! every later message is sealed with.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -15,6 +15,8 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{Context, Result, anyhow, bail};
 use hmac::{Hmac, Mac};
 use parking_lot::Mutex;
+use ring::agreement::{EphemeralPrivateKey, UnparsedPublicKey, X25519, agree_ephemeral};
+use ring::rand::SystemRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -25,7 +27,10 @@ const SILENCE: Duration = Duration::from_secs(8);
 const KNOCK: &[u8] = b"anora?";
 /// A long queue, with room to spare.
 const MAX_MESSAGE: usize = 32 << 20;
-const MAX_GUESSES: u32 = 5;
+/// How long a phone waits for the click on the computer.
+const PATIENCE: Duration = Duration::from_secs(120);
+/// After a no, nobody is asked about for a while, so a phone can't keep nagging.
+const REST: Duration = Duration::from_secs(20);
 
 type Key = [u8; 32];
 
@@ -64,17 +69,24 @@ pub fn new_id() -> String {
     hex::encode(random::<16>())
 }
 
-/// Eight letters and digits that can't be mistaken for each other.
-fn new_code() -> String {
-    const LETTERS: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    random::<8>().iter().map(|b| LETTERS[*b as usize % 32] as char).collect()
+/// The key two devices agree on from what they show each other: whoever only
+/// listens to the Wi-Fi can't work it out.
+/// shortcut: someone who takes over the connection while two devices pair isn't
+/// noticed; show both the same short number if more than music depends on it.
+fn agree(own: EphemeralPrivateKey, theirs: &str, host: &str, phone: &str) -> Result<Key> {
+    let theirs = UnparsedPublicKey::new(&X25519, hex::decode(theirs)?);
+    agree_ephemeral(own, &theirs, |shared| {
+        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(shared).expect("any length works");
+        mac.update(format!("anora pair {host} {phone}").as_bytes());
+        mac.finalize().into_bytes().into()
+    }).map_err(|_| anyhow!("no key in common"))
 }
 
-/// shortcut: someone recording the Wi-Fi while two devices pair could try codes
-/// offline, which the slow hash makes costly; use a PAKE if more than music depends on it.
-fn code_key(code: &str, host: &str) -> Key {
-    let code: String = code.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
-    pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(code.as_bytes(), host.as_bytes(), 200_000)
+/// A half of the key to come, and what the other device is shown of it.
+fn half() -> Result<(EphemeralPrivateKey, String)> {
+    let own = EphemeralPrivateKey::generate(&X25519, &SystemRandom::new()).map_err(|_| anyhow!("no random numbers"))?;
+    let shown = hex::encode(own.compute_public_key().map_err(|_| anyhow!("no key"))?);
+    Ok((own, shown))
 }
 
 /// One direction of one connection.
@@ -159,9 +171,12 @@ struct Hello {
     id: String,
     name: String,
     salt: String,
-    /// The phone: it has a code to pair with.
+    /// The phone: it asks to be paired.
     #[serde(default)]
     pair: bool,
+    /// While pairing: this side's half of the key.
+    #[serde(default)]
+    half: Option<String>,
     /// The computer: it won't talk to this phone.
     #[serde(default)]
     unknown: bool,
@@ -197,27 +212,34 @@ impl std::fmt::Display for NotPaired {
 
 impl std::error::Error for NotPaired {}
 
-/// Connects to a computer: with `code` to pair, else as one of `friends`.
-pub fn call(address: SocketAddr, me: &Me, friends: &[Friend], code: Option<&str>) -> Result<(Sender, Receiver, Friend)> {
+/// Connects to a computer as one of `friends`, or asks it to `pair`, which
+/// waits until someone there has clicked.
+pub fn call(address: SocketAddr, me: &Me, friends: &[Friend], pair: bool) -> Result<(Sender, Receiver, Friend)> {
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).context("That computer doesn't answer")?;
     ready(&stream)?;
     let salt = new_id();
-    write_frame(&mut stream, &serde_json::to_vec(&Hello { id: me.id.clone(), name: me.name.clone(), salt: salt.clone(), pair: code.is_some(), unknown: false })?)?;
+    let (own, shown) = if pair { half().map(|(own, shown)| (Some(own), Some(shown)))? } else { (None, None) };
+    write_frame(&mut stream, &serde_json::to_vec(&Hello { id: me.id.clone(), name: me.name.clone(), salt: salt.clone(), pair, half: shown.clone(), unknown: false })?)?;
     let host: Hello = serde_json::from_slice(&read_frame(&mut stream, 4096)?)?;
-    if host.unknown {
-        bail!(NotPaired);
-    }
-    let known = friends.iter().find(|f| f.id == host.id);
-    let key = match code {
-        Some(code) => code_key(code, &host.id),
-        None => key_of(known.ok_or(NotPaired)?)?,
+    let key = match (own, shown) {
+        (Some(own), Some(shown)) => {
+            // Until 1.10.0 a code was typed instead.
+            let theirs = host.half.context("Update Anora on that computer first")?;
+            agree(own, &theirs, &theirs, &shown)?
+        }
+        _ if host.unknown => bail!(NotPaired),
+        _ => key_of(friends.iter().find(|f| f.id == host.id).ok_or(NotPaired)?)?,
     };
     let (sender, mut receiver) = halves(stream, &key, true, [&salt, &host.salt])?;
     sender.send(&json!({ "hi": true }))?;
-    let answer = receiver.read(4096).map_err(|_| if code.is_some() { anyhow!("That code isn't right") } else { NotPaired.into() })?;
-    let key = match code {
-        Some(_) => answer["key"].as_str().context("the computer sent no key")?.to_string(),
-        None => hex::encode(key),
+    let key = if pair {
+        receiver.0.set_read_timeout(Some(PATIENCE + SILENCE))?;
+        let answer = receiver.read(4096).context("The computer didn't answer")?;
+        receiver.0.set_read_timeout(Some(SILENCE))?;
+        answer["key"].as_str().with_context(|| format!("{} didn't allow it", host.name))?.to_string()
+    } else {
+        receiver.read(4096).map_err(|_| NotPaired)?;
+        hex::encode(key)
     };
     Ok((sender, receiver, Friend { id: host.id, name: host.name, key, address: Some(address) }))
 }
@@ -271,6 +293,8 @@ fn knock(doors: impl Iterator<Item = SocketAddr>, wait: Duration) -> Vec<Found> 
 pub enum HostEvent {
     /// The phones to keep, after one was added.
     Friends(Vec<Friend>),
+    /// A phone began or stopped waiting for a yes: see [`Host::asking`].
+    Asking,
     Here(Me),
     Message(String, Value),
     Gone(String),
@@ -285,8 +309,9 @@ pub struct Host {
     me: Me,
     friends: Mutex<Vec<Friend>>,
     clients: Mutex<Vec<Arc<Client>>>,
-    /// The code on screen, and the wrong guesses so far.
-    code: Mutex<Option<(String, u32)>>,
+    /// The phone waiting for a yes or no, and where the answer goes.
+    asking: Mutex<Option<(Me, mpsc::Sender<bool>)>>,
+    refused: Mutex<Option<Instant>>,
     stopped: AtomicBool,
     on: Box<dyn Fn(HostEvent) + Send + Sync>,
 }
@@ -309,7 +334,7 @@ impl Host {
         listener.set_nonblocking(true)?;
         doorbell.set_read_timeout(Some(Duration::from_millis(500)))?;
         let host = Arc::new(Self {
-            me, friends: Mutex::new(friends), clients: Mutex::default(), code: Mutex::default(), stopped: AtomicBool::new(false), on: Box::new(on),
+            me, friends: Mutex::new(friends), clients: Mutex::default(), asking: Mutex::default(), refused: Mutex::default(), stopped: AtomicBool::new(false), on: Box::new(on),
         });
         let bell = host.clone();
         thread::Builder::new().name("remote-doorbell".into()).spawn(move || {
@@ -370,32 +395,28 @@ impl Host {
         ready(&stream)?;
         let hello: Hello = serde_json::from_slice(&read_frame(&mut stream, 4096)?)?;
         let known = self.friends.lock().iter().find(|f| f.id == hello.id).cloned();
-        let code = self.code.lock().as_ref().map(|(code, _)| code.clone());
-        let key = match (hello.pair, code, &known) {
-            (true, Some(code), _) => Some(code_key(&code, &self.me.id)),
-            (false, _, Some(friend)) => Some(key_of(friend)?),
-            _ => None,
-        };
+        let (mut shown, mut key) = (None, None);
+        if let Some(theirs) = hello.half.as_ref().filter(|_| hello.pair) {
+            let (own, ours) = half()?;
+            key = Some(agree(own, theirs, &ours, theirs)?);
+            shown = Some(ours);
+        } else if let Some(friend) = known.filter(|_| !hello.pair) {
+            key = Some(key_of(&friend)?);
+        }
         let salt = new_id();
-        write_frame(&mut stream, &serde_json::to_vec(&Hello { id: self.me.id.clone(), name: self.me.name.clone(), salt: salt.clone(), pair: false, unknown: key.is_none() })?)?;
+        write_frame(&mut stream, &serde_json::to_vec(&Hello { id: self.me.id.clone(), name: self.me.name.clone(), salt: salt.clone(), pair: false, half: shown, unknown: key.is_none() })?)?;
         let key = key.context("not paired")?;
         let (sender, mut receiver) = halves(stream, &key, false, [&hello.salt, &salt])?;
         // Nothing sealed is sent before the phone has shown it knows the key.
-        if let Err(e) = receiver.read(4096) {
-            let mut code = self.code.lock();
-            if hello.pair && let Some((code, wrong)) = code.as_mut() {
-                *wrong += 1;
-                if *wrong >= MAX_GUESSES {
-                    (*code, *wrong) = (new_code(), 0);
-                }
-            }
-            return Err(e);
-        }
-        let phone = Me { id: hello.id, name: hello.name.chars().take(60).collect() };
+        receiver.read(4096)?;
+        let phone = Me { id: hello.id, name: hello.name.chars().filter(|c| !c.is_control()).take(60).collect() };
         if hello.pair {
+            if !self.ask(&phone) {
+                sender.send(&json!({ "no": true }))?;
+                bail!("not allowed");
+            }
             let key = hex::encode(random::<32>());
             sender.send(&json!({ "key": key }))?;
-            *self.code.lock() = None;
             let mut friends = self.friends.lock();
             friends.retain(|f| f.id != phone.id);
             friends.push(Friend { id: phone.id.clone(), name: phone.name.clone(), key, address: None });
@@ -408,14 +429,44 @@ impl Host {
         Ok((Arc::new(Client { phone, sender }), receiver))
     }
 
-    /// Shows a code to pair a phone with, or puts it away.
-    pub fn pair(&self, on: bool) {
-        *self.code.lock() = on.then(|| (new_code(), 0));
+    /// Waits for the yes or no of someone at the computer. One phone at a time.
+    fn ask(&self, phone: &Me) -> bool {
+        let (answer, answered) = mpsc::channel();
+        {
+            let mut asking = self.asking.lock();
+            // The same phone may ask anew: it no longer waits on its first try.
+            let taken = asking.as_ref().is_some_and(|(other, _)| other != phone);
+            if taken || self.refused.lock().is_some_and(|at| at.elapsed() < REST) {
+                return false;
+            }
+            *asking = Some((phone.clone(), answer));
+        }
+        (self.on)(HostEvent::Asking);
+        let yes = match answered.recv_timeout(PATIENCE) {
+            Ok(yes) => yes,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.asking.lock().take_if(|(p, _)| p == phone);
+                answered.try_recv().unwrap_or(false)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => false,
+        };
+        (self.on)(HostEvent::Asking);
+        yes
     }
 
-    /// The code to show now: it changes after wrong guesses and goes once used.
-    pub fn code(&self) -> Option<String> {
-        self.code.lock().as_ref().map(|(code, _)| code.clone())
+    /// The phone waiting for a yes or no.
+    pub fn asking(&self) -> Option<Me> {
+        self.asking.lock().as_ref().map(|(phone, _)| phone.clone())
+    }
+
+    /// Lets `phone` in or not, if it is still the one waiting.
+    pub fn answer(&self, phone: &Me, yes: bool) {
+        if let Some((_, answer)) = self.asking.lock().take_if(|(p, _)| p == phone) {
+            if !yes {
+                *self.refused.lock() = Some(Instant::now());
+            }
+            let _ = answer.send(yes);
+        }
     }
 
     pub fn forget(&self, id: &str) -> Vec<Friend> {
@@ -433,6 +484,7 @@ impl Host {
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
+        *self.asking.lock() = None;
         for client in self.clients.lock().drain(..) {
             client.sender.close();
         }
@@ -457,20 +509,21 @@ mod tests {
         let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(knock([address].into_iter(), Duration::from_millis(400)), [Found { id: "pc-id".into(), name: "pc".into(), address }]);
 
-        // Not before a code is shown, not with a wrong one, not as a stranger.
-        assert!(call(address, &me("phone"), &[], Some("ABCD2345")).is_err());
-        host.pair(true);
-        assert_eq!(call(address, &me("phone"), &[], Some("0000-0000")).err().unwrap().to_string(), "That code isn't right");
-        assert!(call(address, &me("phone"), &[], None).err().unwrap().is::<NotPaired>());
-
-        let code = host.code().unwrap();
-        let typed = format!("{} {}", code[..4].to_lowercase(), &code[4..]);
-        let (_, _, friend) = call(address, &me("phone"), &[], Some(&typed)).unwrap();
-        assert!(host.code().is_none(), "a code works once");
+        // Not as a stranger, only after a yes to this very phone.
+        assert!(call(address, &me("phone"), &[], false).err().unwrap().is::<NotPaired>());
+        let phone = thread::spawn(move || call(address, &me("phone"), &[], true));
+        assert!(matches!(next(), HostEvent::Asking));
+        assert_eq!(host.asking(), Some(me("phone")));
+        assert!(call(address, &me("other"), &[], true).is_err(), "one at a time");
+        host.answer(&me("other"), true);
+        assert_eq!(host.asking(), Some(me("phone")));
+        host.answer(&me("phone"), true);
+        let (_, _, friend) = phone.join().unwrap().unwrap();
+        assert!(matches!(next(), HostEvent::Asking));
         assert!(matches!(next(), HostEvent::Friends(f) if f[0].key == friend.key));
         assert!(matches!(next(), HostEvent::Here(p) if p.name == "phone"));
 
-        let (sender, mut receiver, _) = call(address, &me("phone"), &[friend.clone()], None).unwrap();
+        let (sender, mut receiver, _) = call(address, &me("phone"), &[friend.clone()], false).unwrap();
         while !matches!(next(), HostEvent::Here(_)) {}
         sender.send(&json!({ "cmd": "pause" })).unwrap();
         assert!(matches!(next(), HostEvent::Message(id, m) if id == "phone-id" && m["cmd"] == "pause"));
@@ -479,24 +532,25 @@ mod tests {
 
         // Someone else with the phone's name but not its key.
         let fake = Friend { key: hex::encode([7; 32]), ..friend.clone() };
-        assert!(call(address, &me("phone"), &[fake], None).is_err());
+        assert!(call(address, &me("phone"), &[fake], false).is_err());
 
         host.forget("phone-id");
         assert!(receiver.receive().is_err());
-        assert!(call(address, &me("phone"), &[friend], None).is_err());
+        assert!(call(address, &me("phone"), &[friend], false).is_err());
         host.stop();
     }
 
     #[test]
-    fn the_code_changes_after_wrong_guesses() {
+    fn a_refused_phone_is_not_asked_about_again_at_once() {
+        let (tx, events) = mpsc::channel();
         let address = SocketAddr::from(([127, 0, 0, 1], PORT + 2));
-        let host = Host::start_at(address, me("pc"), Vec::new(), |_| {}).unwrap();
-        host.pair(true);
-        let first = host.code().unwrap();
-        for _ in 0..MAX_GUESSES {
-            assert!(call(address, &me("thief"), &[], Some("00000000")).is_err());
-        }
-        assert_ne!(host.code().unwrap(), first);
+        let host = Host::start_at(address, me("pc"), Vec::new(), move |e| { let _ = tx.send(e); }).unwrap();
+        let phone = thread::spawn(move || call(address, &me("thief"), &[], true));
+        events.recv_timeout(Duration::from_secs(5)).unwrap();
+        host.answer(&me("thief"), false);
+        assert_eq!(phone.join().unwrap().err().unwrap().to_string(), "pc didn't allow it");
+        assert!(call(address, &me("thief"), &[], true).is_err());
+        assert!(host.asking().is_none() && host.friends.lock().is_empty());
         host.stop();
     }
 }

@@ -67,6 +67,8 @@ pub struct Remote {
     out: Option<mpsc::Sender<(String, Value)>>,
     pub paired: Vec<Friend>,
     pub near: Vec<Phone>,
+    /// The Add a Phone window is open.
+    pub adding: bool,
     told: Told,
 }
 
@@ -81,13 +83,14 @@ struct Told {
 }
 
 impl Remote {
-    pub fn code(&self) -> Option<String> {
-        self.host.as_ref()?.code()
+    /// The phone that waits to be let in.
+    pub fn asking(&self) -> Option<Me> {
+        self.host.as_ref()?.asking()
     }
 
-    pub fn show_code(&self, on: bool) {
+    pub fn answer(&self, phone: &Me, yes: bool) {
         if let Some(host) = &self.host {
-            host.pair(on);
+            host.answer(phone, yes);
         }
     }
 
@@ -151,7 +154,20 @@ impl Anora {
         self.update_settings(cx, |s| s.desktop.phone_control = true);
         self.start_remote();
         if self.remote.host.is_some() {
-            self.remote.show_code(true);
+            self.show_adding();
+        }
+    }
+
+    /// The Add a Phone window closes, with a word for the phone it asked about.
+    pub fn answer_phone(&mut self, phone: Option<&Me>, yes: bool) {
+        self.remote.adding = false;
+        if let Some(phone) = phone {
+            self.remote.answer(phone, yes);
+        }
+    }
+
+    fn show_adding(&mut self) {
+        if !std::mem::replace(&mut self.remote.adding, true) {
             self.dialog = Some(DialogRequest::AddPhone);
         }
     }
@@ -177,6 +193,8 @@ impl Anora {
                     }
                     self.remote.paired = friends;
                 }
+                HostEvent::Asking if self.remote.asking().is_some() => self.show_adding(),
+                HostEvent::Asking => {}
                 HostEvent::Here(me) => {
                     self.remote.near.retain(|p| p.me.id != me.id);
                     self.remote.near.push(Phone { me, state: Value::Null });

@@ -72,7 +72,7 @@ pub enum DialogRequest {
     Pipeline,
     /// The browser extension asks to pair: allow or refuse.
     PairExtension(String),
-    /// The code to type on a phone, so it can control the music here.
+    /// How to add a phone, then whether to let in the one that asks.
     AddPhone,
     /// Download one or more tracks (song, album, playlist) via loaded plugins.
     PluginDownload(Vec<Track>),
@@ -517,19 +517,38 @@ impl Anora {
                     let Some(app) = weak.upgrade() else { return dialog };
                     let a = app.read(cx);
                     let p = a.palette;
-                    let closed = weak.clone();
-                    let steps = "On your phone, open the player in Anora, tap the button between the lyrics and the queue, choose this computer and type this code. Both need the same Wi-Fi. If Windows asks about the network, allow Anora.";
+                    let asking = a.remote.asking();
+                    let (title, text) = match &asking {
+                        Some(phone) => (format!("Allow {}?", phone.name), "It wants to control the music here. You only have to allow it once.".to_string()),
+                        None => ("Add a Phone".into(), "On your phone, open the player in Anora, tap the button between the lyrics and the queue and choose this computer. Then click Allow here. Both need the same Wi-Fi. If Windows asks about the network, allow Anora.".into()),
+                    };
+                    let closed = (weak.clone(), asking.clone());
+                    let button = |id: &'static str, label: &'static str, allow: bool| {
+                        let (w, phone) = (weak.clone(), asking.clone());
+                        div()
+                            .id(id)
+                            .h(px(32.0))
+                            .px(px(18.0))
+                            .flex()
+                            .items_center()
+                            .rounded(px(1000.0))
+                            .when(allow, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
+                            .when(!allow, |d| d.bg(p.quinary).text_color(p.primary))
+                            .cursor_pointer()
+                            .child(label)
+                            .on_click(move |_, window, cx| {
+                                let _ = w.update(cx, |this, _| this.answer_phone(phone.as_ref(), allow));
+                                window.close_dialog(cx);
+                            })
+                    };
                     dialog
-                        .title("Add a Phone")
+                        .title(title)
                         .w(px(420.0))
                         .on_close(move |_, _, cx| {
-                            let _ = closed.update(cx, |this, _| this.remote.show_code(false));
+                            let _ = closed.0.update(cx, |this, _| this.answer_phone(closed.1.as_ref(), false));
                         })
-                        .child(div().flex().flex_col().gap(px(16.0)).map(|d| match a.remote.code() {
-                            Some(code) => d
-                                .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(steps))
-                                .child(div().flex().justify_center().py(px(8.0)).text_size(px(34.0)).font_weight(FontWeight::BOLD).text_color(p.primary).child(format!("{} {}", &code[..4], &code[4..]))),
-                            None => d.child(div().ty(ty::BODY_TALL).text_color(p.primary).child("Your phone is connected. You can close this.")),
+                        .child(div().flex().flex_col().gap(px(16.0)).child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(text)).when(asking.is_some(), |d| {
+                            d.child(div().flex().justify_end().gap(px(8.0)).child(button("phone-refuse", "Don't Allow", false)).child(button("phone-allow", "Allow", true)))
                         }))
                 });
             }
