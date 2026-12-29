@@ -20,15 +20,24 @@ env:
   ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
   DISCORD_KIT_PASSWORD: ${{ secrets.DISCORD_KIT_PASSWORD }}
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-  # Siri's one-sentence requests need the iOS 27 tools.
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   ipa:
-    runs-on: xcode-27
+    # This test branch only: GitHub is out of Macs with Xcode 27, so an older one tries the rest of the code too.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { mac: xcode-27, xcode: Xcode_27.2 }
+          - { mac: macos-26, xcode: Xcode_26.6 }
+    runs-on: ${{ matrix.mac }}
+    env: { DEVELOPER_DIR: "/Applications/${{ matrix.xcode }}.app/Contents/Developer" }
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Leave out Siri's one-sentence requests, which need Xcode 27
+        if: matrix.mac == 'macos-26'
+        run: sed -i '' '/^\/\/ MARK: - "Play Rather Lie/,$d' ios/Anora/Siri.swift
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
@@ -56,4 +65,4 @@ jobs:
           done
           zip -qry Anora-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
+        with: { name: "ipa-${{ matrix.mac }}", path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
