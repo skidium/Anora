@@ -253,6 +253,23 @@ impl Core {
         s.player.hand_over(self.position(&s), s.want_play, portable)
     }
 
+    /// A computer's buttons for the music on this phone.
+    pub fn obey(self: &Arc<Self>, order: &str) -> Result<()> {
+        let playing = self.wants();
+        match order {
+            "pause" => drop(self.pause()),
+            "next" => drop(self.next()?),
+            "back" => drop(self.back()?),
+            "play" => {}
+            _ => return Ok(()),
+        }
+        // The app has to ask for the sound before anything starts.
+        if order != "pause" && !playing && self.has_song() {
+            self.inner.lock().resume = true;
+        }
+        Ok(())
+    }
+
     pub fn take_over(&self, from: &Handoff) {
         let mut s = self.inner.lock();
         if let Some(e) = self.engine.lock().as_ref() {

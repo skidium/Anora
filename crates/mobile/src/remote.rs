@@ -414,6 +414,10 @@ impl Core {
             if answer(&json!({ "hand": hand })) && hand.is_some() {
                 self.pause();
             }
+        } else if let Some(order) = message["do"]["cmd"].as_str() {
+            if let Err(e) = self.obey(order) {
+                log::info!("the computer's {order} didn't work: {e:#}");
+            }
         } else if let Some(hand) = message.get("hand") {
             let hand = serde_json::from_value::<Option<Handoff>>(hand.clone()).ok().flatten();
             let mut s = self.remote.0.lock();
@@ -593,6 +597,9 @@ mod tests {
         assert!(there["position"].as_f64().unwrap() > 10.05 && there["revision"] != here["revision"], "{there}");
         assert!(core.elsewhere(&json!({ "cmd": "queue" })).unwrap().is_some());
 
+        core.hear(&json!({ "do": { "cmd": "play" } }), |_| true);
+        assert!(core.here()["resume"] == false, "nothing to play yet");
+
         let source = state::queue::QueueSource { title: "Test".into(), kind: state::queue::SourceType::Search, id: None };
         let mut player = state::player::PlayerState::default();
         player.play_tracks(&["a", "b"].map(track), 1, source);
@@ -601,5 +608,9 @@ mod tests {
         let back = core.state();
         assert_eq!((&back["track"]["video_id"], &back["position"], &back["resume"]), (&json!("b"), &json!(33.0), &json!(true)));
         assert!(back.get("device").is_none() && core.elsewhere(&json!({ "cmd": "pause" })).unwrap().is_none());
+        core.hear(&json!({ "do": { "cmd": "pause" } }), |_| true);
+        assert_eq!(core.here()["resume"], false);
+        core.hear(&json!({ "do": { "cmd": "play" } }), |_| true);
+        assert_eq!(core.here()["resume"], true);
     }
 }
