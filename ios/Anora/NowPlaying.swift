@@ -904,12 +904,14 @@ struct LyricsView: View {
                             reveal()
                         } label: {
                             LineView(line: line, until: !lyrics.synced ? line.start : i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
-                                     active: active, passed: i < first, dim: active || browsing || !choices.dimLyrics ? 0.39 : 0.15,
+                                     active: active,
                                      size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters, bounces: choices.lyricsStyle != "slide" && !still) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
                         .animation(light) { $0.blur(radius: haze) }
+                        // A line dims at once with the blur, but takes longer to light up.
+                        .animation(active && !browsing ? Glide.brighten : light) { $0.opacity(active || browsing || !choices.dimLyrics ? 1 : 0.385) }
                         .modifier(Trailing(line: i, pivot: pivot, gone: gone))
                     }
                     if built >= lyrics.lines.count { Text("Lyrics from \(lyrics.label)").font(.footnote).opacity(0.5) }
@@ -1056,13 +1058,14 @@ struct LyricsView: View {
     }
 }
 
-/// One scroll to the next line: a spring of stiffness 100 and damping 18. The old
-/// line leaves first, the new one 0.05 s after it, and those below one after another.
+/// One scroll to the next line, measured in Apple Music: a spring of stiffness 169 and
+/// damping 23.4. The old line leaves first, the new one 0.05 s after it, and those below one after another.
 private enum Glide {
-    static let curve = Animation.spring(duration: 0.628, bounce: 0.1)
+    static let curve = Animation.spring(duration: 0.483, bounce: 0.1)
     static let step = 0.05
     /// The light goes over from line to line much quicker than the page moves.
     static let light = Animation.linear(duration: 0.1)
+    static let brighten = Animation.easeOut(duration: 0.35)
     static let length = 1.0
 }
 
@@ -1086,32 +1089,35 @@ private struct LineView: View {
     /// When the next line starts.
     var until: Double
     var active: Bool
-    var passed: Bool
-    var dim: Double
     var size: CGFloat
     var letters: Bool
     var bounces: Bool
     /// Told the height without the adlib.
     var measured: (CGFloat) -> Void
     @Environment(Player.self) private var player
+    /// Where the song was when the light left, from where the raised words settle.
+    @State private var left = Moment()
     private static let gap: CGFloat = 26
+
+    private final class Moment { var time = -Double.infinity }
 
     var body: some View {
         TimelineView(.animation(paused: !active)) { context in
             // The words are one text whatever is being sung, so they can't move or wrap differently.
-            let now = active ? player.position(at: context.date) * 1000 : passed ? .infinity : -.infinity
+            let now = active ? player.position(at: context.date) * 1000 : left.time
+            let _ = left.time = now
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim, rise: bounces ? size * 0.055 : 0, letters: letters)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active, raised: active ? 1 : 0, rise: bounces ? size * 0.055 : 0, letters: letters)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words)
-                        .animation(Glide.light) { $0.textRenderer(singing) }
+                        .animation(Glide.curve) { $0.textRenderer(singing) }
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured($0 + Self.gap) }
                     if let adlib = line.background {
                         // There only while its line is lit, and without its brackets.
                         Self.text(Self.bare(adlib.text), adlib.words.map { LyricWord(start: $0.start, end: $0.end, text: Self.bare($0.text)) })
-                            .animation(Glide.light) { $0.textRenderer(singing) }
+                            .animation(Glide.curve) { $0.textRenderer(singing) }
                             .font(.title3.bold())
                             .padding(.top, 4)
                             .fixedSize(horizontal: false, vertical: true)
@@ -1178,8 +1184,10 @@ private struct Singing: TextRenderer {
     var now: Double
     var start: Double
     var end: Double
-    var lit: Double
-    var dim: Double
+    /// The white goes out at once when the line is over.
+    var lit: Bool
+    /// From 1 to 0 while the words settle after that.
+    var raised: Double
     /// How far up a sung word goes; 0 keeps the words still.
     var rise: CGFloat
     /// Each letter rises by itself as the white reaches it.
@@ -1197,20 +1205,20 @@ private struct Singing: TextRenderer {
         // A word that is held goes up letter by letter, a little ahead of the white.
         guard letters || length >= 700 else {
             var whole = context
-            whole.translateBy(x: 0, y: -rise * Self.lift(now - word.start) * lit)
+            whole.translateBy(x: 0, y: -rise * Self.lift(now - word.start) * (lit ? 1 : raised))
             return whole.draw(run)
         }
         for i in run.indices {
             let at = word.start + length * (letters ? 1 : 0.7) * Double(i) / Double(max(1, run.count))
             var letter = context
-            letter.translateBy(x: 0, y: -rise * Self.lift(now - at) * lit)
+            letter.translateBy(x: 0, y: -rise * Self.lift(now - at) * (lit ? 1 : raised))
             letter.draw(run[i])
         }
     }
 
-    var animatableData: AnimatablePair<Double, Double> {
-        get { AnimatablePair(lit, dim) }
-        set { lit = newValue.first; dim = newValue.second }
+    var animatableData: Double {
+        get { raised }
+        set { raised = newValue }
     }
 
     /// None at the sides: lines set to the right would move out by it.
@@ -1244,17 +1252,16 @@ private struct Singing: TextRenderer {
         for row in rows {
             for run in row {
                 var base = context
-                base.opacity = dim
+                base.opacity = 0.39
                 paint(run, in: base)
             }
-            guard lit > 0, let first = row.first, let last = row.last else { continue }
+            guard lit, let first = row.first, let last = row.last else { continue }
             let box = first.typographicBounds.rect.union(last.typographicBounds.rect)
             let rowWidth = row.reduce(CGFloat(0)) { $0 + max(0, $1.typographicBounds.rect.width) }
             let amount = min(rowWidth, max(0, distance - traversed))
             traversed += rowWidth
             guard amount > 0 else { continue }
             var white = context
-            white.opacity = lit
             if amount < rowWidth {
                 let edge = box.minX + amount
                 let feather: CGFloat = min(14, amount)
