@@ -39,7 +39,7 @@ desktop-native/
 | `lyrics/*` | `providers/src/lyrics/*` | Model, TTML/enhanced LRC/karaoke parsing, the web's 11 sources (lrc.red, BiniLyrics, BetterLyrics, BetterLyrics Portato, LyricsPlus, Unison, YouTube captions, YouTube Music, KuGou, LRCLIB, Genius) plus native-only NetEase (YRC), AMLL TTML DB, PetitLyrics (WSY) and Spicy Lyrics (developer key), the priority race with ISRC identification, `LyricClock` |
 | `playback/download.ts`, desktop `downloads.ts` | `providers/src/download.rs` | Tags embedded with `lofty` |
 | `playback/automix/*` (Essentia + ONNX) | `audio/src/automix.rs` | Native onset/tempo analysis, beat-aligned blends |
-| `playback/discordPresence.ts`, extension `lib/discord.ts` | `discord_rpc` | **User-token gateway removed**; local IPC with app id `1543679166967193620` |
+| `playback/discordPresence.ts`, extension `lib/discord.ts` | `discord_rpc` | **User-token gateway removed**; local IPC with app id `1587182678476726466` |
 | `extension/useYtAuth.ts`, extension `ytAuth.ts` | `auth/src/google.rs` | Cookie SAPISIDHASH → OAuth device flow, tokens in keychain |
 | `extension/useSpotifyAuth.ts` | `auth/src/spotify.rs` | |
 | `lib/artworkColor.ts`, `lib/meshPalette.ts` | `ui/src/art.rs` | Same averaging and trio maths, on decoded images |

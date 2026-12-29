@@ -7,7 +7,7 @@
 //! to YouTube Music to play, as `SpotifyImporter.matchTrack` does.
 
 use anyhow::{Context, Result};
-use model::{AlbumRef, ArtistRef, Track, Unavailable};
+use model::{AlbumRef, ArtistRef, MusicItem, Track, Unavailable};
 use serde_json::Value;
 
 use crate::http;
@@ -429,7 +429,7 @@ impl Library for WebLibrary {
 /// is tried first, then one that adds every artist and the album; a song
 /// whose artists share none with the Spotify row's is never taken, so a row
 /// with no true match stays "Not on YouTube Music" rather than playing a
-/// cover.
+/// cover. A song nobody released there may still be up as a plain video.
 pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>> {
     let target = Candidate {
         title: t.title.clone(),
@@ -499,15 +499,84 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
     }
     // Only searches that returned songs, none of them this one, make a miss.
     match (answered, last_err) {
-        (true, _) => Ok(None),
+        (true, _) => {
+            let named = format!("{first_artist} {}", t.title);
+            let mut found = upload_of(&yt.search(&named, Some(SearchFilter::Videos))?.videos, &target).and_then(MusicItem::as_track);
+            if found.is_none() {
+                found = upload_of(&yt.youtube_search(&named)?, &target).and_then(MusicItem::as_track);
+            }
+            Ok(found.map(|found| Track {
+                video_id: found.video_id,
+                unavailable: None,
+                video: found.video,
+                thumbnail: t.image.clone().or(found.thumbnail),
+                ..t.as_pending_track()
+            }))
+        }
         (false, Some(e)) => Err(e),
         (false, None) => anyhow::bail!("YouTube Music returned no songs for this search"),
     }
 }
 
+/// The first video that is `target` as someone uploaded it: named after the
+/// artist and the song ("Artist - Title (Lyrics)"), or by the artist, and just
+/// as long, which leaves out the slowed and sped up ones.
+fn upload_of<'a>(videos: &'a [MusicItem], target: &Candidate) -> Option<&'a MusicItem> {
+    let main = matcher::artist_names(&target.artist).into_iter().next()?;
+    videos.iter().find(|v| {
+        let title = matcher::normalize(&v.title);
+        let named = [" - ", " – ", " — ", ": "]
+            .iter()
+            .filter_map(|dash| title.split_once(dash))
+            .find(|(by, _)| matcher::shares_artist(&main, by))
+            .map(|(_, song)| song)
+            .or_else(|| title.strip_prefix(&main).filter(|song| song.starts_with(' ')));
+        let video = Candidate {
+            artist: if named.is_some() { target.artist.clone() } else { model::join_artists(&v.artists) },
+            title: named.unwrap_or(&title).to_string(),
+            album: None,
+            duration_sec: v.duration_sec,
+            explicit: None,
+        };
+        matcher::shares_artist(&target.artist, &video.artist)
+            && matches!((target.duration_sec, v.duration_sec), (Some(a), Some(b)) if a.abs_diff(b) <= 5)
+            && matcher::score(&video, target).is_some()
+    })
+}
+
 #[cfg(test)]
 mod web_tests {
     use super::*;
+
+    #[test]
+    fn takes_only_the_same_song_from_a_video() {
+        let target = Candidate { title: "Tell the Reaper I'm Sorry".into(), artist: "Lil Revive".into(), album: Some("Grim Peaks".into()), duration_sec: Some(161), explicit: Some(true) };
+        let taken = |title: &str, by: &str, secs: u32| {
+            let video = MusicItem {
+                kind: model::ItemKind::Video,
+                id: String::new(),
+                title: title.into(),
+                subtitle: String::new(),
+                artists: vec![ArtistRef { name: by.into(), id: None }],
+                album: None,
+                thumbnail: None,
+                wide: true,
+                duration_sec: Some(secs),
+                explicit: false,
+            };
+            upload_of(&[video], &target).is_some()
+        };
+        assert!(taken("Lil Revive - Tell The Reaper I'm Sorry (Lyrics)", "Arcade Motion", 162));
+        assert!(taken("Tell The Reaper I'm Sorry", "Lil Revive", 161));
+        assert!(!taken("Tell The Reaper I'm Sorry", "Someone Else", 161));
+        assert!(!taken("Lil Revive - Tell The Reaper I'm Sorry", "Arcade Motion", 190));
+        assert!(!taken("Lil Revive - Tell The Reaper I'm Sorry (Slowed)", "Arcade Motion", 161));
+        assert!(taken("Lil Revive & Darko - TELL THE REAPER I'M SORRY Lyrics", "lyrics", 161));
+        assert!(taken("Lil Revive   Tell the Reaper I'm Sorry", "Arcade Motion", 161));
+        assert!(!taken("Lil Reviver - Tell The Reaper I'm Sorry", "Arcade Motion", 161));
+        assert!(!taken("Tell The Reaper I'm Sorry (Lil Revive Cover)", "Someone", 161));
+        assert!(!taken("Lil Revive - Grim Peaks", "Arcade Motion", 161));
+    }
     use serde_json::json;
 
     #[test]

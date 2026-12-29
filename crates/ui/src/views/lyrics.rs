@@ -36,6 +36,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use providers::lyrics::{Alignment, LyricClock, LyricLine, LyricWord, LyricsResult, SourceState};
+use state::LyricsStyle;
 
 use crate::app::{Anora, LyricsState};
 use crate::assets::icon;
@@ -618,11 +619,14 @@ impl Anora {
         // the one being sung, or one whose letters are still rising. Every
         // other word is drawn whole, as here (it looks the same, the letters
         // sit at their kerned places), which keeps the frame cheap.
-        if self.settings.lyrics.letter_by_letter && active {
+        let style = self.settings.lyrics.style;
+        // With "Bounce", a word that is held goes up letter by letter in any case.
+        let held = style == LyricsStyle::Bounce && w.end_ms.saturating_sub(w.start_ms) >= HELD_MS;
+        if (self.settings.lyrics.letter_by_letter || held) && style != LyricsStyle::Slide && active {
             let started = at >= w.start_ms as f64 || pre.is_some_and(|from| at >= from);
-            if at >= w.end_ms as f64 + LETTER_LIFT_MS {
+            if at >= w.end_ms as f64 + LIFT_MS {
                 // Every letter has finished rising.
-                return super::glide::glide(div().id(("word", index)).child(text_el(inks.primary)), -3.0).into_any_element();
+                return super::glide::glide(div().id(("word", index)).child(text_el(inks.primary)), -raised(style, size, LIFT_MS, 1000.0)).into_any_element();
             }
             if started {
                 return self.word_letters(index, w, pre, at, size, inks, window);
@@ -636,13 +640,12 @@ impl Anora {
                 _ => base,
             };
             let rise = match leaving {
-                Some(since) if at >= w.start_ms as f64 => -3.0 * (1.0 - ease((since / 1000.0).clamp(0.0, 1.0) as f32)),
-                _ => 0.0,
+                Some(since) => -raised(style, size, at - w.start_ms as f64, 1000.0) * (1.0 - ease((since / 1000.0).clamp(0.0, 1.0) as f32)),
+                None => 0.0,
             };
             return super::glide::glide(div().id(("word", index)).child(text_el(color)), rise).into_any_element();
         }
-        // A started word lifts 3 px over 1 s.
-        let rise = if at >= w.start_ms as f64 { -3.0 * ease(((at - w.start_ms as f64) / 1000.0).clamp(0.0, 1.0) as f32) } else { 0.0 };
+        let rise = -raised(style, size, at - w.start_ms as f64, 1000.0);
         // Before its start a word is unsung, unless its pre-wipe has begun.
         let pre_wiping = pre.filter(|&from| at >= from && at < w.start_ms as f64);
         if at < w.start_ms as f64 && pre_wiping.is_none() {
@@ -698,13 +701,12 @@ impl Anora {
 
 impl Anora {
     /// "Letter-by-letter lyrics": the word laid out letter by letter, the same
-    /// wipe running across it, and each letter lifting 3 px as the wipe
+    /// wipe running across it, and each letter lifting as the wipe
     /// reaches it, instead of the whole word at its start.
     ///
     /// Only for a word of the current line that has started and is still moving.
     #[allow(clippy::too_many_arguments)]
     fn word_letters(&mut self, index: usize, w: &LyricWord, pre: Option<f64>, at: f64, size: f32, inks: Inks, window: &mut Window) -> AnyElement {
-        const LIFT_MS: f64 = LETTER_LIFT_MS;
         let feather = 30.0;
         let text = w.text.trim();
         let lead_trim = w.text.chars().take_while(|c| c.is_whitespace()).count();
@@ -778,8 +780,7 @@ impl Anora {
             .map(|(li, ((letter, _), (&x, &lw)))| {
                 let text_el = |color: Hsla| div().whitespace_nowrap().text_color(color).child(letter.clone());
                 let (body, rise) = {
-                    let reached = reached_at(x);
-                    let rise = if at >= reached { -3.0 * ease(((at - reached) / LIFT_MS).clamp(0.0, 1.0) as f32) } else { 0.0 };
+                    let rise = -raised(self.settings.lyrics.style, size, at - reached_at(x), 800.0);
                     let local = sung - x;
                     let body = if local >= lw + feather {
                         div().child(text_el(inks.primary))
@@ -820,8 +821,51 @@ impl Anora {
     }
 }
 
-/// How long a letter takes to rise once the wipe reaches it.
-const LETTER_LIFT_MS: f64 = 800.0;
+/// How far up a sung word goes, as a share of the text size.
+const WORD_RISE: f32 = 0.055;
+/// How long a word or letter takes to come to rest.
+const LIFT_MS: f64 = 1500.0;
+/// A word held at least this long rises letter by letter.
+const HELD_MS: u64 = 700;
+
+/// How many pixels up a word or letter is, some milliseconds after its start.
+/// "Classic" takes `classic_ms` to go up.
+fn raised(style: LyricsStyle, size: f32, after_ms: f64, classic_ms: f64) -> f32 {
+    match style {
+        LyricsStyle::Bounce => size * WORD_RISE * lift(after_ms),
+        LyricsStyle::Classic => 3.0 * ease((after_ms / classic_ms).clamp(0.0, 1.0) as f32),
+        LyricsStyle::Slide => 0.0,
+    }
+}
+
+/// How far a word is up, 0 to 1, some milliseconds after its start: a spring
+/// that doesn't swing, as measured in Apple Music.
+fn lift(after_ms: f64) -> f32 {
+    let t = after_ms.clamp(0.0, LIFT_MS) * 0.0042;
+    (1.0 - (1.0 + t) * (-t).exp()) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIFT_MS, lift, raised};
+    use state::LyricsStyle;
+
+    #[test]
+    fn lifts_as_apple_music_does() {
+        assert_eq!(lift(-50.0), 0.0);
+        assert_eq!(lift(f64::NEG_INFINITY), 0.0);
+        for (ms, up) in [(200.0, 0.2), (400.0, 0.5), (800.0, 0.85), (LIFT_MS, 1.0)] {
+            assert!((lift(ms) - up).abs() < 0.02, "{ms}: {}", lift(ms));
+        }
+    }
+
+    #[test]
+    fn classic_goes_up_three_pixels_and_slide_stays() {
+        assert_eq!(raised(LyricsStyle::Classic, 26.0, -1.0, 1000.0), 0.0);
+        assert!((raised(LyricsStyle::Classic, 26.0, 1000.0, 1000.0) - 3.0).abs() < 0.001);
+        assert_eq!(raised(LyricsStyle::Slide, 26.0, 1000.0, 1000.0), 0.0);
+    }
+}
 
 /// When `next` starts wiping early (am-lyrics' pre-wipe): it must follow
 /// `current` within 180 ms; the feather then comes in over 64 ms + 9 ms per

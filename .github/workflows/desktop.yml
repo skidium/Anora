@@ -17,6 +17,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  ANORA_LASTFM_API_KEY: ${{ secrets.ANORA_LASTFM_API_KEY }}
+  ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:

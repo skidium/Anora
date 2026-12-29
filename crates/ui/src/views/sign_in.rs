@@ -1,6 +1,6 @@
 //! The sign-in screen: a tall window of its own with YouTube Music, Spotify and
 //! Last.fm in one place: the first two by name and password or through the
-//! browser extension, Last.fm with an API key.
+//! browser extension, Last.fm by name and password.
 //! It draws from `Anora`, so it shows the same state as Settings.
 
 use gpui_kit::component::input::InputState;
@@ -16,7 +16,7 @@ use crate::theme::{TypeExt as _, ty};
 const WIDTH: f32 = 440.0;
 const HEIGHT: f32 = 780.0;
 /// Its own Last.fm boxes: a text box belongs to the window it was made in.
-const LASTFM_BOXES: [&str; 2] = ["screen_lastfm_key", "screen_lastfm_secret"];
+const LASTFM_BOXES: [&str; 4] = ["screen_lastfm_key", "screen_lastfm_secret", "screen_lastfm_user", "screen_lastfm_password"];
 
 /// The open sign-in screen.
 #[derive(Default)]
@@ -33,12 +33,11 @@ struct SignInView {
 
 impl SignInView {
     fn new(app: Entity<Anora>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let key = cx.new(|cx| InputState::new(window, cx).placeholder("Last.fm API key"));
-        let secret = cx.new(|cx| InputState::new(window, cx).placeholder("Last.fm shared secret"));
+        let boxes = ["Last.fm API key", "Last.fm shared secret", "Last.fm username", "Password"]
+            .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(hint == "Password")));
         let handle = window.window_handle();
         app.update(cx, |a, _| {
-            a.fields.insert(LASTFM_BOXES[0], key);
-            a.fields.insert(LASTFM_BOXES[1], secret);
+            a.fields.extend(LASTFM_BOXES.into_iter().zip(boxes));
             if let Some(s) = a.sign_in_screen.as_mut() {
                 s.window = Some(handle);
             }
@@ -129,8 +128,8 @@ impl Anora {
                 cards.push(self.sign_in_card(title, detail, control));
             }
             for (service, name, idle) in [
-                (Service::YouTube, "YouTube Music", "Google's sign-in page opens beside this. Type your name and password there."),
-                (Service::Spotify, "Spotify", "Spotify's sign-in page opens beside this. Type your name and password there."),
+                (Service::YouTube, "YouTube Music", "Google's sign-in page opens in your browser. Type your name and password there."),
+                (Service::Spotify, "Spotify", "Spotify's sign-in page opens in your browser. Type your name and password there."),
             ] {
                 let card = match self.signed_in_as(service) {
                     Some(account) => self.done_line(format!("{name}: {account}")),

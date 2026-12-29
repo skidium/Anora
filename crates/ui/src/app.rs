@@ -484,6 +484,8 @@ impl Anora {
             ("listenbrainz", "ListenBrainz user token"),
             ("lastfm_key", "Last.fm API key"),
             ("lastfm_secret", "Last.fm shared secret"),
+            ("lastfm_user", "Last.fm username"),
+            ("lastfm_password", "Password"),
             ("spicy_key", "Spicy Lyrics developer key"),
             ("spotify_client", "Spotify app client ID"),
             ("google_client_id", "Google OAuth client ID (TV & limited input)"),
@@ -504,7 +506,7 @@ impl Anora {
             ("playlist_search", "Search playlists"),
             ("settings_search", "Search settings"),
         ] {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(key == "navidrome_password"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).masked(key == "navidrome_password" || key == "lastfm_password"));
             if key == "plugin_search" {
                 subs.push(cx.subscribe_in(&input, window, move |this: &mut Anora, _, ev: &InputEvent, _, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. }) {

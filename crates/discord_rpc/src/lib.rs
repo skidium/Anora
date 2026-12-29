@@ -19,8 +19,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-/// The web player's Discord application, until Anora has one of its own.
-pub const DISCORD_CLIENT_ID: &str = "1543679166967193620";
+/// Anora's Discord application. Discord shows its name and icon where a card has none.
+pub const DISCORD_CLIENT_ID: &str = "1587182678476726466";
+/// Stands in for a cover Discord can't load: a local file's, or none at all.
+const LOGO: &str = "https://skidium.github.io/Anora/assets/logo.png";
 /// The name the activity asks to be shown under.
 pub const APP_NAME: &str = "Anora";
 
@@ -129,7 +131,7 @@ impl Activity {
             status_display: if options.lead_with_song { 1 } else { 2 },
             details: clip(&details, 128),
             state: clip(&state, 128),
-            large_image: track.artwork_url.clone().filter(|u| u.starts_with("https://")),
+            large_image: Some(track.artwork_url.clone().filter(|u| u.starts_with("https://")).unwrap_or_else(|| LOGO.into())),
             large_text: track.album.as_deref().map(|a| clip(a, 128)),
             small_image: None,
             small_text: None,
@@ -492,6 +494,14 @@ mod tests {
         assert_eq!(v["state"], "Sabrina Carpenter");
         assert!(v["assets"]["large_image"].as_str().unwrap().starts_with("https://"));
         assert!(v["timestamps"]["end"].is_i64());
+    }
+
+    #[test]
+    fn a_song_without_a_web_cover_gets_the_logo() {
+        for cover in [None, Some("C:/Music/cover.jpg".to_string()), Some("http://192.168.1.5/a.jpg".into())] {
+            let a = Activity::for_track(&NowPlaying { artwork_url: cover, ..track() }, &options(), 0);
+            assert_eq!(a.large_image.as_deref(), Some(LOGO));
+        }
     }
 
     #[test]

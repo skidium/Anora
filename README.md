@@ -120,7 +120,7 @@ Anora is a native music player that does what only a desktop app can: its own au
 
 **Windows**
 
-Get `Anora-Setup-1.11.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.12.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used an earlier version under another name, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -140,12 +140,12 @@ On macOS and Linux, Anora doesn't update itself yet: download the new version fr
 
 Anora has one sign-in screen for everything. It opens from the setup guide the first time, and later from **Sign In** at the bottom of the sidebar or **Settings › Account**. At the top, pick **Name and Password** (recommended) or **Browser Extension**.
 
-- **YouTube Music and Spotify**: click **Sign In**. The service's own page opens in a window beside it (this uses your Chrome, Edge or Brave). Type your account name and password there. Once you're signed in, Anora notices, closes the window and keeps that sign-in fresh. If the window stays open, click **I'm Signed In**. Google and Spotify don't let other apps ask for your password, so Anora never sees it.
-- **Last.fm**: click **Create API Account** (free: any name, leave the callback empty), paste the API key and shared secret, click **Save & Connect**, and approve Anora on the Last.fm page that opens.
+- **YouTube Music and Spotify**: click **Sign In**. The service's own page opens in a clean window of your default browser, beside Anora. Any browser built on Chrome's or Firefox's engine works, which is nearly all of them; if yours is Safari, Anora uses another one you have. Type your account name and password there. Once you're signed in, Anora notices, closes the window and keeps that sign-in fresh. If the window stays open, click **I'm Signed In**. Google and Spotify don't let other apps ask for your password, so Anora never sees it.
+- **Last.fm**: type your Last.fm name and password and click **Sign In**. The password goes only to Last.fm, over a secure connection, and Anora doesn't keep it. Prefer not to type it? **Use Browser** lets you approve Anora on Last.fm's own page. A copy of Anora built without a Last.fm key asks for your own free API key and secret first.
 
 Everything Anora keeps for an account goes in the system's keychain (Credential Manager on Windows, Keychain on macOS, the Secret Service on Linux), never in a file.
 
-Prefer the extension? Choose **Browser Extension** and follow the two steps there. Anora then follows the YouTube Music and Spotify accounts your browser uses. It's also the way in if you only have Firefox. **Settings › Account** also has sign-in through your own Google or Spotify developer app.
+Prefer the extension? Choose **Browser Extension** and follow the two steps there. Anora then follows the YouTube Music and Spotify accounts your browser uses. It's also the way in if you only have Safari. **Settings › Account** also has sign-in through your own Google or Spotify developer app.
 
 ### Extensions
 
@@ -185,7 +185,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.11.0.exe`.
+You get `target\installer\Anora-Setup-1.12.0.exe`.
 
 ---
 

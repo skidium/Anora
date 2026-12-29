@@ -787,6 +787,19 @@ impl Anora {
         );
     }
 
+    /// Signs in with the name and password in the fields `boxes`; only the session is kept.
+    pub fn sign_in_lastfm(&mut self, boxes: [&'static str; 2], window: &mut Window, cx: &mut Context<Self>) {
+        let user = self.field_value(boxes[0], cx);
+        // Not trimmed: a password may end in a space.
+        let password = self.fields.get(boxes[1]).map(|f| f.read(cx).value().to_string()).unwrap_or_default();
+        let Some(fm) = lastfm_client().filter(|_| !user.is_empty() && !password.is_empty()) else {
+            self.toast_error("Type your Last.fm name and password");
+            return;
+        };
+        self.clear_field(boxes[1], window, cx);
+        self.bg(cx, move || fm.sign_in(&user, &password), |this, res, cx| this.finish_lastfm(res, cx));
+    }
+
     pub fn disconnect_lastfm(&mut self, cx: &mut Context<Self>) {
         Secrets.delete(KEY_LASTFM_SESSION);
         self.accounts.lastfm_user = None;

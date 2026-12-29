@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use state::ui::{Route, SettingsSection};
-use state::{ActivityKind, DownloadQuality, EqPreset, FullScreenTheme, LyricsSize, ThemePreference};
+use state::{ActivityKind, DownloadQuality, EqPreset, FullScreenTheme, LyricsSize, LyricsStyle, ThemePreference};
 
 use super::widgets::*;
 use auth::window::Service;
@@ -215,22 +215,24 @@ impl Anora {
         .into_any_element()
     }
 
-    /// Connecting Last.fm: an API key's two boxes (the fields `boxes`), or just
-    /// Connect once there is one.
-    pub(crate) fn lastfm_connect(&self, boxes: [&'static str; 2], cx: &mut Context<Self>) -> (&'static str, AnyElement) {
+    /// Connecting Last.fm by name and password (the last two fields of `boxes`),
+    /// or in a build without an API key, that key's own two boxes first.
+    pub(crate) fn lastfm_connect(&self, [key, secret, user, password]: [&'static str; 4], cx: &mut Context<Self>) -> (&'static str, AnyElement) {
         if crate::services::lastfm_client().is_some() {
             let buttons = div()
                 .flex()
                 .gap(px(8.0))
-                .child(pill_button("lfm-in", Some("log-in"), "Connect", true, self, |a, _, cx| a.connect_lastfm(cx), cx))
+                .child(pill_button("lfm-in", Some("log-in"), "Sign In", true, self, move |a, w, cx| a.sign_in_lastfm([user, password], w, cx), cx))
+                .child(pill_button("lfm-browser", None, "Use Browser", false, self, |a, _, cx| a.connect_lastfm(cx), cx))
                 .when(self.lastfm_api_is_own(), |d| d.child(pill_button("lfm-forget", None, "Forget API Key", false, self, |a, _, cx| a.forget_lastfm_api(cx), cx)));
-            return ("Approve Anora on last.fm in your browser", buttons.into_any_element());
+            let form = div().flex().flex_col().gap(px(6.0)).children([user, password].map(|b| self.field(b, 260.0))).child(buttons);
+            return ("Your name and password go only to Last.fm. Anora keeps the sign-in it gives back, not your password.", form.into_any_element());
         }
         let form = div()
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .children(boxes.map(|b| self.field(b, 260.0)))
+            .children([key, secret].map(|b| self.field(b, 260.0)))
             .child(
                 div()
                     .flex()
@@ -240,7 +242,7 @@ impl Anora {
                             a.toast_error(format!("{e:#}"));
                         }
                     }, cx))
-                    .child(pill_button("lfm-save", Some("log-in"), "Save & Connect", true, self, move |a, w, cx| a.save_lastfm_api(boxes, w, cx), cx)),
+                    .child(pill_button("lfm-save", Some("log-in"), "Save & Connect", true, self, move |a, w, cx| a.save_lastfm_api([key, secret], w, cx), cx)),
             );
         (
             "Last.fm signs scrobbles with an API key. Create one for free (any name; leave the callback empty), then paste the key and shared secret. They stay in the system keychain.",
@@ -416,7 +418,7 @@ impl Anora {
         let screen = group(self, "Sign In", vec![row(
             self,
             "All your accounts in one place",
-            "YouTube Music and Spotify with your name and password (recommended) or the browser extension, and Last.fm with an API key.",
+            "YouTube Music and Spotify with your name and password (recommended) or the browser extension, and Last.fm with your name and password.",
             pill_button("open-sign-in", Some("log-in"), "Open Sign-In", true, self, |a, _, cx| a.open_sign_in_screen(false, cx), cx).into_any_element(),
         )]);
 
@@ -739,6 +741,7 @@ impl Anora {
             group(self, "Lyrics", vec![
                 row(self, "Lyrics", "Fetch synced lyrics for each song", switch("lyrics-on", l.enabled, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.enabled = on), cx)),
                 row(self, "Text Size", "", segmented("lyrics-size", vec![(LyricsSize::Small, "Small".into()), (LyricsSize::Medium, "Medium".into()), (LyricsSize::Large, "Large".into())], &l.size, self, |a, v, cx| a.update_settings(cx, |s| s.lyrics.size = v), cx).into_any_element()),
+                row(self, "Word Style", "In word-by-word lyrics, Bounce lifts each word a little as it's sung. Slide only lights it up. Classic is the lift from earlier versions", segmented("lyrics-style", vec![(LyricsStyle::Bounce, "Bounce".into()), (LyricsStyle::Slide, "Slide".into()), (LyricsStyle::Classic, "Classic".into())], &l.style, self, |a, v, cx| a.update_settings(cx, |s| s.lyrics.style = v), cx).into_any_element()),
                 row(self, "Dim inactive lines", "", switch("lyrics-blur", l.blur_inactive, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.blur_inactive = on), cx)),
                 row(self, "Letter-by-letter lyrics", "In word-by-word lyrics, each letter lifts as it's sung instead of the whole word at once", switch("lyrics-letters", l.letter_by_letter, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.letter_by_letter = on), cx)),
                 row(self, "Prefer syllable timing", "Keep looking for word-by-word timing when a source only times whole lines", switch("lyrics-syllables", l.prefer_syllables, self, |a, on, cx| {
@@ -1004,7 +1007,7 @@ impl Anora {
         let lastfm = match self.accounts.lastfm_user.clone() {
             Some(u) => row(self, &format!("Last.fm — {u}"), "Scrobbling", div().flex().gap(px(10.0)).child(switch("lfm-on", s.lastfm_enabled, self, |a, on, cx| a.update_settings(cx, |s| s.scrobble.lastfm_enabled = on), cx)).child(pill_button("lfm-out", None, "Disconnect", false, self, |a, _, cx| a.disconnect_lastfm(cx), cx)).into_any_element()),
             None => {
-                let (detail, control) = self.lastfm_connect(["lastfm_key", "lastfm_secret"], cx);
+                let (detail, control) = self.lastfm_connect(["lastfm_key", "lastfm_secret", "lastfm_user", "lastfm_password"], cx);
                 row(self, "Last.fm", detail, control)
             }
         };

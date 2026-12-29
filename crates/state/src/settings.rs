@@ -260,6 +260,19 @@ pub enum LyricsSize {
     Large,
 }
 
+/// What the words of word-timed lyrics do as they're sung.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LyricsStyle {
+    /// Each lights up and rises a little.
+    #[default]
+    Bounce,
+    /// Each only lights up.
+    Slide,
+    /// The lift from before "Bounce": a little higher, and slower to start.
+    Classic,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LyricsSettings {
@@ -271,6 +284,7 @@ pub struct LyricsSettings {
     /// Keep looking for word timing after a line-timed answer.
     pub prefer_syllables: bool,
     pub size: LyricsSize,
+    pub style: LyricsStyle,
     pub show_translation: bool,
     pub blur_inactive: bool,
     /// Word-timed lines lift letter by letter as the wipe reaches each one,
@@ -355,6 +369,7 @@ impl Default for LyricsSettings {
             disabled: Vec::new(),
             prefer_syllables: false,
             size: LyricsSize::Medium,
+            style: LyricsStyle::Bounce,
             show_translation: false,
             blur_inactive: true,
             letter_by_letter: false,
