@@ -120,7 +120,7 @@ private struct NowPlayingWidgetView: View {
             HStack(alignment: .top) {
                 Cover(data: state.song?.cover)
                 Spacer(minLength: 8)
-                if state.song != nil { playPause.font(.title2).foregroundStyle(accent).widgetAccentable() }
+                playPause.font(.title2).foregroundStyle(accent).widgetAccentable()
             }
             names
         }
@@ -132,18 +132,16 @@ private struct NowPlayingWidgetView: View {
             Cover(data: state.song?.cover, radius: 10)
             VStack(alignment: .leading, spacing: 10) {
                 names
-                if state.song != nil {
-                    HStack(spacing: 18) {
-                        Button(intent: PreviousSongIntent()) { Image(systemName: "backward.fill").frame(width: 36, height: 36) }
-                            .accessibilityLabel("Previous Song")
-                        playPause.font(.title)
-                        Button(intent: NextSongIntent()) { Image(systemName: "forward.fill").frame(width: 36, height: 36) }
-                            .accessibilityLabel("Next Song")
-                    }
-                    .font(.title3)
-                    .foregroundStyle(accent)
-                    .widgetAccentable()
+                HStack(spacing: 18) {
+                    Button(intent: PreviousSongIntent()) { Image(systemName: "backward.fill").frame(width: 36, height: 36) }
+                        .accessibilityLabel("Previous Song")
+                    playPause.font(.title)
+                    Button(intent: NextSongIntent()) { Image(systemName: "forward.fill").frame(width: 36, height: 36) }
+                        .accessibilityLabel("Next Song")
                 }
+                .font(.title3)
+                .foregroundStyle(accent)
+                .widgetAccentable()
             }
         }
         .buttonStyle(.plain)
@@ -156,7 +154,7 @@ private struct NowPlayingWidgetView: View {
                 Text(artist).font(.caption).lineLimit(2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if state.song != nil { playPause.font(.title3).buttonStyle(.plain) }
+            playPause.font(.title3).buttonStyle(.plain)
         }
     }
 }

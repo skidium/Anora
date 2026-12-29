@@ -149,8 +149,11 @@ struct PlayPauseIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause"
 
     @MainActor func perform() async throws -> some IntentResult {
-        try await Siri.ready(playing: true)
-        if Siri.player.playing { Siri.player.pause() } else { try await Siri.start { Siri.player.resume() } }
+        try await Siri.ready()
+        if Siri.player.track == nil {
+            guard let last = Siri.library.recent.first else { throw SiriError(localizedStringResource: "Nothing is playing in Anora.") }
+            try await Siri.start { Siri.player.play(last, source: .library) }
+        } else if Siri.player.playing { Siri.player.pause() } else { try await Siri.start { Siri.player.resume() } }
         return .result()
     }
 }
