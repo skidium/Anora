@@ -22,12 +22,24 @@
       "category": "entertainment",
       "screenshotURLs": [],
       "appPermissions": {
-        "entitlements": [],
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
         "privacy": {
           "NSLocalNetworkUsageDescription": "To play and control the music on your computer, on the same Wi-Fi."
         }
       },
       "versions": [
+        {
+          "version": "1.12.0",
+          "buildVersion": "1",
+          "date": "2026-12-29T21:05:13Z",
+          "localizedDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.12.0",
+          "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.12.0/Anora-iOS-1.12.0.ipa",
+          "size": 11785863,
+          "sha256": "1036f3799c38decc4281fd616459f0362429548c50ade36edf398b3e3af45f82",
+          "minOSVersion": "26.0"
+        },
         {
           "version": "1.11.0",
           "buildVersion": "1",
@@ -49,11 +61,11 @@
           "minOSVersion": "26.0"
         }
       ],
-      "version": "1.11.0",
-      "versionDate": "2026-12-28T16:32:27Z",
-      "versionDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.11.0",
-      "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.11.0/Anora-iOS-1.11.0.ipa",
-      "size": 8396014
+      "version": "1.12.0",
+      "versionDate": "2026-12-29T21:05:13Z",
+      "versionDescription": "What's new: https://github.com/skidium/Anora/releases/tag/v1.12.0",
+      "downloadURL": "https://github.com/skidium/Anora/releases/download/v1.12.0/Anora-iOS-1.12.0.ipa",
+      "size": 11785863
     }
   ],
   "news": []
