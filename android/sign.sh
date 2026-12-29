@@ -10,6 +10,6 @@ if command -v cygpath > /dev/null; then keys=$(cygpath -m "$keys") signer=$(cygp
 java -jar "$signer" sign --lineage "$keys/lineage" \
   --ks "$keys/old.keystore" --ks-pass pass:android \
   --next-signer --ks "$keys/anora.keystore" --ks-pass "file:$keys/password.txt" \
-  --in "$(dirname "$0")/app/build/outputs/apk/release/app-release.apk" --out "$1"
+  --in "$(dirname "$0")/app/build/outputs/apk/prod/release/app-prod-universal-release-unsigned.apk" --out "$1"
 rm -f "$1.idsig"
 java -jar "$signer" verify --verbose --print-certs "$1" | grep -E '^Verified|certificate (DN|SHA-256)'
