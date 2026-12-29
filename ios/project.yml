@@ -31,6 +31,9 @@ targets:
         CLANG_CXX_LANGUAGE_STANDARD: c++20
         CLANG_ENABLE_OBJC_ARC: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Discord's kit looks for one of Apple's Swift files through the app. Only on a real
+        # iPhone: without the first folder the app closes as it opens, though the simulator is fine.
+        LD_RUNPATH_SEARCH_PATHS: /usr/lib/swift @executable_path/Frameworks
         "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
         "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
         OTHER_LDFLAGS: -lanora_mobile -liconv -framework AudioToolbox -framework CoreAudio -framework Security

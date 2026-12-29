@@ -20,25 +20,15 @@ env:
   ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
   DISCORD_KIT_PASSWORD: ${{ secrets.DISCORD_KIT_PASSWORD }}
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+  # Siri's one-sentence requests need the iOS 27 tools.
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:
   ipa:
-    # This test branch only: GitHub is out of Macs with Xcode 27, so an older one tries the rest of the code too.
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { mac: xcode-27, xcode: Xcode_27.2 }
-          - { mac: macos-26, xcode: Xcode_26.6 }
-    runs-on: ${{ matrix.mac }}
-    env: { DEVELOPER_DIR: "/Applications/${{ matrix.xcode }}.app/Contents/Developer" }
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Leave out Siri's one-sentence requests, which need Xcode 27
-        if: matrix.mac == 'macos-26'
-        run: |
-          sed -i '' '/^\/\/ MARK: - "Play Rather Lie/,$d' ios/Anora/Siri.swift
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
@@ -60,10 +50,12 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Anora.app Payload/
           # Nobody's signature, but it tells the sideloading app about the folder shared with the widgets.
           kit=Payload/Anora.app/Frameworks/discord_partner_sdk.framework
+          # A real iPhone closes the app as it opens without this, and the simulator can't show it.
+          otool -l Payload/Anora.app/Anora | grep "path /usr/lib/swift "
           if [ -d "$kit" ]; then codesign --force --sign - "$kit"; fi
           for part in Payload/Anora.app/PlugIns/AnoraWidgets.appex Payload/Anora.app; do
             codesign --force --sign - --entitlements ios/Anora/Anora.entitlements "$part"
           done
           zip -qry Anora-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: "ipa-${{ matrix.mac }}", path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
+        with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
