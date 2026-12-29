@@ -115,13 +115,17 @@ final class AnoraUITests: XCTestCase {
             sleep(1)
         }
         element("sign-in-lastfm").tap()
-        XCTAssert(element("lastfm-key").waitForExistence(timeout: 5), "No fields for a Last.fm key")
-        element("lastfm-key").tap()
-        element("lastfm-key").typeText("abc")
-        element("lastfm-secret").tap()
-        element("lastfm-secret").typeText("abc\n")
-        XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
-        shot("30 Last.fm key")
+        // A build with Anora's own key asks for a name and password instead.
+        if element("lastfm-key").waitForExistence(timeout: 5) {
+            element("lastfm-key").tap()
+            element("lastfm-key").typeText("abc")
+            element("lastfm-secret").tap()
+            element("lastfm-secret").typeText("abc\n")
+            XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
+        } else {
+            XCTAssert(element("lastfm-password").exists, "No fields for Last.fm")
+        }
+        shot("30 Last.fm")
         app.buttons["Not Now"].firstMatch.tap()
         XCTAssert(element("top-pick").waitForExistence(timeout: 40), "Home didn't load")
     }

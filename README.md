@@ -141,7 +141,7 @@ On macOS and Linux, Anora doesn't update itself yet: download the new version fr
 Anora has one sign-in screen for everything. It opens from the setup guide the first time, and later from **Sign In** at the bottom of the sidebar or **Settings › Account**. At the top, pick **Name and Password** (recommended) or **Browser Extension**.
 
 - **YouTube Music and Spotify**: click **Sign In**. The service's own page opens in a window beside it (this uses your Chrome, Edge or Brave). Type your account name and password there. Once you're signed in, Anora notices, closes the window and keeps that sign-in fresh. If the window stays open, click **I'm Signed In**. Google and Spotify don't let other apps ask for your password, so Anora never sees it.
-- **Last.fm**: click **Create API Account** (free: any name, leave the callback empty), paste the API key and shared secret, click **Save & Connect**, and approve Anora on the Last.fm page that opens.
+- **Last.fm**: type your Last.fm name and password and click **Sign In**. The password goes only to Last.fm, over a secure connection, and Anora doesn't keep it. Prefer not to type it? **Use Browser** lets you approve Anora on Last.fm's own page. A copy of Anora built without a Last.fm key asks for your own free API key and secret first.
 
 Everything Anora keeps for an account goes in the system's keychain (Credential Manager on Windows, Keychain on macOS, the Secret Service on Linux), never in a file.
 

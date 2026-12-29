@@ -62,12 +62,22 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
+/// The API key and secret: the listener's own, else the ones this build was made with.
+fn lastfm_api() -> Option<(String, String)> {
+    if let Some(api) = Secrets.get_json::<Value>(KEY_LASTFM_API) {
+        return Some((api["key"].as_str()?.into(), api["secret"].as_str()?.into()));
+    }
+    let (key, secret) = (option_env!("ANORA_LASTFM_API_KEY")?, option_env!("ANORA_LASTFM_SECRET")?);
+    // A build server without the key sets it to nothing.
+    (!key.is_empty() && !secret.is_empty()).then(|| (key.into(), secret.into()))
+}
+
 fn lastfm() -> Option<LastFm> {
-    let api = Secrets.get_json::<Value>(KEY_LASTFM_API)?;
+    let (api_key, secret) = lastfm_api()?;
     let session = Secrets.get_json::<Value>(KEY_LASTFM_SESSION);
     Some(LastFm {
-        api_key: api["key"].as_str()?.into(),
-        secret: api["secret"].as_str()?.into(),
+        api_key,
+        secret,
         session_key: session.and_then(|s| s["key"].as_str().map(String::from)),
     })
 }
@@ -111,7 +121,7 @@ impl Accounts {
         let lastfm = Secrets.get_json::<Value>(KEY_LASTFM_SESSION).map(|s| json!({ "name": s["name"], "expired": false }));
         let listenbrainz = Secrets.get_json::<Value>(KEY_LISTENBRAINZ).map(|s| json!({ "name": s["name"], "expired": false }));
         let navidrome = navidrome::login().map(|l| json!({ "name": l.user, "expired": false }));
-        json!({ "navidrome": navidrome, "youtube": youtube, "spotify": spotify, "lastfm": lastfm, "listenbrainz": listenbrainz, "lastfm_key": Secrets.get(KEY_LASTFM_API).is_some() })
+        json!({ "navidrome": navidrome, "youtube": youtube, "spotify": spotify, "lastfm": lastfm, "listenbrainz": listenbrainz, "lastfm_key": lastfm_api().is_some() })
     }
 
     /// Keeps the login a service's own page left in the app's sign-in screen.
@@ -169,10 +179,26 @@ impl Accounts {
     /// Whether the listener has approved Anora by now.
     pub fn lastfm_finish(&self) -> Result<Value> {
         let token = self.lastfm_token.lock().clone().context("Connect Last.fm again")?;
-        let mut fm = lastfm().context("Add a Last.fm API key first")?;
+        let fm = lastfm().context("Add a Last.fm API key first")?;
         let Ok((key, name)) = fm.get_session(&token) else { return Ok(json!(false)) };
-        Secrets.set_json(KEY_LASTFM_SESSION, &json!({ "key": key, "name": name }))?;
         *self.lastfm_token.lock() = None;
+        self.lastfm_keep(fm, key, name)
+    }
+
+    /// Signs in by name and password. Only the session Last.fm gives back is kept.
+    pub fn lastfm_sign_in(&self, user: &str, password: &str) -> Result<Value> {
+        let fm = lastfm().context("Add a Last.fm API key first")?;
+        let (key, name) = fm.sign_in(user.trim(), password).inspect_err(|e| {
+            // Code 10: the listener's own key is no good, so the app asks for one again.
+            if format!("{e:#}").contains(r#""error":10"#) {
+                Secrets.delete(KEY_LASTFM_API);
+            }
+        })?;
+        self.lastfm_keep(fm, key, name)
+    }
+
+    fn lastfm_keep(&self, mut fm: LastFm, key: String, name: String) -> Result<Value> {
+        Secrets.set_json(KEY_LASTFM_SESSION, &json!({ "key": key, "name": name }))?;
         fm.session_key = Some(key);
         self.plays.lock().lastfm = Some(fm);
         Ok(json!(true))

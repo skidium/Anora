@@ -144,6 +144,31 @@ struct RewindIntent: AudioPlaybackIntent {
     }
 }
 
+/// The widgets' play button.
+struct PlayPauseIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Play or Pause"
+
+    @MainActor func perform() async throws -> some IntentResult {
+        try await Siri.ready(playing: true)
+        if Siri.player.playing { Siri.player.pause() } else { try await Siri.start { Siri.player.resume() } }
+        return .result()
+    }
+}
+
+/// A cover on the Recently Played widget.
+struct PlayRecentIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "Play a Recent Song"
+    static let isDiscoverable = false
+    @Parameter(title: "Song") var id: String
+
+    @MainActor func perform() async throws -> some IntentResult {
+        try await Siri.ready()
+        guard let track = Siri.library.recent.first(where: { $0.videoId == id }) else { throw SiriError(localizedStringResource: "That song is no longer in Recently Played.") }
+        try await Siri.start { Siri.player.play(track, source: .library) }
+        return .result()
+    }
+}
+
 struct NextSongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Next Song"
 

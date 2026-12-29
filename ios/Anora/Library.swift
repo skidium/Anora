@@ -67,6 +67,7 @@ final class Library {
         guard !mobile.privateSession else { return }
         mobile.record(track)
         recent = Array(([track] + recent.filter { $0.videoId != track.videoId }).prefix(50))
+        WidgetFeed.update()
     }
 
     private func save() {
