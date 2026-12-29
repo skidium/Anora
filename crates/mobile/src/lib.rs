@@ -89,6 +89,7 @@ enum Command {
     AccountPlaylists { account: Account },
     LastfmStart { key: Option<String>, secret: Option<String> },
     LastfmFinish,
+    LastfmSignIn { user: String, password: String },
     ListenbrainzConnect { token: String },
     Private { on: bool },
     // Playing
@@ -297,6 +298,7 @@ fn carry_out(core: &Arc<Core>, command: Command) -> Result<Value> {
         Command::AccountPlaylists { account } => serde_json::to_value(accounts::playlists(yt, account)?)?,
         Command::LastfmStart { key, secret } => core.accounts.lastfm_start(key, secret)?,
         Command::LastfmFinish => core.accounts.lastfm_finish()?,
+        Command::LastfmSignIn { user, password } => core.accounts.lastfm_sign_in(&user, &password)?,
         Command::ListenbrainzConnect { token } => core.accounts.listenbrainz_connect(&token)?,
         Command::Private { on } => {
             core.accounts.set_private(on);

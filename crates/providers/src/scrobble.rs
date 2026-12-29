@@ -70,9 +70,21 @@ impl LastFm {
     /// Step two, once approved: the session key and the user name.
     pub fn get_session(&self, token: &str) -> Result<(String, String)> {
         let v = self.call("auth.getSession", vec![("token", token.into())], true)?;
-        let key = v.pointer("/session/key").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("not approved yet"))?;
-        let name = v.pointer("/session/name").and_then(Value::as_str).unwrap_or("").to_string();
-        Ok((key.into(), name))
+        Self::session(&v).ok_or_else(|| anyhow::anyhow!("not approved yet"))
+    }
+
+    /// Signing in by name and password, which go to Last.fm and nowhere else.
+    pub fn sign_in(&self, user: &str, password: &str) -> Result<(String, String)> {
+        let v = self.call("auth.getMobileSession", vec![("username", user.into()), ("password", password.into())], true).map_err(|e| {
+            // Code 4, in the reply of a refused request.
+            if format!("{e:#}").contains(r#""error":4"#) { anyhow::anyhow!("Last.fm says that name or password is wrong") } else { e }
+        })?;
+        Self::session(&v).ok_or_else(|| anyhow::anyhow!("Last.fm didn't sign you in"))
+    }
+
+    fn session(v: &Value) -> Option<(String, String)> {
+        let key = v.pointer("/session/key").and_then(Value::as_str)?;
+        Some((key.into(), v.pointer("/session/name").and_then(Value::as_str).unwrap_or("").into()))
     }
 
     fn sk(&self) -> Result<String> {

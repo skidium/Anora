@@ -292,6 +292,8 @@ final class Player {
 
     private func showNowPlaying() {
         showStar()
+        WidgetFeed.update()
+        DiscordStatus.shared.update()
         let center = MPNowPlayingInfoCenter.default()
         // The lock screen is for what this phone plays.
         guard let track, state.device == nil else {

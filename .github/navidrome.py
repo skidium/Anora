@@ -4,6 +4,8 @@ from urllib.parse import parse_qs, urlparse
 
 SONGS = [dict(id=f's{i}', title=f'Server Song {i}', artist='Test Band', artistId='ar1', album='Test Album', albumId='al1',
               coverArt='al1', duration=60, track=i, suffix='wav') for i in range(1, 5)]
+# One real song, for its lyrics.
+SONGS[0].update(title='RATHER LIE', artist='Playboi Carti & The Weeknd', duration=209)
 ALBUM = dict(id='al1', name='Test Album', artist='Test Band', artistId='ar1', coverArt='al1', year=2020, songCount=4, duration=240)
 ARTIST = dict(id='ar1', name='Test Band', coverArt='al1', albumCount=1)
 MIX = dict(id='p1', name='My Mix', songCount=2, duration=120, coverArt='al1')

@@ -17,6 +17,9 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  ANORA_LASTFM_API_KEY: ${{ secrets.ANORA_LASTFM_API_KEY }}
+  ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
+  DISCORD_KIT_PASSWORD: ${{ secrets.DISCORD_KIT_PASSWORD }}
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
   # Siri's one-sentence requests need the iOS 27 tools.
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
@@ -25,7 +28,7 @@ jobs:
   # One job: GitHub is often short of Macs, and a second one may never start.
   iphone:
     runs-on: xcode-27
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -33,6 +36,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { cache-on-failure: true }
       - run: brew install xcodegen && cd ios && xcodegen
+      - run: sh .github/discord-kit.sh
       - run: cargo build --release -p mobile --target aarch64-apple-ios
       - run: >
           xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
@@ -41,6 +45,14 @@ jobs:
         run: |
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Anora.app Payload/
+          # Nobody's signature, but it tells the sideloading app about the folder shared with the widgets.
+          kit=Payload/Anora.app/Frameworks/discord_partner_sdk.framework
+          # A real iPhone closes the app as it opens without this, and the simulator can't show it.
+          otool -l Payload/Anora.app/Anora | grep "path /usr/lib/swift "
+          if [ -d "$kit" ]; then codesign --force --sign - "$kit"; fi
+          for part in Payload/Anora.app/PlugIns/AnoraWidgets.appex Payload/Anora.app; do
+            codesign --force --sign - --entitlements ios/Anora/Anora.entitlements "$part"
+          done
           zip -qry Anora-iOS-unsigned.ipa Payload
       - uses: actions/upload-artifact@v4
         with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
@@ -64,7 +76,7 @@ jobs:
           exit $passed
       - if: always()
         continue-on-error: true
-        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetMediumQuality
+        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetHighestQuality
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: film, path: film.mp4 }

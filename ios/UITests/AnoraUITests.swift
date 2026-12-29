@@ -98,6 +98,58 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(app.buttons["Spotify Playlists"].firstMatch.waitForExistence(timeout: 5), "Going back twice didn't show the Library")
     }
 
+    /// The widget on the Home Screen shows the song and its button works.
+    func testWidget() {
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Navidrome"].firstMatch.tap()
+        if element("navidrome-server").waitForExistence(timeout: 5) {
+            element("navidrome-server").tap()
+            element("navidrome-server").typeText("127.0.0.1:4533")
+            app.textFields["Username"].tap()
+            app.textFields["Username"].typeText("test")
+            app.secureTextFields["Password"].tap()
+            app.secureTextFields["Password"].typeText("test\n")
+        }
+        XCTAssert(element("card-album").waitForExistence(timeout: 20), "The server's music didn't load")
+        element("card-album").tap()
+        XCTAssert(element("track").waitForExistence(timeout: 10))
+        app.buttons.matching(NSPredicate(format: "identifier == 'track' AND label CONTAINS 'Server Song 1'")).firstMatch.tap()
+        sleep(3)
+        XCUIDevice.shared.press(.home)
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        sleep(2)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).press(forDuration: 2)
+        sleep(1)
+        keep("18 Home Screen")
+        if home.buttons["Edit"].waitForExistence(timeout: 5) { home.buttons["Edit"].tap() }
+        if home.buttons["Add Widget"].waitForExistence(timeout: 5) { home.buttons["Add Widget"].tap() }
+        let search = home.searchFields.firstMatch
+        guard search.waitForExistence(timeout: 15) else { keep("18 No gallery"); print(home.debugDescription); return XCTFail("The list of widgets didn't open") }
+        search.tap()
+        search.typeText("Anora")
+        sleep(3)
+        keep("18 Widgets")
+        let found = home.collectionViews.cells.matching(NSPredicate(format: "label CONTAINS 'Anora'")).firstMatch
+        if found.waitForExistence(timeout: 5) { found.tap() } else { home.staticTexts["Anora"].firstMatch.tap() }
+        sleep(3)
+        keep("18 Widget sizes")
+        let add = home.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Widget'")).firstMatch
+        guard add.waitForExistence(timeout: 5) else { print(home.debugDescription); return XCTFail("The widget couldn't be added") }
+        add.tap()
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        let song = home.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Server Song'")).firstMatch
+        let shown = song.waitForExistence(timeout: 15)
+        keep("18 Widget")
+        if !shown { print(home.debugDescription) }
+        XCTAssert(shown, "The widget doesn't show the song")
+        let pause = home.buttons["Pause"].firstMatch
+        XCTAssert(pause.exists, "The widget has no pause button")
+        if pause.exists { pause.tap() }
+        XCTAssert(home.buttons["Play"].firstMatch.waitForExistence(timeout: 10), "The widget's button did nothing")
+        keep("18 Widget, paused")
+    }
+
     /// The first start offers to sign in, on each service's own page.
     func testSignIn() {
         app.terminate()
@@ -115,13 +167,17 @@ final class AnoraUITests: XCTestCase {
             sleep(1)
         }
         element("sign-in-lastfm").tap()
-        XCTAssert(element("lastfm-key").waitForExistence(timeout: 5), "No fields for a Last.fm key")
-        element("lastfm-key").tap()
-        element("lastfm-key").typeText("abc")
-        element("lastfm-secret").tap()
-        element("lastfm-secret").typeText("abc\n")
-        XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
-        shot("30 Last.fm key")
+        // A build with Anora's own key asks for a name and password instead.
+        if element("lastfm-key").waitForExistence(timeout: 5) {
+            element("lastfm-key").tap()
+            element("lastfm-key").typeText("abc")
+            element("lastfm-secret").tap()
+            element("lastfm-secret").typeText("abc\n")
+            XCTAssert(app.staticTexts["A Last.fm API key and shared secret are each 32 letters and digits"].waitForExistence(timeout: 10), "A wrong key wasn't explained")
+        } else {
+            XCTAssert(element("lastfm-password").exists, "No fields for Last.fm")
+        }
+        shot("30 Last.fm")
         app.buttons["Not Now"].firstMatch.tap()
         XCTAssert(element("top-pick").waitForExistence(timeout: 40), "Home didn't load")
     }
@@ -201,6 +257,72 @@ final class AnoraUITests: XCTestCase {
         sleep(2)
         shot("16 Artist from the menu")
         XCTAssert(loaded, "The artist didn't load from the menu")
+    }
+
+    /// The menu on the song's name, then both ways the words of lyrics can move. Watch the film for these.
+    func testNameMenuAndWordStyles() {
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Navidrome"].firstMatch.tap()
+        if element("navidrome-server").waitForExistence(timeout: 5) {
+            element("navidrome-server").tap()
+            element("navidrome-server").typeText("127.0.0.1:4533")
+            app.textFields["Username"].tap()
+            app.textFields["Username"].typeText("test")
+            app.secureTextFields["Password"].tap()
+            app.secureTextFields["Password"].typeText("test\n")
+        }
+        XCTAssert(element("card-album").waitForExistence(timeout: 20), "The server's music didn't load")
+        element("card-album").tap()
+        XCTAssert(element("track").waitForExistence(timeout: 10))
+        // The row's "More" button goes by the same name.
+        app.buttons.matching(NSPredicate(format: "identifier == 'track' AND label != 'More'")).firstMatch.tap()
+        closeRefusal()
+        element("mini-player").tap()
+        XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
+        sleep(2)
+        let ways = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Go to Artist'")).firstMatch
+        for turn in 1...2 {
+            element("song-name").tap()
+            XCTAssert(ways.waitForExistence(timeout: 3), "The name has no menu")
+            sleep(1)
+            shot("20 Name menu \(turn)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            shot("20 Name menu closed \(turn)")
+            sleep(2)
+        }
+        let before = element("song-name").label
+        element("song-name").swipeLeft()
+        sleep(2)
+        XCTAssertNotEqual(element("song-name").label, before, "Swiping the name didn't change the song")
+        element("song-name").swipeRight()
+        sleep(2)
+        XCTAssertEqual(element("song-name").label, before, "Swiping back didn't bring the song back")
+        app.buttons["Lyrics"].firstMatch.tap()
+        sleep(25)
+        shot("21 Bounce")
+        drag(from: 0.085, to: 0.8)
+        app.tabBars.buttons["Home"].tap()
+        app.buttons["Settings"].firstMatch.tap()
+        let style = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Word Style'")).firstMatch
+        for _ in 0..<8 where !style.isHittable { app.swipeUp() }
+        shot("22 Word Style")
+        style.tap()
+        app.buttons["Slide"].firstMatch.tap()
+        sleep(1)
+        shot("22 Slide chosen")
+        element("mini-player").tap()
+        if !element("lyrics").waitForExistence(timeout: 3) { app.buttons["Lyrics"].firstMatch.tap() }
+        sleep(12)
+        shot("23 Slide")
+        element("song-name").tap()
+        XCTAssert(ways.waitForExistence(timeout: 3), "The name has no menu over the lyrics")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        sleep(2)
+        element("song-name").tap()
+        ways.tap()
+        XCTAssert(element("play-pause").waitForNonExistence(timeout: 5), "Go to Artist didn't leave the player")
+        sleep(2)
+        shot("24 Artist from the name")
     }
 
     /// Two singers, one of them on the right, and adlibs.

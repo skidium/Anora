@@ -11,6 +11,7 @@ struct SongName: View {
     /// The player shares one between its names and its cover, so they move as one.
     var shared: SongStrip?
     @Environment(Player.self) private var player
+    @Environment(Router.self) private var router
     @State private var own = SongStrip()
     @State private var width: CGFloat = 1
 
@@ -41,9 +42,7 @@ struct SongName: View {
         .contentShape(.rect)
         .overlay {
             if style != .mini, let track = player.track {
-                Menu { GoTo(track: track, source: player.source) } label: { Color.clear.contentShape(.rect) }
-                    .menuOrder(.fixed)
-                    .buttonStyle(.plain)
+                NameMenu(ways: Way.from(track, source: player.source)) { router.open($0) }
                     .accessibilityLabel("\(track.title), \(track.artistLine)")
                     .accessibilityIdentifier("song-name")
             }
@@ -79,6 +78,59 @@ struct SongName: View {
         }
         .padding(.leading, -lead)
         .padding(.vertical, -4)
+    }
+}
+
+/// An unseen button over the song's name that opens its menu. SwiftUI's own `Menu` folds back into
+/// its label, and with nothing in the label a pale box stayed over the name for a moment.
+private struct NameMenu: UIViewRepresentable {
+    var ways: [Way]
+    var open: (Route) -> Void
+
+    final class Unseen: UIButton {
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                             highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? { nothing }
+        override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                             dismissalPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? { nothing }
+
+        private var nothing: UITargetedPreview? {
+            guard window != nil else { return nil }
+            let look = UIPreviewParameters()
+            look.backgroundColor = .clear
+            look.visiblePath = UIBezierPath(rect: CGRect(x: 0, y: bounds.midY, width: 1, height: 1))
+            look.shadowPath = UIBezierPath()
+            return UITargetedPreview(view: self, parameters: look)
+        }
+    }
+
+    func makeUIView(context: Context) -> Unseen {
+        let button = Unseen()
+        button.showsMenuAsPrimaryAction = true
+        button.preferredMenuElementOrder = .fixed
+        button.setContentHuggingPriority(.fittingSizeLevel, for: .horizontal)
+        button.setContentHuggingPriority(.fittingSizeLevel, for: .vertical)
+        return button
+    }
+
+    func updateUIView(_ button: Unseen, context: Context) {
+        // Asked for as it opens: a new menu on every redraw would close an open one.
+        let now = self
+        context.coordinator.menu = { now.items(now.ways) }
+        if button.menu == nil {
+            let coordinator = context.coordinator
+            button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { $0(coordinator.menu()) }])
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    @MainActor final class Coordinator { var menu: () -> [UIMenuElement] = { [] } }
+
+    private func items(_ ways: [Way]) -> [UIMenuElement] {
+        ways.map { way in
+            let image = UIImage(systemName: way.symbol)
+            guard let route = way.route else { return UIMenu(title: way.title, subtitle: way.detail, image: image, children: items(way.ways)) }
+            return UIAction(title: way.title, subtitle: way.detail, image: image) { _ in open(route) }
+        }
     }
 }
 

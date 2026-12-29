@@ -166,6 +166,7 @@ struct AccountsStart: ViewModifier {
             }
             .onChange(of: library.mobile.privateSession, initial: true) { _, on in
                 Task { let _: Nothing? = try? await Core.call(Command(cmd: "private", on: on), on: Core.player) }
+                DiscordStatus.shared.update()
             }
     }
 }
@@ -184,6 +185,8 @@ struct SignInView: View {
     @State private var token = ""
     @State private var key = ""
     @State private var secret = ""
+    @State private var user = ""
+    @State private var password = ""
 
     var body: some View {
         @Bindable var store = library.mobile
@@ -200,12 +203,15 @@ struct SignInView: View {
             } footer: {
                 Text("You sign in on the service's own page, which closes by itself. Anora never sees your password.")
             }
+            DiscordSection()
             Section {
                 row(.lastfm)
-                if enteringKey { keyFields }
+                if enteringKey, !connected(.lastfm) {
+                    if logins?.lastfmKey == true { passwordFields } else { keyFields }
+                }
                 if connected(.lastfm) { Toggle("Send Plays to Last.fm", isOn: $store.choices.lastfm) }
             } footer: {
-                Text("Last.fm needs a free API key of your own. You only enter it once.")
+                Text(logins?.lastfmKey == false ? "Last.fm needs a free API key of your own. You only enter it once." : "Your name and password go only to Last.fm. Anora keeps the sign-in it gives back, not your password.")
             }
             Section {
                 row(.listenbrainz)
@@ -321,16 +327,36 @@ struct SignInView: View {
             .accessibilityIdentifier("lastfm-connect")
     }
 
+    @ViewBuilder private var passwordFields: some View {
+        TextField("Last.fm username", text: $user).accessibilityIdentifier("lastfm-user")
+            .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+        SecureField("Password", text: $password).accessibilityIdentifier("lastfm-password")
+            .textContentType(.password)
+            .submitLabel(.go)
+            .onSubmit(signInToLastfm)
+        Button("Sign In", action: signInToLastfm)
+            .disabled(user.isEmpty || password.isEmpty || busy != nil)
+            .accessibilityIdentifier("lastfm-sign-in")
+        // Last.fm may turn names and passwords away for a key without its Pro plan; its own page always works.
+        Button("Use Last.fm's Page Instead") { connect() }
+            .disabled(busy != nil)
+    }
+
+    private func signInToLastfm() {
+        guard !user.isEmpty, !password.isEmpty, busy == nil else { return }
+        run(.lastfm) {
+            defer { password = "" }
+            let _: Bool = try await Core.page(Command(cmd: "lastfm_sign_in", user: user, password: password))
+            enteringKey = false
+        }
+    }
+
     private func start(_ account: Account) {
         problems[account] = nil
         if account.page != nil {
             page = account
         } else if account == .listenbrainz {
             enteringToken = true
-        } else if logins?.lastfmKey == true, !enteringKey {
-            // The fields come up as well, in case the kept key is wrong.
-            connect()
-            enteringKey = true
         } else {
             enteringKey = true
         }

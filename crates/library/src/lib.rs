@@ -70,13 +70,12 @@ fn match_title(title: &str) -> String {
 /// looked up and not found, `None` when it was never looked up.
 pub fn remembered_match(db: &storage::Database, spotify_id: &str) -> Option<Option<Track>> {
     let v = db.cache_get(&format!("spotify-match2:{spotify_id}"))?;
-    // "none" since 1.0.10. Older misses ("missing", "miss") are asked again:
-    // many were empty answers to a burst of searches, or searches made as the
-    // signed-in account, which YouTube Music answers with fewer songs.
-    if v == "none" {
+    // "no video" since 1.12.0. Older misses are asked again: videos weren't
+    // looked through, and the first ones could be empty answers.
+    if v == "no video" {
         return Some(None);
     }
-    if v == "missing" || v == "miss" {
+    if ["none", "missing", "miss"].contains(&v.as_str()) {
         return None;
     }
     serde_json::from_str::<Track>(&v).ok().map(Some)
@@ -109,7 +108,7 @@ pub fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&T
     let key = format!("spotify-match2:{spotify_id}");
     let stored = match found {
         Some(t) => serde_json::to_string(t).ok().map(|v| (v, MATCH_FOUND_TTL)),
-        None => Some(("none".to_string(), MATCH_MISSING_TTL)),
+        None => Some(("no video".to_string(), MATCH_MISSING_TTL)),
     };
     if let Some((v, ttl)) = stored {
         let _ = db.cache_put(&key, &v, ttl);
