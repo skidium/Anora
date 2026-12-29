@@ -37,7 +37,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Leave out Siri's one-sentence requests, which need Xcode 27
         if: matrix.mac == 'macos-26'
-        run: sed -i '' '/^\/\/ MARK: - "Play Rather Lie/,$d' ios/Anora/Siri.swift
+        run: |
+          sed -i '' '/^\/\/ MARK: - "Play Rather Lie/,$d' ios/Anora/Siri.swift
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-apple-ios }
       - uses: Swatinem/rust-cache@v2
