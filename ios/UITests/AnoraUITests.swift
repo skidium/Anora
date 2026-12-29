@@ -98,6 +98,58 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(app.buttons["Spotify Playlists"].firstMatch.waitForExistence(timeout: 5), "Going back twice didn't show the Library")
     }
 
+    /// The widget on the Home Screen shows the song and its button works.
+    func testWidget() {
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Navidrome"].firstMatch.tap()
+        if element("navidrome-server").waitForExistence(timeout: 5) {
+            element("navidrome-server").tap()
+            element("navidrome-server").typeText("127.0.0.1:4533")
+            app.textFields["Username"].tap()
+            app.textFields["Username"].typeText("test")
+            app.secureTextFields["Password"].tap()
+            app.secureTextFields["Password"].typeText("test\n")
+        }
+        XCTAssert(element("card-album").waitForExistence(timeout: 20), "The server's music didn't load")
+        element("card-album").tap()
+        XCTAssert(element("track").waitForExistence(timeout: 10))
+        app.buttons.matching(NSPredicate(format: "identifier == 'track' AND label CONTAINS 'Server Song 1'")).firstMatch.tap()
+        sleep(3)
+        XCUIDevice.shared.press(.home)
+        let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        sleep(2)
+        home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72)).press(forDuration: 2)
+        sleep(1)
+        keep("18 Home Screen")
+        if home.buttons["Edit"].waitForExistence(timeout: 5) { home.buttons["Edit"].tap() }
+        if home.buttons["Add Widget"].waitForExistence(timeout: 5) { home.buttons["Add Widget"].tap() }
+        let search = home.searchFields.firstMatch
+        guard search.waitForExistence(timeout: 15) else { keep("18 No gallery"); print(home.debugDescription); return XCTFail("The list of widgets didn't open") }
+        search.tap()
+        search.typeText("Anora")
+        sleep(3)
+        keep("18 Widgets")
+        let found = home.collectionViews.cells.matching(NSPredicate(format: "label CONTAINS 'Anora'")).firstMatch
+        if found.waitForExistence(timeout: 5) { found.tap() } else { home.staticTexts["Anora"].firstMatch.tap() }
+        sleep(3)
+        keep("18 Widget sizes")
+        let add = home.buttons.matching(NSPredicate(format: "label CONTAINS 'Add Widget'")).firstMatch
+        guard add.waitForExistence(timeout: 5) else { print(home.debugDescription); return XCTFail("The widget couldn't be added") }
+        add.tap()
+        sleep(2)
+        XCUIDevice.shared.press(.home)
+        let song = home.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Server Song'")).firstMatch
+        let shown = song.waitForExistence(timeout: 15)
+        keep("18 Widget")
+        if !shown { print(home.debugDescription) }
+        XCTAssert(shown, "The widget doesn't show the song")
+        let pause = home.buttons["Pause"].firstMatch
+        XCTAssert(pause.exists, "The widget has no pause button")
+        if pause.exists { pause.tap() }
+        XCTAssert(home.buttons["Play"].firstMatch.waitForExistence(timeout: 10), "The widget's button did nothing")
+        keep("18 Widget, paused")
+    }
+
     /// The first start offers to sign in, on each service's own page.
     func testSignIn() {
         app.terminate()

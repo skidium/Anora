@@ -46,9 +46,9 @@ struct Moment: TimelineEntry {
 /// The app asks for a new look whenever something changes, so none is planned ahead.
 struct Feed: TimelineProvider {
     func placeholder(in context: Context) -> Moment { Moment(state: WidgetState()) }
-    func getSnapshot(in context: Context, completion: @escaping (Moment) -> Void) { completion(Moment(state: .read())) }
+    func getSnapshot(in context: Context, completion: @escaping (Moment) -> Void) { WidgetState.read { completion(Moment(state: $0)) } }
     func getTimeline(in context: Context, completion: @escaping (Timeline<Moment>) -> Void) {
-        completion(Timeline(entries: [Moment(state: .read())], policy: .never))
+        WidgetState.read { completion(Timeline(entries: [Moment(state: $0)], policy: .never)) }
     }
 }
 
