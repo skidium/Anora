@@ -27,6 +27,8 @@ struct Choices: Codable, Equatable {
     var letters = false
     /// "bounce" (or nothing chosen yet) or "slide".
     var lyricsStyle: String?
+    /// Lines without word times are swept through anyway, unless turned off.
+    var guessWords: Bool?
     var lastfm = true
     var listenbrainz = true
     var nowPlaying = true

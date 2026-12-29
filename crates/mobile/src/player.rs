@@ -254,13 +254,16 @@ impl Core {
     }
 
     /// A computer's buttons for the music on this phone.
-    pub fn obey(self: &Arc<Self>, order: &str) -> Result<()> {
+    pub fn obey(self: &Arc<Self>, order: &str, to: Option<f64>) -> Result<()> {
         let playing = self.wants();
         match order {
             "pause" => drop(self.pause()),
             "next" => drop(self.next()?),
             "back" => drop(self.back()?),
             "play" => {}
+            "seek" => return to.filter(|t| t.is_finite()).map_or(Ok(()), |t| self.seek(t.max(0.0)).map(drop)),
+            "shuffle" => return Ok(drop(self.edit(|p| p.toggle_shuffle()))),
+            "repeat" => return Ok(drop(self.edit(|p| p.cycle_repeat()))),
             _ => return Ok(()),
         }
         // The app has to ask for the sound before anything starts.

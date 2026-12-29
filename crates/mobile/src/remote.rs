@@ -415,7 +415,7 @@ impl Core {
                 self.pause();
             }
         } else if let Some(order) = message["do"]["cmd"].as_str() {
-            if let Err(e) = self.obey(order) {
+            if let Err(e) = self.obey(order, message["do"]["to"].as_f64()) {
                 log::info!("the computer's {order} didn't work: {e:#}");
             }
         } else if let Some(hand) = message.get("hand") {

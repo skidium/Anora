@@ -584,6 +584,10 @@ struct MobileSettingsView: View {
                             Text("Each letter rises by itself, instead of the whole word at once.")
                         }
                     }
+                    Toggle(isOn: Binding { store.choices.guessWords ?? true } set: { store.choices.guessWords = $0 }) {
+                        Text("Simulated Word Sync")
+                        Text("When a song's lyrics are only timed line by line, light the words one after another anyway. Off lights the whole line at once.")
+                    }
                     Toggle(isOn: $store.preferSyllables) {
                         Text("Prefer Syllable Timing")
                         Text("Keep looking for word-by-word timing when a source only times whole lines.")

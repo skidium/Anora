@@ -905,7 +905,7 @@ struct LyricsView: View {
                         } label: {
                             LineView(line: line, until: !lyrics.synced ? line.start : i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
                                      active: active,
-                                     size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters, bounces: choices.lyricsStyle != "slide" && !still) { places.heights[i] = $0 }
+                                     size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters, guesses: choices.guessWords ?? true, bounces: choices.lyricsStyle != "slide" && !still) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
@@ -1091,6 +1091,7 @@ private struct LineView: View {
     var active: Bool
     var size: CGFloat
     var letters: Bool
+    var guesses: Bool
     var bounces: Bool
     /// Told the height without the adlib.
     var measured: (CGFloat) -> Void
@@ -1109,7 +1110,7 @@ private struct LineView: View {
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active, raised: active ? 1 : 0, rise: bounces ? size * 0.055 : 0, letters: letters)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active, raised: active ? 1 : 0, rise: bounces ? size * 0.055 : 0, letters: letters, guesses: guesses)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words)
                         .animation(Glide.curve) { $0.textRenderer(singing) }
@@ -1192,6 +1193,8 @@ private struct Singing: TextRenderer {
     var rise: CGFloat
     /// Each letter rises by itself as the white reaches it.
     var letters: Bool
+    /// A line without word times is swept from its start to its end; else it lights up whole.
+    var guesses: Bool
 
     /// How far a word is up, 0 to 1, some milliseconds after its start: a spring that doesn't swing.
     private static func lift(_ after: Double) -> Double {
@@ -1239,7 +1242,7 @@ private struct Singing: TextRenderer {
             if let word = run[WordTime.self] {
                 fraction = min(1, max(0, (now - word.start) / max(1, word.end - word.start)))
             } else if !timed {
-                fraction = min(1, max(0, (now - start) / max(1, end - start)))
+                fraction = guesses ? min(1, max(0, (now - start) / max(1, end - start))) : 1
                 distance = total * fraction
                 break
             } else {
