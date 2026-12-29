@@ -274,7 +274,8 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("card-album").waitForExistence(timeout: 20), "The server's music didn't load")
         element("card-album").tap()
         XCTAssert(element("track").waitForExistence(timeout: 10))
-        app.buttons["track"].firstMatch.tap()
+        // The row's "More" button goes by the same name.
+        app.buttons.matching(NSPredicate(format: "identifier == 'track' AND label != 'More'")).firstMatch.tap()
         closeRefusal()
         element("mini-player").tap()
         XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
