@@ -47,13 +47,23 @@ final class MobileStore {
     var privateSession = false { didSet { save() } }
     static let lyricProviders: [(String, String)] = [
         ("local", "Local Lyrics"), ("lrc-red", "lrc.red"), ("bini", "BiniLyrics"),
-        ("zarz", "Zarz Apple Music"), ("better-lyrics", "BetterLyrics"),
+        ("zarz", "Zarz Apple Music"), ("paxsenix", "Paxsenix"), ("lyricsflow", "LyricsFlow"),
+        ("better-lyrics", "BetterLyrics"),
         ("better-lyrics-portato", "BetterLyrics Portato"), ("lyrics-plus", "LyricsPlus"),
-        ("unison", "Unison"), ("amll", "AMLL TTML DB"), ("spicy-lyrics", "Spicy Lyrics"),
+        ("unison", "Unison"), ("liriqo", "LiriQo"), ("amll", "AMLL TTML DB"), ("spicy-lyrics", "Spicy Lyrics"),
         ("netease", "NetEase Cloud Music"), ("petit-lyrics", "PetitLyrics"),
         ("youtube-captions", "YouTube captions"), ("youtube-music", "YouTube Music"),
         ("kugou", "KuGou"), ("lrclib", "LRCLIB"), ("genius", "Genius")
     ]
+    /// A saved order, with sources added since put behind the one they are listed after.
+    static func ordered(_ saved: [String]) -> [String] {
+        var order = saved
+        for (index, source) in lyricProviders.enumerated() where !order.contains(source.0) {
+            let before = index > 0 ? order.firstIndex(of: lyricProviders[index - 1].0) : nil
+            order.insert(source.0, at: before.map { $0 + 1 } ?? 0)
+        }
+        return order
+    }
     private(set) var edits: [String: Track] = [:]
     var lyricOrder: [String] = MobileStore.lyricProviders.map(\.0) { didSet { save() } }
     var disabledLyrics: Set<String> = [] { didSet { save() } }
@@ -82,7 +92,7 @@ final class MobileStore {
         listens = saved.listens
         playback = saved.playback
         privateSession = saved.privateSession
-        lyricOrder = saved.lyricOrder ?? Self.lyricProviders.map { $0.0 }
+        lyricOrder = Self.ordered(saved.lyricOrder ?? [])
         disabledLyrics = saved.disabledLyrics ?? []
         lyricOverrides = saved.lyricOverrides ?? [:]
         preferSyllables = saved.preferSyllables ?? false

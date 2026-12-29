@@ -288,15 +288,18 @@ pub struct LyricsSource {
 }
 
 /// The providers in default priority.
-pub const LYRICS_SOURCES: [LyricsSource; 17] = [
+pub const LYRICS_SOURCES: [LyricsSource; 20] = [
     LyricsSource { id: "local", label: "Local Lyrics", detail: "Embedded lyrics from the local audio file or sidecar .lrc", word_synced: true },
     LyricsSource { id: "lrc-red", label: "lrc.red", detail: "Apple timings by recording, syllable by syllable", word_synced: true },
     LyricsSource { id: "bini", label: "BiniLyrics", detail: "The same Apple timings, matched on the recording itself", word_synced: true },
     LyricsSource { id: "zarz", label: "Zarz Apple Music", detail: "Apple Music's own lyrics, syllable by syllable, found by song", word_synced: true },
+    LyricsSource { id: "paxsenix", label: "Paxsenix", detail: "Apple Music's own lyrics again, for when another host is down", word_synced: true },
+    LyricsSource { id: "lyricsflow", label: "LyricsFlow", detail: "Listeners' own syncs where there are any, else Apple Music's", word_synced: true },
     LyricsSource { id: "better-lyrics", label: "BetterLyrics", detail: "Apple Music timings, word by word", word_synced: true },
     LyricsSource { id: "better-lyrics-portato", label: "BetterLyrics Portato", detail: "QQ Music karaoke timings through BetterLyrics", word_synced: true },
     LyricsSource { id: "lyrics-plus", label: "LyricsPlus", detail: "Syllable by syllable, on community mirrors", word_synced: true },
     LyricsSource { id: "unison", label: "Unison", detail: "Contributed by listeners, so it has what nobody licensed", word_synced: true },
+    LyricsSource { id: "liriqo", label: "LiriQo", detail: "The best match from several catalogues at once", word_synced: true },
     LyricsSource { id: "amll", label: "AMLL TTML DB", detail: "Community TTML, syllable by syllable, with romanisation and translations", word_synced: true },
     LyricsSource { id: "spicy-lyrics", label: "Spicy Lyrics", detail: "Community karaoke syncs, else Apple Music's (needs a developer key)", word_synced: true },
     LyricsSource { id: "netease", label: "NetEase Cloud Music", detail: "Huge community catalogue, strong on anime, J-Pop, K-Pop and indie; word-timed YRC", word_synced: true },
