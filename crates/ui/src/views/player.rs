@@ -22,18 +22,24 @@ impl Anora {
 
     pub fn render_player_pill(&mut self, panel_open: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
-        let np = self.player.now_playing.clone();
-        let playing = self.is_playing();
+        // The phone's song and state while the bar controls one (`remote.rs`).
+        let phone = self.phone_shown();
+        let on_phone = phone.is_some();
+        let phone_track = phone.and_then(|p| p.track.clone());
+        let np = phone_track.as_ref().map(state::NowPlaying::from_track).or_else(|| self.player.now_playing.clone());
+        let playing = phone.map_or_else(|| self.is_playing(), |p| p.is_playing());
+        // A phone with an older Anora has no shuffle or repeat to change.
+        let modes = phone.is_none_or(|p| p.shuffle().is_some());
+        let loading = phone.map_or_else(|| matches!(self.player.status, state::PlayerStatus::Loading | state::PlayerStatus::Buffering), |p| p.loading());
+        let shuffle = phone.map_or(self.player.shuffle, |p| p.shuffle() == Some(true));
+        let repeat = phone.map_or(self.player.repeat, |p| p.repeat());
         if playing != self.pulses.was_playing {
             self.pulses.was_playing = playing;
             self.pulses.play += 1;
         }
         let pulses = self.pulses;
         let has_track = np.is_some();
-        let loading = matches!(self.player.status, state::PlayerStatus::Loading | state::PlayerStatus::Buffering);
-        let has_next = has_track && (self.player.index + 1 < self.player.queue.len() as isize || self.player.repeat != RepeatMode::Off || self.player.autoplay);
-        let shuffle = self.player.shuffle;
-        let repeat = self.player.repeat;
+        let has_next = has_track && (on_phone || self.player.index + 1 < self.player.queue.len() as isize || self.player.repeat != RepeatMode::Off || self.player.autoplay);
 
         // `control`: grid, rounded 6px; disabled at 40%.
         let control = |id: &'static str, glyph: AnyElement, enabled: bool, pressed: Option<bool>, on: fn(&mut Anora, &mut Context<Anora>), cx: &mut Context<Anora>| {
@@ -66,29 +72,29 @@ impl Anora {
             .flex()
             .items_center()
             .justify_between()
-            .child(control("shuffle", super::transport::shuffle("pill", pulses.shuffle, 28.0, toggle_color(shuffle)), true, Some(shuffle), |a, cx| a.toggle_shuffle(cx), cx))
+            .child(control("shuffle", super::transport::shuffle("pill", pulses.shuffle, 28.0, toggle_color(shuffle)), modes, Some(shuffle), |a, cx| a.press_shuffle(cx), cx))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(control("prev", super::transport::skip("pill-prev", true, pulses.prev, 26.0, p.primary), has_track, None, |a, cx| a.previous(cx), cx))
+                    .child(control("prev", super::transport::skip("pill-prev", true, pulses.prev, 26.0, p.primary), has_track, None, |a, cx| a.press_previous(cx), cx))
                     .child(control(
                         "play",
                         if loading { super::transport::pill_loader("pill", 22.0, p.primary) } else { super::transport::play_pause("pill", playing, pulses.play, 28.0, p.primary) },
                         has_track,
                         None,
-                        |a, cx| a.play_pause(cx),
+                        |a, cx| a.press_play_pause(cx),
                         cx,
                     ))
-                    .child(control("next", super::transport::skip("pill-next", false, pulses.next, 26.0, p.primary), has_next, None, |a, cx| a.next(cx), cx)),
+                    .child(control("next", super::transport::skip("pill-next", false, pulses.next, 26.0, p.primary), has_next, None, |a, cx| a.press_next(cx), cx)),
             )
             .child(control(
                 "repeat",
                 super::transport::repeat("pill", repeat == RepeatMode::One, pulses.repeat, 28.0, toggle_color(repeat != RepeatMode::Off)),
-                true,
+                modes,
                 Some(repeat != RepeatMode::Off),
-                |a, cx| a.cycle_repeat(cx),
+                |a, cx| a.press_repeat(cx),
                 cx,
             ));
 
@@ -139,11 +145,14 @@ impl Anora {
                 .child(
                     action("fav", svg_icon(if liked { "t-star-filled" } else { "t-star" }, 18.0, if liked { p.key } else { p.secondary }).into_any_element(), false, true, volume_open)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.toggle_like(id.clone(), cx);
+                            match &phone_track {
+                                Some(track) => this.toggle_favourite(track.clone(), cx),
+                                None => this.toggle_like(id.clone(), cx),
+                            }
                             cx.stop_propagation();
                         })),
                 )
-                .child(
+                .when(!on_phone, |d| d.child(
                     div().when(volume_open, |d| d.opacity(0.0)).child(
                         Button::new("player-more")
                             .ghost()
@@ -151,7 +160,7 @@ impl Anora {
                             .icon(Icon::empty().path(icon("more-horizontal")))
                             .dropdown_menu(move |menu, _, cx| player_menu(menu, weak.clone(), cx)),
                     ),
-                );
+                ));
         }
         let devices = cx.weak_entity();
         let elsewhere = self.remote.active();
@@ -179,9 +188,10 @@ impl Anora {
                         this.toggle_side_panel(SidePanel::UpNext, cx);
                         cx.stop_propagation();
                     })),
-            )
-            .child(self.render_volume_slider(Knob::Volume, level, 33.0, -2.0, window, cx))
-            .child(
+            );
+        // A phone's volume stays on the phone.
+        if !on_phone {
+            actions = actions.child(self.render_volume_slider(Knob::Volume, level, 33.0, -2.0, window, cx)).child(
                 action("mute", super::transport::volume_icon(level, 20.0, if muted { p.primary } else { p.secondary }).into_any_element(), muted, false, volume_open)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                         if *hovered {
@@ -194,6 +204,7 @@ impl Anora {
                         cx.stop_propagation();
                     })),
             );
+        }
 
         // The web moves the pill aside with the panel, on the panel's own curve:
         // from 1280px wide it slides left by half the panel, narrower it's squeezed.
@@ -231,7 +242,7 @@ impl Anora {
                     .border_1()
                     .border_color(p.glass_stroke)
                     .occlude()
-                    .when(has_track, |d| d.cursor_pointer())
+                    .when(has_track && !on_phone, |d| d.cursor_pointer())
                     .px(px(16.0))
                     .flex()
                     .items_center()
@@ -239,7 +250,7 @@ impl Anora {
                     .child(lcd)
                     .child(actions)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if has_track {
+                        if has_track && !on_phone {
                             this.open_full_screen(cx);
                         }
                     })),
@@ -252,7 +263,9 @@ impl Anora {
     fn render_lcd(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette;
         let shell = || div().flex_1().min_w(px(180.0)).max_w(px(427.0)).h_full().px(px(16.0));
-        let Some(np) = self.player.now_playing.clone() else {
+        let phone = self.phone_shown().and_then(|p| Some((p.track.clone()?, p.me.name.clone(), p.loading())));
+        let on_phone = phone.is_some();
+        let Some(np) = phone.as_ref().map(|p| state::NowPlaying::from_track(&p.0)).or_else(|| self.player.now_playing.clone()) else {
             return shell()
                 .flex()
                 .items_center()
@@ -261,20 +274,21 @@ impl Anora {
                 .into_any_element();
         };
         let art_el = artwork(self, np.artwork_url.as_deref(), 34.0, 6.0, false, cx);
-        let explicit = self.player.current().map(|e| e.track.explicit).unwrap_or(false);
-        let quality = self.stats.as_ref().and_then(|s| {
+        let track = phone.as_ref().map(|p| p.0.clone()).or_else(|| self.player.current().map(|e| e.track.clone()));
+        let explicit = track.as_ref().is_some_and(|t| t.explicit);
+        let quality = self.stats.as_ref().filter(|_| !on_phone).and_then(|s| {
             if s.is_hi_res() || s.is_lossless() {
                 Some(("q-lossless", if s.is_hi_res() { "Hi-Res Lossless" } else { "Lossless" }))
             } else {
                 None
             }
         });
-        let loading = self.player.status == state::PlayerStatus::Loading;
-        let error = (self.player.status == state::PlayerStatus::Error).then(|| self.player.error.clone().unwrap_or_default());
+        let loading = phone.as_ref().map_or(self.player.status == state::PlayerStatus::Loading, |p| p.2);
+        let error = (!on_phone && self.player.status == state::PlayerStatus::Error).then(|| self.player.error.clone().unwrap_or_default());
         let fraction = self.knob_value(Knob::Seek);
         let dragging = matches!(self.drag, Some((Knob::Seek, _)));
-        let dur = self.duration();
-        let pos = if dragging { fraction as f64 * dur } else { self.playhead() };
+        let (at, dur) = self.bar_time();
+        let pos = if dragging { fraction as f64 * dur } else { at };
         let bounds = self.knob_bounds.clone();
 
         let title_line = if np.title.is_empty() && loading {
@@ -289,12 +303,12 @@ impl Anora {
                 .when_some(quality, |d, (glyph, _label)| d.child(svg().path(crate::assets::web_icon(glyph)).w(px(15.0)).h(px(8.0)).ml(px(6.0)).flex_none().text_color(p.primary.opacity(0.75))))
                 .into_any_element()
         };
-        let artists = self.player.current().map(|e| e.track.artists.clone()).unwrap_or_default();
+        let artists = track.as_ref().map(|t| t.artists.clone()).unwrap_or_default();
         let second_line = match error {
             Some(e) => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.key).child(e).into_any_element(),
             None if np.artist.is_empty() && loading => div().mt(px(3.0)).h(px(8.0)).w(px(72.0)).rounded(px(1000.0)).bg(p.quinary).into_any_element(),
             None if !artists.is_empty() => {
-                let album = self.player.current().and_then(|e| e.track.album.clone());
+                let album = track.and_then(|t| t.album).filter(|_| !on_phone);
                 div()
                     .flex()
                     .min_w_0()
@@ -305,6 +319,7 @@ impl Anora {
                         let route = al.id.map(|id| Route::Album { id });
                         d.child(div().flex_none().mx(px(4.0)).font_weight(FontWeight::SEMIBOLD).child("·")).child(inline_nav_link("lcd-album".into(), al.name, route, true, cx))
                     })
+                    .when_some(phone.map(|p| p.1), |d, name| d.child(div().flex_none().ml(px(4.0)).text_color(p.key).child(format!("· on {name}"))))
                     .into_any_element()
             }
             None => div().truncate().ty(ty::CALLOUT_MEDIUM).text_color(p.secondary).child(np.artist.clone()).into_any_element(),
@@ -378,7 +393,7 @@ impl Anora {
                             .bg(p.joe)
                             .child(art_el)
                             // Hovering the pill dims the artwork and shows the expand glyph.
-                            .child(
+                            .when(!on_phone, |d| d.child(
                                 div()
                                     .absolute()
                                     .inset_0()
@@ -389,9 +404,11 @@ impl Anora {
                                     .opacity(0.0)
                                     .group_hover("pill", |s| s.opacity(1.0))
                                     .child(svg_icon("maximize2", 14.0, gpui_kit::white())),
-                            )
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.open_full_screen(cx);
+                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                if !on_phone {
+                                    this.open_full_screen(cx);
+                                }
                                 cx.stop_propagation();
                             })),
                     )

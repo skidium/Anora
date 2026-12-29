@@ -242,8 +242,8 @@ impl Anora {
         let pb = &self.settings.playback;
         match knob {
             Knob::Seek | Knob::FullSeek => {
-                let d = self.duration();
-                if d > 0.0 { (self.playhead() / d).clamp(0.0, 1.0) as f32 } else { 0.0 }
+                let (at, d) = self.bar_time();
+                if d > 0.0 { (at / d).clamp(0.0, 1.0) as f32 } else { 0.0 }
             }
             Knob::Volume | Knob::FullVolume => if pb.muted { 0.0 } else { pb.volume },
             Knob::Speed => (pb.speed - state::SPEED_MIN) / (state::SPEED_MAX - state::SPEED_MIN),
@@ -337,9 +337,9 @@ impl Anora {
         let Some((knob, v)) = self.drag.take() else { return };
         match knob {
             Knob::Seek | Knob::FullSeek => {
-                let d = self.duration();
+                let (_, d) = self.bar_time();
                 if d > 0.0 {
-                    self.seek(v as f64 * d, cx);
+                    self.press_seek(v as f64 * d, cx);
                 }
             }
             _ => self.update_settings(cx, |_| {}),
@@ -355,16 +355,16 @@ impl Anora {
         let typing = window.has_focused_input(cx);
         let primary = k.modifiers.control || k.modifiers.platform;
         match (k.key.as_str(), primary, k.modifiers.shift, k.modifiers.alt) {
-            ("space", false, false, false) if !typing => self.play_pause(cx),
-            ("right", true, false, false) => self.next(cx),
-            ("left", true, false, false) => self.previous(cx),
+            ("space", false, false, false) if !typing => self.press_play_pause(cx),
+            ("right", true, false, false) => self.press_next(cx),
+            ("left", true, false, false) => self.press_previous(cx),
             ("right", false, false, false) if !typing => {
-                let to = self.position() + 10.0;
-                self.seek(to, cx)
+                let to = self.bar_time().0 + 10.0;
+                self.press_seek(to, cx)
             }
             ("left", false, false, false) if !typing => {
-                let to = (self.position() - 10.0).max(0.0);
-                self.seek(to, cx)
+                let to = (self.bar_time().0 - 10.0).max(0.0);
+                self.press_seek(to, cx)
             }
             ("up", true, false, false) => {
                 let v = self.settings.playback.volume + 0.05;
@@ -375,8 +375,8 @@ impl Anora {
                 self.set_volume(v, cx)
             }
             ("m", false, false, false) if !typing => self.toggle_mute(cx),
-            ("s", false, false, false) if !typing => self.toggle_shuffle(cx),
-            ("r", false, false, false) if !typing => self.cycle_repeat(cx),
+            ("s", false, false, false) if !typing => self.press_shuffle(cx),
+            ("r", false, false, false) if !typing => self.press_repeat(cx),
             ("l", false, false, false) if !typing => self.toggle_side_panel(SidePanel::Lyrics, cx),
             ("q", false, false, false) if !typing => self.toggle_side_panel(SidePanel::UpNext, cx),
             ("f", true, false, false) | ("k", true, false, false) | ("/", false, false, false) if primary || !typing => {

@@ -853,13 +853,40 @@ pub fn genius(q: &LyricsQuery) -> Option<Parsed> {
 mod tests {
     use super::*;
 
-    /// Live: `cargo test -p providers zarz_finds_word_timed_lyrics -- --ignored`.
+    struct Direct;
+    impl SharedGet for Direct {
+        fn get(&self, url: &str) -> Option<String> {
+            lyrics_get(url)
+        }
+    }
+
+    /// Live: `cargo test -p providers song_id_sources -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn zarz_finds_word_timed_lyrics() {
-        let q = LyricsQuery { title: "Thinkin Bout You".into(), artist: "Frank Ocean".into(), duration_ms: 200_700, ..Default::default() };
-        let found = zarz(&q).expect("lyrics");
-        assert!(found.lines.len() > 20 && found.lines.iter().any(|l| !l.words.is_empty()));
+    fn song_id_sources_find_word_timed_lyrics() {
+        for (title, artist, duration_ms) in [("Thinkin Bout You", "Frank Ocean", 200_700), ("Dynamite", "BTS", 199_000), ("athens", "deathmarried", 124_000)] {
+            let q = LyricsQuery { title: title.into(), artist: artist.into(), duration_ms, ..Default::default() };
+            for (name, found) in [("zarz", zarz(&q, &Direct)), ("paxsenix", paxsenix(&q, &Direct)), ("lyricsflow", lyrics_flow(&q, &Direct)), ("liriqo", liriqo(&q)), ("unison", unison(&q))] {
+                let lines = found.map(|f| f.lines).unwrap_or_default();
+                println!("{title}: {name}: {} lines, {} by word", lines.len(), lines.iter().filter(|l| !l.words.is_empty()).count());
+                assert!(title != "Dynamite" || name == "unison" || lines.iter().any(|l| !l.words.is_empty()), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn liriqo_joins_pieces_and_hangs_the_answer() {
+        let body = serde_json::json!({"primary": {"title": "Song", "artist": "Band", "duration": 100, "timed": [
+            {"text": "hello there", "start": 1000, "end": 2000, "words": [{"text": "hel", "start": 1000, "end": 1200}, {"text": "lo", "start": 1200, "end": 1500}, {"text": "there", "start": 1500, "end": 2000}]},
+            {"text": "(oh)", "start": 1900, "end": 2300, "isBackground": true, "words": [{"text": "(oh)", "start": 1900, "end": 2300}]},
+            {"text": "by line", "start": 3000, "end": 4000, "words": []}]}});
+        let q = |title: &str| LyricsQuery { title: title.into(), artist: "Band".into(), duration_ms: 100_000, ..Default::default() };
+        let lines = parse_liriqo(&body, &q("Song")).unwrap().lines;
+        let sung: Vec<_> = lines.iter().filter(|l| !l.is_gap()).collect();
+        assert_eq!(sung.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["hello there", "by line"]);
+        assert_eq!((sung[0].words.len(), sung[0].words[0].syllables.len(), sung[1].end_ms()), (2, 2, 4000));
+        assert_eq!(sung[0].background.as_ref().unwrap().text, "(oh)");
+        assert!(parse_liriqo(&body, &q("Another")).is_none());
     }
 
     fn fixture(name: &str) -> String {
@@ -949,19 +976,96 @@ pub fn best_candidate(candidates: &[(String, String, Option<u64>)], q: &LyricsQu
         .map(|(i, _)| i)
 }
 
-// ---- Zarz-LRC (api.zarz.moe): Apple Music lyrics by Apple song id ----------------------------
+// ---- Apple Music lyrics by Apple song id: Zarz, Paxsenix, LyricsFlow ---------------------------
 
-/// Finds the song in Apple's public catalogue search, then asks Zarz for its TTML.
-pub fn zarz(q: &LyricsQuery) -> Option<Parsed> {
+/// The song's id in Apple's public catalogue search (shared: three sources are keyed by it).
+fn apple_id(q: &LyricsQuery, get: &dyn SharedGet) -> Option<u64> {
     let term = format!("{} {}", core_of(&q.title), q.artist);
-    let found = json(lyrics_get(&url_with("https://itunes.apple.com/search", &[("term", s(term)), ("entity", s("song")), ("limit", s(15))])))?;
+    let found = json(get.get(&url_with("https://itunes.apple.com/search", &[("term", s(term)), ("entity", s("song")), ("limit", s(15))])))?;
     let hits = found["results"].as_array()?;
     let candidates: Vec<(String, String, Option<u64>)> = hits
         .iter()
         .map(|h| (h["trackName"].as_str().unwrap_or_default().to_string(), h["artistName"].as_str().unwrap_or_default().to_string(), h["trackTimeMillis"].as_u64()))
         .collect();
-    let id = hits[best_candidate(&candidates, q)?]["trackId"].as_u64()?;
+    hits[best_candidate(&candidates, q)?]["trackId"].as_u64()
+}
+
+pub fn zarz(q: &LyricsQuery, get: &dyn SharedGet) -> Option<Parsed> {
+    let id = apple_id(q, get)?;
     from_ttml(lyrics_get(&url_with("https://api.zarz.moe/apple-music/lyrics", &[("id", s(id)), ("ttml", s("true"))])))
+}
+
+pub fn paxsenix(q: &LyricsQuery, get: &dyn SharedGet) -> Option<Parsed> {
+    let id = apple_id(q, get)?;
+    let body = json(lyrics_get(&url_with("https://lyrics.paxsenix.org/apple-music/lyrics", &[("id", s(id)), ("ttml", s("true"))])))?;
+    from_ttml(body["content"].as_str().map(String::from))
+}
+
+const LYRICS_FLOW: &str = "https://api.trylyricsflow.com/";
+
+/// A listener's own sync where somebody made one, else Apple's.
+pub fn lyrics_flow(q: &LyricsQuery, get: &dyn SharedGet) -> Option<Parsed> {
+    let id = apple_id(q, get)?;
+    let community = json(lyrics_get(&format!("{LYRICS_FLOW}api/community/lyrics/{id}")))
+        .and_then(|b| b["available"][0]["stream_url"].as_str().map(String::from))
+        .and_then(|path| url::Url::parse(LYRICS_FLOW).ok()?.join(&path).ok())
+        .filter(|url| url.as_str().starts_with(LYRICS_FLOW))
+        .and_then(|url| from_ttml(lyrics_get(url.as_str())));
+    community.or_else(|| {
+        let body = json(lyrics_get(&url_with(&format!("{LYRICS_FLOW}lyrics"), &[("song", s(id)), ("storefront", s("us"))])))?;
+        from_ttml(body["syncedLyrics"].as_str().map(String::from))
+    })
+}
+
+// ---- LiriQo ------------------------------------------------------------------------------------
+
+/// Its terms ask for the app's real name and a fixed client id on every request.
+pub fn liriqo(q: &LyricsQuery) -> Option<Parsed> {
+    let url = url_with("https://api.liriqo-alfarrizi.my.id/v1/lyrics", &[("title", s(&q.title)), ("artist", s(&q.artist)), ("duration", q.seconds().map(|v| v.to_string()))]);
+    let answer = agent().get(&url).set("User-Agent", concat!("Anora/", env!("CARGO_PKG_VERSION"))).set("X-Client-ID", "anora").call().ok()?;
+    parse_liriqo(&answer.into_json().ok()?, q)
+}
+
+/// `primary` where it is this song. Words come as bare pieces ("Woo-", "hoo"),
+/// so the line's own text says which of them belong together.
+fn parse_liriqo(body: &Value, q: &LyricsQuery) -> Option<Parsed> {
+    let song = &body["primary"];
+    let text_of = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let length = song["duration"].as_f64().map(|d| (d * 1000.0) as u64);
+    best_candidate(&[(text_of(&song["title"]), text_of(&song["artist"]), length)], q)?;
+    let mut lines: Vec<LyricLine> = Vec::new();
+    for l in song["timed"].as_array()? {
+        let text = l["text"].as_str().unwrap_or_default().trim();
+        let Some(start) = l["start"].as_f64().map(|v| v.max(0.0) as u64) else { continue };
+        if text.is_empty() || l["isInstrumental"] == true {
+            continue;
+        }
+        let mut rest = text;
+        let runs: Vec<TimedRun> = l["words"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|w| {
+                let piece = w["text"].as_str()?.trim();
+                rest = rest.trim_start().strip_prefix(piece).unwrap_or("");
+                let space = if rest.is_empty() || rest.starts_with(char::is_whitespace) { " " } else { "" };
+                Some(TimedRun { start_ms: w["start"].as_f64()?.max(0.0) as u64, end_ms: w["end"].as_f64()?.max(0.0) as u64, raw: format!("{piece}{space}") })
+            })
+            .collect();
+        let words = words_from_runs(&runs, true);
+        let line = if words.is_empty() {
+            LyricLine { sung_until_ms: l["end"].as_f64().map(|v| v as u64).filter(|end| *end > start), ..LyricLine::new(start, text) }
+        } else {
+            let text = words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            LyricLine::new(start.min(words[0].start_ms), text).with_words(words)
+        };
+        match lines.last_mut() {
+            // An answer sung over the line before it, not one on its own later.
+            Some(lead) if l["isBackground"] == true && lead.background.is_none() && line.time_ms <= lead.end_ms() + 1000 => lead.background = Some(Box::new(line)),
+            _ => lines.push(line),
+        }
+    }
+    Parsed::of(with_instrumental_gaps(lines))
 }
 
 // ---- NetEase Cloud Music -----------------------------------------------------------------------

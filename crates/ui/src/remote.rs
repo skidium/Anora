@@ -12,6 +12,7 @@ use model::Track;
 use remote::{Friend, Host, HostEvent, Me};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use state::RepeatMode;
 use state::player::{Handoff, PlayerState, PlayerStatus, elsewhere, portable};
 use state::queue::QueueSource;
 use storage::{Database, Secrets};
@@ -50,14 +51,64 @@ enum Order {
 pub struct Phone {
     pub me: Me,
     state: Value,
+    /// The song it plays or paused.
+    pub track: Option<Track>,
+    heard: Instant,
 }
 
 impl Phone {
-    /// The song it plays, as "Song — Artist".
-    pub fn playing(&self) -> Option<String> {
-        let track: Track = serde_json::from_value(self.state["track"].clone()).ok().filter(|_| self.state["want_play"] == true)?;
-        let artists: Vec<_> = track.artists.iter().map(|a| a.name.as_str()).collect();
-        Some(format!("{} — {}", track.title, artists.join(", ")))
+    pub fn is_playing(&self) -> bool {
+        self.state["want_play"] == true
+    }
+
+    fn hear(&mut self, state: Value) {
+        self.track = serde_json::from_value(state["track"].clone()).ok();
+        (self.state, self.heard) = (state, Instant::now());
+    }
+
+    pub fn loading(&self) -> bool {
+        self.state["status"] == "loading"
+    }
+
+    /// None on a phone whose Anora only takes play, pause and skips.
+    pub fn shuffle(&self) -> Option<bool> {
+        self.state["shuffle"].as_bool()
+    }
+
+    pub fn repeat(&self) -> RepeatMode {
+        serde_json::from_value(self.state["repeat"].clone()).unwrap_or_default()
+    }
+
+    pub fn duration(&self) -> f64 {
+        let known = self.state["duration"].as_f64().filter(|d| *d > 0.0);
+        known.or_else(|| self.track.as_ref()?.duration_sec.map(f64::from)).unwrap_or(0.0)
+    }
+
+    /// Where its song is now: the last word from it, carried forward.
+    pub fn position(&self) -> f64 {
+        let told = self.state["position"].as_f64().unwrap_or(0.0);
+        if self.state["status"] != "playing" {
+            return told;
+        }
+        let now = told + self.heard.elapsed().as_secs_f64();
+        if self.duration() > 0.0 { now.min(self.duration()) } else { now }
+    }
+
+    /// Shows what a button does before the phone has answered.
+    fn expect(&mut self, order: &Value) {
+        let position = self.position();
+        match order["cmd"].as_str() {
+            Some("play") => self.state["want_play"] = json!(true),
+            Some("pause") => {
+                self.state["want_play"] = json!(false);
+                self.state["status"] = json!("paused");
+            }
+            Some("shuffle") => self.state["shuffle"] = json!(self.shuffle() != Some(true)),
+            Some("repeat") => self.state["repeat"] = json!(self.repeat().cycled()),
+            _ => {}
+        }
+        self.state["position"] = if order["cmd"] == "seek" { order["to"].clone() } else { json!(position) };
+        self.heard = Instant::now();
     }
 }
 
@@ -68,6 +119,10 @@ pub struct Remote {
     out: Option<mpsc::Sender<(String, Value)>>,
     pub paired: Vec<Friend>,
     pub near: Vec<Phone>,
+    /// The phone the player bar shows and controls.
+    shown: Option<String>,
+    /// The bar was turned back to this computer, until a phone starts playing.
+    stay_here: bool,
     /// The Add a Phone window is open.
     pub adding: bool,
     told: Told,
@@ -98,7 +153,7 @@ impl Remote {
     }
 
     pub fn active(&self) -> bool {
-        self.near.iter().any(|p| p.playing().is_some())
+        self.near.iter().any(|p| p.is_playing())
     }
 
     pub fn sharing(&self) -> bool {
@@ -244,7 +299,7 @@ impl Anora {
                 HostEvent::Asking => {}
                 HostEvent::Here(me) => {
                     self.remote.near.retain(|p| p.me.id != me.id);
-                    self.remote.near.push(Phone { me, state: Value::Null });
+                    self.remote.near.push(Phone { me, state: Value::Null, track: None, heard: Instant::now() });
                     self.remote.told = Told { revision: self.remote.told.revision, ..Default::default() };
                 }
                 HostEvent::Gone(id) => self.remote.near.retain(|p| p.me.id != id),
@@ -252,13 +307,96 @@ impl Anora {
             }
             cx.notify();
         }
+        self.choose_shown(cx);
         self.tell_phones();
+    }
+
+    /// The bar follows a phone that plays while nothing plays here, and keeps it when it pauses.
+    fn choose_shown(&mut self, cx: &mut Context<Self>) {
+        let playing_here = self.is_playing();
+        let r = &mut self.remote;
+        let shown = if playing_here || r.stay_here {
+            None
+        } else {
+            let kept = r.near.iter().find(|p| p.track.is_some() && Some(&p.me.id) == r.shown.as_ref());
+            kept.or_else(|| r.near.iter().find(|p| p.track.is_some() && p.is_playing())).map(|p| p.me.id.clone())
+        };
+        if shown != r.shown {
+            r.shown = shown;
+            cx.notify();
+        }
+        // Its seek line moves between its reports.
+        let Some(phone) = self.phone_shown().filter(|p| p.is_playing()) else { return };
+        let (at, d) = (phone.position(), phone.duration());
+        let drawn = (at as u64, if d > 0.0 { (at / d * 1600.0) as u32 } else { 0 });
+        if drawn != self.playhead_drawn {
+            self.playhead_drawn = drawn;
+            self.notify_playhead(cx);
+        }
+    }
+
+    /// The phone the player bar shows. Full screen is always this computer's music.
+    pub fn phone_shown(&self) -> Option<&Phone> {
+        let id = self.remote.shown.as_ref().filter(|_| self.full_screen.is_none())?;
+        self.remote.near.iter().find(|p| p.me.id == *id)
+    }
+
+    /// Sends a button to the phone the bar shows; false when the bar shows this computer.
+    fn order_phone(&mut self, order: Value, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.phone_shown().map(|p| p.me.id.clone()) else { return false };
+        if let Some(phone) = self.remote.near.iter_mut().find(|p| p.me.id == id) {
+            phone.expect(&order);
+        }
+        self.remote.send(&id, json!({ "do": order }));
+        cx.notify();
+        true
+    }
+
+    // The buttons of the player bar, the media keys and the tray: for the phone
+    // the bar shows, else for this computer.
+
+    pub fn press_play_pause(&mut self, cx: &mut Context<Self>) {
+        let cmd = if self.phone_shown().is_some_and(|p| p.is_playing()) { "pause" } else { "play" };
+        if !self.order_phone(json!({ "cmd": cmd }), cx) {
+            self.play_pause(cx);
+        }
+    }
+
+    pub fn press_next(&mut self, cx: &mut Context<Self>) {
+        if self.order_phone(json!({ "cmd": "next" }), cx) { self.pulses.next += 1 } else { self.next(cx) }
+    }
+
+    pub fn press_previous(&mut self, cx: &mut Context<Self>) {
+        if self.order_phone(json!({ "cmd": "back" }), cx) { self.pulses.prev += 1 } else { self.previous(cx) }
+    }
+
+    pub fn press_shuffle(&mut self, cx: &mut Context<Self>) {
+        if self.order_phone(json!({ "cmd": "shuffle" }), cx) { self.pulses.shuffle += 1 } else { self.toggle_shuffle(cx) }
+    }
+
+    pub fn press_repeat(&mut self, cx: &mut Context<Self>) {
+        if self.order_phone(json!({ "cmd": "repeat" }), cx) { self.pulses.repeat += 1 } else { self.cycle_repeat(cx) }
+    }
+
+    pub fn press_seek(&mut self, to: f64, cx: &mut Context<Self>) {
+        if !self.order_phone(json!({ "cmd": "seek", "to": to.max(0.0) }), cx) {
+            self.seek(to, cx);
+        }
+    }
+
+    /// Position and length of the song the bar shows.
+    pub fn bar_time(&self) -> (f64, f64) {
+        self.phone_shown().map_or_else(|| (self.playhead(), self.duration()), |p| (p.position(), p.duration()))
     }
 
     fn hear_phone(&mut self, id: &str, mut message: Value, cx: &mut Context<Self>) {
         if let Some(state) = message.get_mut("state") {
             if let Some(phone) = self.remote.near.iter_mut().find(|p| p.me.id == id) {
-                phone.state = state.take();
+                let was_playing = phone.is_playing();
+                phone.hear(state.take());
+                if phone.is_playing() && !was_playing {
+                    self.remote.stay_here = false;
+                }
             }
         } else if let Some(order) = message.get_mut("do") {
             match serde_json::from_value(order.take()) {
@@ -278,6 +416,7 @@ impl Anora {
                         entry.track = self.remote.inward(&entry.track);
                     }
                     self.player.take_over(&hand);
+                    self.remote.stay_here = true;
                     self.load_current(hand.play, hand.position, cx);
                     self.on_track_started(cx);
                 }
@@ -411,11 +550,25 @@ pub fn devices_menu(menu: PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> Popup
     let mut m = menu;
     for phone in &a.remote.near {
         let id = phone.me.id.clone();
-        if let Some(song) = phone.playing() {
-            m = m.label(format!("Playing on {}", phone.me.name)).label(song);
+        let playing = phone.is_playing();
+        if phone.track.is_some() {
+            m = m.label(format!("{} {}", if playing { "Playing on" } else { "Paused on" }, phone.me.name));
+        }
+        if a.remote.shown.as_ref() == Some(&id) {
+            m = m.item(act("Control This Computer".into(), Box::new(|a, _| a.remote.stay_here = true)));
+        } else if phone.track.is_some() && !a.is_playing() {
+            let id = id.clone();
+            m = m.item(act(format!("Control {}", phone.me.name), Box::new(move |a, _| {
+                a.remote.stay_here = false;
+                a.remote.shown = Some(id.clone());
+            })));
+        }
+        if playing {
             m = m.item(act("Play Here".into(), Box::new(move |a, _| a.remote.send(&id, json!({ "take": true })))));
         } else if a.player.current().is_some() {
-            m = m.label(format!("{} is connected", phone.me.name));
+            if phone.track.is_none() {
+                m = m.label(format!("{} is connected", phone.me.name));
+            }
             m = m.item(act(format!("Play on {}", phone.me.name), Box::new(move |a, cx| {
                 match a.remote.hand_over(&a.player, a.position(), a.is_playing()) {
                     Some(mut hand) => {
@@ -428,7 +581,7 @@ pub fn devices_menu(menu: PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> Popup
                     None => a.toast("This song is only on this computer"),
                 }
             })));
-        } else {
+        } else if phone.track.is_none() {
             m = m.label(format!("{} is connected", phone.me.name));
         }
         m = m.separator();

@@ -993,10 +993,11 @@ impl Anora {
     }
 
     fn tray_state(&self) -> crate::tray::TrayState {
-        let current = self.player.current().map(|e| &e.track);
+        let phone = self.phone_shown();
+        let current = phone.map_or_else(|| self.player.current().map(|e| &e.track), |p| p.track.as_ref());
         crate::tray::TrayState {
             now_playing: current.map(|t| format!("{} — {}", t.title, t.artist_line())),
-            playing: self.is_playing(),
+            playing: phone.map_or_else(|| self.is_playing(), |p| p.is_playing()),
             has_track: current.is_some(),
             private_session: self.private_session,
             discord: self.settings.discord.enabled,
@@ -1010,9 +1011,9 @@ impl Anora {
         for action in tray.actions() {
             match action {
                 TrayAction::Show => self.window_ref.show(),
-                TrayAction::PlayPause => self.play_pause(cx),
-                TrayAction::Next => self.next(cx),
-                TrayAction::Previous => self.previous(cx),
+                TrayAction::PlayPause => self.press_play_pause(cx),
+                TrayAction::Next => self.press_next(cx),
+                TrayAction::Previous => self.press_previous(cx),
                 TrayAction::PrivateSession => {
                     let on = !self.private_session;
                     self.set_private_session(on, cx);

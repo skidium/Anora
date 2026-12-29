@@ -71,7 +71,7 @@ Anora is a native music player that does what only a desktop app can: its own au
 - **Extensions**: add sources that search, play, download and find lyrics, plus playlists, song-menu commands and now-playing hooks. Try the [Internet Archive extension](https://github.com/skidium/Anora/releases/latest): free concerts, old records and Creative Commons music, lossless where the uploader shared it. [Write your own](https://skidium.github.io/Anora/extensions.html) in Rust.
 
 #### Lyrics
-- **16 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), BetterLyrics, LyricsPlus, Unison, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
+- **19 providers raced in your order**: lrc.red, BiniLyrics, Zarz (Apple Music), Paxsenix, LyricsFlow, BetterLyrics, LyricsPlus, Unison, LiriQo, AMLL TTML DB, Spicy Lyrics, NetEase Cloud Music, PetitLyrics, KuGou, LRCLIB, YouTube Music, YouTube captions, Genius and more.
 - **Lyrics saved with your files**: embedded in the file or in an `.lrc` beside it, they come first. Save synced lyrics beside your songs to have them offline.
 - **Word and syllable timing** with a soft wipe, background vocals and duet sides.
 - **Letter-by-letter mode**: long words rise one letter at a time.

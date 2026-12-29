@@ -921,24 +921,26 @@ impl Anora {
     fn poll_media_controls(&mut self, cx: &mut Context<Self>) {
         use crate::media_controls::MediaCommand;
         for command in crate::media_controls::take_commands() {
-            let playing = matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading);
+            let playing = self.phone_shown().map_or_else(|| self.is_playing(), |p| p.is_playing());
             match command {
-                MediaCommand::PlayPause => self.play_pause(cx),
-                MediaCommand::Play if !playing => self.play_pause(cx),
-                MediaCommand::Pause if playing => self.play_pause(cx),
-                MediaCommand::Next => self.next(cx),
-                MediaCommand::Previous => self.previous(cx),
+                MediaCommand::PlayPause => self.press_play_pause(cx),
+                MediaCommand::Play if !playing => self.press_play_pause(cx),
+                MediaCommand::Pause if playing => self.press_play_pause(cx),
+                MediaCommand::Next => self.press_next(cx),
+                MediaCommand::Previous => self.press_previous(cx),
                 MediaCommand::Play | MediaCommand::Pause => {}
             }
             cx.notify();
         }
-        let info = match self.player.now_playing.as_ref().filter(|_| self.player.current().is_some()) {
-            Some(np) => crate::media_controls::MediaInfo {
-                title: np.title.clone(),
-                artist: np.artist.clone(),
-                album: np.album.clone(),
-                cover: np.artwork_url.clone(),
-                playing: matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading),
+        let phone = self.phone_shown().and_then(|p| Some((state::NowPlaying::from_track(p.track.as_ref()?), p.is_playing())));
+        let here = self.player.now_playing.clone().filter(|_| self.player.current().is_some()).map(|np| (np, self.is_playing()));
+        let info = match phone.or(here) {
+            Some((np, playing)) => crate::media_controls::MediaInfo {
+                title: np.title,
+                artist: np.artist,
+                album: np.album,
+                cover: np.artwork_url,
+                playing,
                 has_track: true,
             },
             None => Default::default(),
@@ -1077,7 +1079,7 @@ impl Anora {
     }
 
     pub fn position(&self) -> f64 {
-        if let Some((crate::app::Knob::Seek | crate::app::Knob::FullSeek, v)) = self.drag {
+        if let Some((crate::app::Knob::Seek | crate::app::Knob::FullSeek, v)) = self.drag.filter(|_| self.phone_shown().is_none()) {
             return v as f64 * self.duration();
         }
         if self.engine_on_current() { self.snapshot.position_sec } else { self.player.position_sec }
