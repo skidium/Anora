@@ -572,9 +572,17 @@ struct MobileSettingsView: View {
                         ForEach(["small", "medium", "large"], id: \.self) { Text($0.capitalized).tag($0) }
                     }
                     Toggle("Dim Inactive Lines", isOn: $store.choices.dimLyrics)
-                    Toggle(isOn: $store.choices.letters) {
-                        Text("Letter-by-Letter Lyrics")
-                        Text("In word-by-word lyrics, each letter rises a little as it's sung.")
+                    Picker(selection: Binding { store.choices.lyricsStyle ?? "bounce" } set: { store.choices.lyricsStyle = $0 }) {
+                        ForEach(["bounce", "slide"], id: \.self) { Text($0.capitalized).tag($0) }
+                    } label: {
+                        Text("Word Style")
+                        Text("In word-by-word lyrics, Bounce lifts each word a little as it's sung. Slide only lights it up.")
+                    }
+                    if store.choices.lyricsStyle != "slide" {
+                        Toggle(isOn: $store.choices.letters) {
+                            Text("Letter-by-Letter Lyrics")
+                            Text("Each letter rises by itself, instead of the whole word at once.")
+                        }
                     }
                     Toggle(isOn: $store.preferSyllables) {
                         Text("Prefer Syllable Timing")

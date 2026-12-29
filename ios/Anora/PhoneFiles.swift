@@ -25,6 +25,8 @@ struct Choices: Codable, Equatable {
     var lyricsSize = "medium"
     var dimLyrics = true
     var letters = false
+    /// "bounce" (or nothing chosen yet) or "slide".
+    var lyricsStyle: String?
     var lastfm = true
     var listenbrainz = true
     var nowPlaying = true

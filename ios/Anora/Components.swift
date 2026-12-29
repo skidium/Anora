@@ -202,51 +202,62 @@ struct TrackMenu: View {
             }
         }
         Divider()
-        GoTo(track: track)
+        GoTo(ways: Way.from(track))
     }
 }
 
 /// Where a song leads: the playlist it was started from, its album and its artist.
-struct GoTo: View {
-    var track: Track
-    var source: QueueSource?
-    @Environment(Router.self) private var router
+struct Way {
+    var title: String
+    var symbol: String
+    var detail: String?
+    /// Nowhere itself when it holds several `ways`.
+    var route: Route?
+    var ways: [Way] = []
 
-    var body: some View {
+    static func from(_ track: Track, source: QueueSource? = nil) -> [Way] {
+        var ways: [Way] = []
         // Pages of YouTube's own ("FE…") call themselves playlists too.
         if let source, source.kind == "playlist", let id = source.id, !id.hasPrefix("FE") {
-            Button { router.open(.playlist(id)) } label: {
-                Label("Go to Playlist", systemImage: "music.note.list")
-                Text(source.title)
-            }
+            ways.append(Way(title: "Go to Playlist", symbol: "music.note.list", detail: source.title, route: .playlist(id)))
         }
         let from = source?.kind == "album" ? source : nil
         if let id = track.album?.id ?? from?.id {
-            Button { router.open(.album(id)) } label: {
-                Label("Go to Album", systemImage: "square.stack")
-                if let name = track.album?.name ?? from?.title { Text(name) }
-            }
+            ways.append(Way(title: "Go to Album", symbol: "square.stack", detail: track.album?.name ?? from?.title, route: .album(id)))
         }
-        let artists = track.artists
-        if artists.count == 1, let artist = artists.first {
-            Button { open(artist) } label: {
-                Label("Go to Artist", systemImage: "music.microphone")
-                Text(artist.name)
-            }
-        } else if !artists.isEmpty {
-            Menu {
-                ForEach(Array(artists.enumerated()), id: \.offset) { _, artist in
-                    Button { open(artist) } label: { Label(artist.name, systemImage: "music.microphone") }
-                }
-            } label: {
-                Label("Go to Artist", systemImage: "music.microphone")
-                Text(track.artistLine)
+        func route(_ artist: ArtistRef) -> Route { .artist(artist.id ?? "name:\(artist.name)") }
+        if track.artists.count == 1, let artist = track.artists.first {
+            ways.append(Way(title: "Go to Artist", symbol: "music.microphone", detail: artist.name, route: route(artist)))
+        } else if !track.artists.isEmpty {
+            ways.append(Way(title: "Go to Artist", symbol: "music.microphone", detail: track.artistLine,
+                            ways: track.artists.map { Way(title: $0.name, symbol: "music.microphone", route: route($0)) }))
+        }
+        return ways
+    }
+}
+
+/// `Way`s as the entries of a menu.
+struct GoTo: View {
+    var ways: [Way]
+    @Environment(Router.self) private var router
+
+    var body: some View {
+        ForEach(Array(ways.enumerated()), id: \.offset) { _, way in
+            if let route = way.route {
+                Button { router.open(route) } label: { label(way) }
+            } else {
+                Menu {
+                    ForEach(Array(way.ways.enumerated()), id: \.offset) { _, inner in
+                        Button { if let route = inner.route { router.open(route) } } label: { label(inner) }
+                    }
+                } label: { label(way) }
             }
         }
     }
 
-    private func open(_ artist: ArtistRef) {
-        router.open(.artist(artist.id ?? "name:\(artist.name)"))
+    @ViewBuilder private func label(_ way: Way) -> some View {
+        Label(way.title, systemImage: way.symbol)
+        if let detail = way.detail { Text(detail) }
     }
 }
 

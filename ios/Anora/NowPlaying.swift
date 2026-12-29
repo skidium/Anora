@@ -905,7 +905,7 @@ struct LyricsView: View {
                         } label: {
                             LineView(line: line, until: !lyrics.synced ? line.start : i + 1 < lyrics.lines.count ? lyrics.lines[i + 1].start : line.start + 4000,
                                      active: active, passed: i < first, dim: active || browsing || !choices.dimLyrics ? 0.39 : 0.15,
-                                     size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters && !still) { places.heights[i] = $0 }
+                                     size: choices.lyricsSize == "small" ? 28 : choices.lyricsSize == "large" ? 40 : 34, letters: choices.letters, bounces: choices.lyricsStyle != "slide" && !still) { places.heights[i] = $0 }
                         }
                         .buttonStyle(.plain)
                         .disabled(!lyrics.synced)
@@ -1090,6 +1090,7 @@ private struct LineView: View {
     var dim: Double
     var size: CGFloat
     var letters: Bool
+    var bounces: Bool
     /// Told the height without the adlib.
     var measured: (CGFloat) -> Void
     @Environment(Player.self) private var player
@@ -1102,7 +1103,7 @@ private struct LineView: View {
             if line.text.isEmpty {
                 dots(now)
             } else {
-                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim, letters: letters)
+                let singing = Singing(now: now, start: line.start, end: line.end ?? until, lit: active ? 1 : 0, dim: dim, rise: bounces ? size * 0.055 : 0, letters: letters)
                 VStack(alignment: line.trailing ? .trailing : .leading, spacing: 0) {
                     Self.text(line.text, line.words)
                         .animation(Glide.light) { $0.textRenderer(singing) }
@@ -1170,8 +1171,8 @@ private struct WordTime: TextAttribute {
     var end: Double
 }
 
-/// Draws a lyric line with white sliding over it from left to right as it is sung.
-/// The words themselves never move.
+/// Draws a lyric line with white sliding over it from left to right as it is sung,
+/// and each word rising a little from its start on, as measured in Apple Music.
 private struct Singing: TextRenderer {
     /// Playback times in milliseconds.
     var now: Double
@@ -1179,16 +1180,30 @@ private struct Singing: TextRenderer {
     var end: Double
     var lit: Double
     var dim: Double
-    /// Each letter rises a little as the white reaches it.
+    /// How far up a sung word goes; 0 keeps the words still.
+    var rise: CGFloat
+    /// Each letter rises by itself as the white reaches it.
     var letters: Bool
 
+    /// How far a word is up, 0 to 1, some milliseconds after its start: a spring that doesn't swing.
+    private static func lift(_ after: Double) -> Double {
+        let t = min(1500, max(0, after)) * 0.0042
+        return 1 - (1 + t) * exp(-t)
+    }
+
     private func paint(_ run: Text.Layout.Run, in context: GraphicsContext) {
-        guard letters, let word = run[WordTime.self] else { return context.draw(run) }
+        guard rise > 0, let word = run[WordTime.self] else { return context.draw(run) }
+        let length = word.end - word.start
+        // A word that is held goes up letter by letter, a little ahead of the white.
+        guard letters || length >= 700 else {
+            var whole = context
+            whole.translateBy(x: 0, y: -rise * Self.lift(now - word.start) * lit)
+            return whole.draw(run)
+        }
         for i in run.indices {
-            let at = word.start + (word.end - word.start) * Double(i) / Double(max(1, run.count))
-            let gone = min(1, max(0, (now - at) / 800))
+            let at = word.start + length * (letters ? 1 : 0.7) * Double(i) / Double(max(1, run.count))
             var letter = context
-            letter.translateBy(x: 0, y: -3 * (1 - pow(1 - gone, 3)) * lit)
+            letter.translateBy(x: 0, y: -rise * Self.lift(now - at) * lit)
             letter.draw(run[i])
         }
     }

@@ -70,19 +70,14 @@ jobs:
           server=$!
           passed=0
           rm -rf result*.xcresult
-          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora -only-testing:AnoraUITests/AnoraUITests/testWidget CODE_SIGN_ENTITLEMENTS= \
-            -destination "platform=iOS Simulator,id=$phone" -resultBundlePath alone.xcresult -quiet || passed=$?
-          echo "no folder: $passed"; xcrun simctl get_app_container "$phone" app.anora.ios groups || true
-          xcrun simctl uninstall "$phone" app.anora.ios
-          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora -only-testing:AnoraUITests/AnoraUITests/testWidget \
+          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora -only-testing:AnoraUITests/AnoraUITests/testNameMenuAndWordStyles -only-testing:AnoraUITests/AnoraUITests/testArtistFromMenu \
             -destination "platform=iOS Simulator,id=$phone" -resultBundlePath result.xcresult -quiet || passed=$?
-          echo "folder: $passed"; xcrun simctl get_app_container "$phone" app.anora.ios groups || true
           kill -INT $film; wait $film || true
           kill $server
           exit $passed
       - if: always()
         continue-on-error: true
-        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetMediumQuality
+        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetHighestQuality
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: film, path: film.mp4 }
@@ -92,7 +87,7 @@ jobs:
       - if: always()
         run: |
           xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots/folder || true
-          xcrun xcresulttool export attachments --path alone.xcresult --output-path screenshots/alone
+          xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots/all
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: screenshots, path: screenshots }

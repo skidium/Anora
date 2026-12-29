@@ -259,6 +259,71 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(loaded, "The artist didn't load from the menu")
     }
 
+    /// The menu on the song's name, then both ways the words of lyrics can move. Watch the film for these.
+    func testNameMenuAndWordStyles() {
+        app.tabBars.buttons["Library"].tap()
+        app.buttons["Navidrome"].firstMatch.tap()
+        if element("navidrome-server").waitForExistence(timeout: 5) {
+            element("navidrome-server").tap()
+            element("navidrome-server").typeText("127.0.0.1:4533")
+            app.textFields["Username"].tap()
+            app.textFields["Username"].typeText("test")
+            app.secureTextFields["Password"].tap()
+            app.secureTextFields["Password"].typeText("test\n")
+        }
+        XCTAssert(element("card-album").waitForExistence(timeout: 20), "The server's music didn't load")
+        element("card-album").tap()
+        XCTAssert(element("track").waitForExistence(timeout: 10))
+        app.buttons["track"].firstMatch.tap()
+        closeRefusal()
+        element("mini-player").tap()
+        XCTAssert(element("play-pause").waitForExistence(timeout: 5), "Now Playing didn't open")
+        sleep(2)
+        let ways = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Go to Artist'")).firstMatch
+        for turn in 1...2 {
+            element("song-name").tap()
+            XCTAssert(ways.waitForExistence(timeout: 3), "The name has no menu")
+            sleep(1)
+            shot("20 Name menu \(turn)")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            shot("20 Name menu closed \(turn)")
+            sleep(2)
+        }
+        let before = element("song-name").label
+        element("song-name").swipeLeft()
+        sleep(2)
+        XCTAssertNotEqual(element("song-name").label, before, "Swiping the name didn't change the song")
+        element("song-name").swipeRight()
+        sleep(2)
+        XCTAssertEqual(element("song-name").label, before, "Swiping back didn't bring the song back")
+        app.buttons["Lyrics"].firstMatch.tap()
+        sleep(25)
+        shot("21 Bounce")
+        drag(from: 0.085, to: 0.8)
+        app.tabBars.buttons["Home"].tap()
+        app.buttons["Settings"].firstMatch.tap()
+        let style = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Word Style'")).firstMatch
+        for _ in 0..<8 where !style.isHittable { app.swipeUp() }
+        shot("22 Word Style")
+        style.tap()
+        app.buttons["Slide"].firstMatch.tap()
+        sleep(1)
+        shot("22 Slide chosen")
+        element("mini-player").tap()
+        if !element("lyrics").waitForExistence(timeout: 3) { app.buttons["Lyrics"].firstMatch.tap() }
+        sleep(12)
+        shot("23 Slide")
+        element("song-name").tap()
+        XCTAssert(ways.waitForExistence(timeout: 3), "The name has no menu over the lyrics")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).tap()
+        sleep(2)
+        element("song-name").tap()
+        ways.tap()
+        XCTAssert(element("play-pause").waitForNonExistence(timeout: 5), "Go to Artist didn't leave the player")
+        sleep(2)
+        shot("24 Artist from the name")
+    }
+
     /// Two singers, one of them on the right, and adlibs.
     func testDuet() {
         app.tabBars.buttons["Search"].tap()
