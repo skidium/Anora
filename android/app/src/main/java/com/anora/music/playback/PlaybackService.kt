@@ -151,6 +151,7 @@ import com.anora.music.data.scrobbling.ListenBrainzManager
 import com.anora.music.data.scrobbling.ResonanceManager
 import com.anora.music.data.scrobbling.ScrobbleRetry
 import com.anora.music.data.scrobbling.ScrobbleManager
+import com.anora.music.data.LocalFirst
 import com.anora.music.data.settings.AppSettings
 import com.anora.music.data.settings.AudioQuality
 import com.anora.music.data.settings.BitPerfectMode
@@ -1968,7 +1969,7 @@ class PlaybackService : MediaLibraryService() {
                 NerdStats.recordSource(videoId, "YouTube")
                 val streamUrl = try {
                     runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
+                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId, SourceResolver.targetIn(dataSpec.uri)) }
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw java.io.IOException("Direct YouTube resolution timed out for $videoId", e)
@@ -1987,7 +1988,7 @@ class PlaybackService : MediaLibraryService() {
                 NerdStats.recordSource(videoId, "YouTube")
                 val streamUrl = try {
                     runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
+                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId, SourceResolver.targetIn(dataSpec.uri)) }
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw java.io.IOException("Automix Opus resolution timed out for $videoId", e)
@@ -2109,7 +2110,7 @@ class PlaybackService : MediaLibraryService() {
             if (!SourceResolver.canSubstituteForYouTube()) {
                 val streamUrl = try {
                     runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
+                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId, SourceResolver.targetIn(dataSpec.uri)) }
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw java.io.IOException("Stream resolution timed out for $videoId", e)
@@ -2145,7 +2146,7 @@ class PlaybackService : MediaLibraryService() {
             if (AudioCache.heldByYouTube(dataSpec.key ?: AudioCache.cacheKeyOf(dataSpec.uri))) {
                 val streamUrl = try {
                     runBlocking(about) {
-                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
+                        withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId, SourceResolver.targetIn(dataSpec.uri)) }
                     }
                 } catch (e: TimeoutCancellationException) {
                     throw java.io.IOException("Stream resolution timed out for $videoId", e)
@@ -5341,7 +5342,7 @@ class PlaybackService : MediaLibraryService() {
         when (uri.authority) {
             "watch" -> {
                 val videoId = uri.getQueryParameter("v") ?: return null
-                val url = StreamResolver.resolve(videoId)
+                val url = StreamResolver.resolve(videoId, SourceResolver.targetIn(uri))
                 SmartTrackBuffer.Stream(
                     url = url,
                     headers = StreamResolver.mediaHeadersFor(url),
@@ -5818,6 +5819,7 @@ class PlaybackService : MediaLibraryService() {
         val mediaId = item.mediaId
 
         Downloads.forgetMissing(mediaId)
+        LocalFirst.forget(item.toSong().localUri)
         val restreamed = item.toSong().copy(localUri = null, localPath = null).toMediaItem()
         if (restreamed.localConfiguration?.uri == uri) {
             TrackLog.w(
@@ -7092,7 +7094,7 @@ class PlaybackService : MediaLibraryService() {
         // handing over the search that just cost three attempts would only
         // schedule a fourth.
         if (StreamChoice.substitutesRefused(videoId)) {
-            return Resolved.YouTube(StreamResolver.resolve(videoId))
+            return Resolved.YouTube(StreamResolver.resolve(videoId, target))
         }
         if (DirectSourceGate.isActive()) return resolveDirect(videoId, target)
         NerdStats.onLosslessRaceStart(videoId)
@@ -7109,7 +7111,7 @@ class PlaybackService : MediaLibraryService() {
         // that need it, and an async that fails without ever being awaited is
         // an unhandled exception in this service's scope.
         val fallback = scope.async(Dispatchers.IO + TrackLog.about(videoId)) {
-            runCatching { StreamResolver.resolve(videoId) }
+            runCatching { StreamResolver.resolve(videoId, target) }
         }
 
         // First past the post. A null because [lookup] won is a module miss; a
@@ -7250,7 +7252,7 @@ class PlaybackService : MediaLibraryService() {
             about = videoId,
         )
         val url = try {
-            StreamResolver.resolve(videoId)
+            StreamResolver.resolve(videoId, target)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             // YouTube cannot serve it, so a lookup still running is all that

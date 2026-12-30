@@ -277,6 +277,8 @@
     <string name="animated_cover_art_subtitle">播放部分发行版自带的循环视频，而不是静态封面</string>
     <string name="dont_repeat_songs_subtitle">自动播放不会在本次会话中重复推荐已播放或已推荐过的歌曲</string>
     <string name="download_quality_subtitle">无论何种网络连接，每首曲目均为%1$s</string>
+    <string name="prefer_local_music">播放我自己的文件</string>
+    <string name="prefer_local_music_subtitle">如果本地音乐中也有这首歌，则改为播放该文件</string>
     <string name="filter_non_music_audio">过滤非音乐音频</string>
     <string name="filter_non_music_audio_subtitle">隐藏时长低于 30 秒的片段、WAV 文件、语音备忘录、录音和系统提示音</string>
     <string name="performance">性能</string>

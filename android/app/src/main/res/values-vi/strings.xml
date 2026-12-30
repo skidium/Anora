@@ -322,6 +322,8 @@
     <string name="miscellaneous_footer">Khi bật, việc đóng ứng dụng khỏi màn hình ứng dụng gần đây cũng sẽ dừng phát nhạc.</string>
     <string name="dont_repeat_songs_subtitle">Tự động phát sẽ không gợi ý bài hát đã phát hoặc đã được gợi ý trong phiên này</string>
     <string name="download_quality_subtitle">%1$s mỗi bài, bất kể loại kết nối</string>
+    <string name="prefer_local_music">Phát tệp của tôi</string>
+    <string name="prefer_local_music_subtitle">Nếu bài hát cũng có trong nhạc cục bộ của bạn, tệp đó sẽ được phát</string>
     <string name="filter_non_music_audio">Lọc âm thanh không phải nhạc</string>
     <string name="filter_non_music_audio_subtitle">Ẩn các đoạn âm thanh dưới 30 giây, tệp WAV, ghi âm giọng nói, bản thu âm và âm thanh hệ thống</string>
     <string name="performance">Hiệu năng</string>

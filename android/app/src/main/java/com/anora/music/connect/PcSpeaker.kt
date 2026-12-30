@@ -98,7 +98,7 @@ internal class PcSpeaker(
         if (active) stop(resumeHere = false)
         val player = localPlayer() ?: return
         val item = player.currentMediaItem ?: return
-        if (!isPortable(item.mediaId)) {
+        if (!isPortable(item.sentId())) {
             notPortable(peer)
             return
         }
@@ -238,19 +238,19 @@ internal class PcSpeaker(
 
     override fun onLocalTransition(item: MediaItem?, reason: Int) {
         if (!active || item == null) return
-        if (item.mediaId == status?.track?.id && !loading) {
+        if (item.sentId() == status?.track?.id && !loading) {
             // The desktop moved first; this is the phone catching up.
             sendQueue()
             return
         }
         val player = localPlayer() ?: return
-        if (!isPortable(item.mediaId)) {
+        if (!isPortable(item.sentId())) {
             notPortable(peerId.orEmpty())
             player.seekToNextMediaItem()
             return
         }
         val window = sentWindow()
-        val at = window.indexOf(item.mediaId)
+        val at = window.indexOf(item.sentId())
         // A new queue (a song tapped in a list) is loaded whole: the desktop's
         // queue is still the old one, so a jump to a track it doesn't hold
         // would leave it playing what it was.
@@ -258,7 +258,7 @@ internal class PcSpeaker(
         if (at >= 0 && !loading && !newQueue) {
             requestedPositionMs = 0L
             requestedAt = SystemClock.elapsedRealtime()
-            control(Control("jump", id = item.mediaId, index = at))
+            control(Control("jump", id = item.sentId(), index = at))
         } else {
             load(player, 0L, play = wantsPlay || reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
         }
@@ -285,7 +285,7 @@ internal class PcSpeaker(
         // The playing track itself changed with the queue (a song tapped in a
         // list): the transition that follows loads it, queue and all. Sent
         // now, the desktop would drop this queue as not matching what it plays.
-        val current = localPlayer()?.currentMediaItem?.mediaId
+        val current = localPlayer()?.currentMediaItem?.sentId()
         val desktops = sentWindow().getOrNull(sentIndex())
         if (current != null && desktops != null && current != desktops) return
         sendQueue()
@@ -345,7 +345,7 @@ internal class PcSpeaker(
         } else {
             shuffleMismatchSince = 0L
         }
-        if (player != null && id != null && !loading && player.currentMediaItem?.mediaId != id) {
+        if (player != null && id != null && !loading && player.currentMediaItem?.sentId() != id) {
             val index = indexOf(player, id)
             if (index != null) player.seekTo(index, 0L) else adoptPeerQueue(player)
         }
@@ -367,10 +367,10 @@ internal class PcSpeaker(
         // queue items carry the order turning shuffle off goes back to, so
         // they are only replaced when the desk really changed what's next.
         val current = player.currentMediaItemIndex
-        if (current < 0 || player.getMediaItemAt(current).mediaId != queue.tracks[queue.index].id) return
+        if (current < 0 || player.getMediaItemAt(current).sentId() != queue.tracks[queue.index].id) return
         val theirs = queue.tracks.drop(queue.index + 1).map { it.id }
         val ours = (current + 1 until player.mediaItemCount)
-            .map { player.getMediaItemAt(it).mediaId }
+            .map { player.getMediaItemAt(it).sentId() }
             .filter(::isPortable)
         val overlap = minOf(theirs.size, ours.size)
         if (theirs.take(overlap) == ours.take(overlap) && (theirs.size <= ours.size || ours.size >= ConnectProtocol.QUEUE_AHEAD)) return
@@ -450,7 +450,7 @@ internal class PcSpeaker(
         var index = -1
         for (i in start..end) {
             val item = player.getMediaItemAt(i)
-            if (!isPortable(item.mediaId)) continue
+            if (!isPortable(item.sentId())) continue
             if (i == current) index = tracks.size
             tracks += item.toSong().toConnect()
         }
@@ -463,8 +463,8 @@ internal class PcSpeaker(
 
     private fun indexOf(player: Player, mediaId: String): Int? {
         val from = player.currentMediaItemIndex.coerceAtLeast(0)
-        return (from until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
-            ?: (0 until from).firstOrNull { player.getMediaItemAt(it).mediaId == mediaId }
+        return (from until player.mediaItemCount).firstOrNull { player.getMediaItemAt(it).sentId() == mediaId }
+            ?: (0 until from).firstOrNull { player.getMediaItemAt(it).sentId() == mediaId }
     }
 
     private fun changed() = onChanged()

@@ -447,6 +447,8 @@
     <string name="animated_cover_art_subtitle">ویدیوی چرخشی برخی آثار را به‌جای تصویر ثابت پخش می‌کند</string>
     <string name="dont_repeat_songs_subtitle">پخش خودکار آهنگی را که در این نشست پخش یا پیشنهاد شده باشد، دوباره پیشنهاد نمی‌دهد</string>
     <string name="download_quality_subtitle">%1$s برای هر قطعه، فارغ از نوع اتصال</string>
+    <string name="prefer_local_music">پخش فایل‌های خودم</string>
+    <string name="prefer_local_music_subtitle">اگر آهنگی در موسیقی محلی شما هم باشد، همان فایل پخش می‌شود</string>
     <string name="filter_non_music_audio">فیلتر کردن صداهای غیرموسیقی</string>
     <string name="filter_non_music_audio_subtitle">کلیپ‌های زیر ۳۰ ثانیه، فایل‌های WAV، پیام‌های صوتی، ضبط‌ها و صداهای سیستم را پنهان می‌کند</string>
     <string name="performance">عملکرد</string>

@@ -5,6 +5,10 @@ import com.anora.music.data.TrackLog
 import com.anora.music.data.YouTubeAddressFamily
 import com.anora.music.data.Http
 import com.anora.music.data.NerdStats
+import com.anora.music.data.YtMusicRepository
+import com.anora.music.data.model.SearchFilter
+import com.anora.music.data.model.SearchResult
+import com.anora.music.data.sources.TrackMatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -277,8 +281,62 @@ object StreamResolver {
      * Results are held briefly — see [recent]. Resolving is the slow part of
      * starting a track, and ExoPlayer asks again for every re-open: each seek
      * outside the buffer, and each range the cache fills in.
+     *
+     * With a [target], a track YouTube refuses for good plays from another
+     * upload of the same recording. See [otherUpload].
      */
-    suspend fun resolve(videoId: String): String {
+    suspend fun resolve(videoId: String, target: TrackMatcher.Target? = null): String = try {
+        // Another device's own file, which YouTube has never heard of.
+        if (videoId.startsWith(OTHERS_FILE)) throw PermanentlyUnplayableException("This file is on another device")
+        resolveItself(videoId)
+    } catch (e: PermanentlyUnplayableException) {
+        otherUpload(videoId, target) ?: throw e
+    }
+
+    /** What a song that is a file on another device is called: this, then a hash. */
+    const val OTHERS_FILE = "spotify:file:"
+
+    /** The upload that plays instead of a refused one, or "" when there is none. */
+    private val standIns = ConcurrentHashMap<String, String>()
+
+    /**
+     * Where another upload of [target] streams from, for a [videoId] that will not play.
+     *
+     * Labels block the song they put on YouTube Music in half the world and leave
+     * the artist's own video of it open everywhere.
+     *
+     * shortcut: an original whose opening is already in the cache is finished by the
+     * other upload, up to 5 s off; key the cache by upload if that is ever heard.
+     */
+    private suspend fun otherUpload(videoId: String, target: TrackMatcher.Target?): String? {
+        standIns[videoId]?.let { return if (it.isEmpty()) null else resolveItself(it) }
+        if (target == null || target.title.isBlank() || target.artist.isBlank()) return null
+        var answered = true
+        for (filter in listOf(SearchFilter.SONGS, SearchFilter.VIDEOS)) {
+            val found = YtMusicRepository.search("${TrackMatcher.primaryArtist(target.artist)} ${target.title}", filter)
+                .onFailure { answered = false }
+                .getOrNull().orEmpty()
+                .filterIsInstance<SearchResult.Track>().map { it.song }
+                .filterTo(mutableListOf()) { it.videoId != videoId }
+            repeat(3) {
+                val other = TrackMatcher.uploadOf(found, target) ?: return@repeat
+                found.remove(other)
+                val url = try {
+                    resolveItself(other.videoId)
+                } catch (e: PermanentlyUnplayableException) {
+                    return@repeat
+                }
+                TrackLog.d(TAG, "$videoId is not playable; playing ${other.videoId} instead")
+                standIns[videoId] = other.videoId
+                loudness[other.videoId]?.let { loudness[videoId] = it }
+                return url
+            }
+        }
+        if (answered) standIns[videoId] = ""
+        return null
+    }
+
+    private suspend fun resolveItself(videoId: String): String {
         init
 
         recent[videoId]
@@ -359,6 +417,7 @@ object StreamResolver {
         val entry = unplayable[videoId] ?: return null
         if (MonotonicClock.nowMs() - entry.at < UNPLAYABLE_TTL_MS) return entry.reason
         unplayable.remove(videoId)
+        standIns.remove(videoId)
         return null
     }
 
@@ -380,6 +439,7 @@ object StreamResolver {
     fun onSessionChanged() {
         InnerTubeXResolver.onSessionChanged()
         unplayable.clear()
+        standIns.clear()
         UploadedTracks.clear()
     }
 
@@ -874,14 +934,24 @@ object StreamResolver {
         videoId: String,
         maxKbps: Int,
         requireM4a: Boolean = false,
+        target: TrackMatcher.Target? = null,
     ): Stream {
-        val stream = downloadStream(videoId, maxKbps, requireM4a)
+        val stream = try {
+            downloadStream(standInFor(videoId) ?: videoId, maxKbps, requireM4a)
+        } catch (e: IllegalStateException) {
+            if (e is CancellationException || standInFor(videoId) != null) throw e
+            // Asking to play it is what tells a refusal from a bad moment, and finds the other upload.
+            runCatching { resolve(videoId, target) }.onFailure { if (it is CancellationException) throw it }
+            downloadStream(standInFor(videoId) ?: throw e, maxKbps, requireM4a)
+        }
         val allowed = if (requireM4a) setOf("m4a") else setOf("m4a", "webm")
         check(stream.downloadExtension in allowed) {
             "Can't save ${stream.mimeType} — try again"
         }
         return stream
     }
+
+    private fun standInFor(videoId: String) = standIns[videoId]?.takeIf { it.isNotEmpty() }
 
     private suspend fun downloadStream(videoId: String, maxKbps: Int, requireM4a: Boolean): Stream =
         withContext(TrackLog.about(videoId)) {

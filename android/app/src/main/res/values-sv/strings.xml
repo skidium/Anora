@@ -426,6 +426,8 @@
     <string name="animated_cover_art_subtitle">Spelar den loopande video som vissa utgåvor levererar istället för ett stilla omslag</string>
     <string name="dont_repeat_songs_subtitle">AutoPlay föreslår inte en låt som redan spelats eller föreslagits den här sessionen</string>
     <string name="download_quality_subtitle">%1$s per spår, oavsett anslutning</string>
+    <string name="prefer_local_music">Spela mina egna filer</string>
+    <string name="prefer_local_music_subtitle">Om en låt också finns i din lokala musik spelas den filen i stället</string>
     <string name="filter_non_music_audio">Filtrera bort icke-musik</string>
     <string name="filter_non_music_audio_subtitle">Döljer klipp under 30 sekunder, WAV-filer, röstmeddelanden, inspelningar och systemljud</string>
     <string name="performance">Prestanda</string>

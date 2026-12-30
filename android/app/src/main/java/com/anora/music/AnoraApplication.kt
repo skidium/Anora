@@ -158,6 +158,7 @@ class AnoraApplication : Application(), SingletonImageLoader.Factory, Configurat
             CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
+        com.anora.music.data.LocalFirst.install(this)
         com.anora.music.data.OldAnora.bringPlaylists(this)
         // The durable scrobble queue: it has to be open before the first listen
         // can be accepted, and delivery starts from the flush below.

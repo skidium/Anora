@@ -40,6 +40,9 @@ import java.util.Locale
  */
 object TrackMatcher {
 
+    /** What two listings of one song share in their titles, to look a song up by. */
+    fun titleKey(title: String, artist: String): String = parseTitle(title, artist).core
+
     /** The recording being looked for, as much of it as the queue knows. */
     data class Target(
         val title: String,

@@ -11,12 +11,14 @@ import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.anora.music.BuildConfig
 import com.anora.music.R
+import com.anora.music.data.innertube.StreamResolver
 import com.anora.music.data.model.Song
 import com.anora.music.data.settings.AppSettings
 import com.anora.music.playback.PlaybackService
@@ -28,7 +30,9 @@ import com.anora.music.playback.toSong
 import com.anora.music.playback.toggleAutoplay
 import com.anora.music.playback.toggleShuffle
 import com.anora.music.wear.WearBridge
+import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -567,7 +571,7 @@ object LanConnect {
             link.send(buildJsonObject { put("hand", JsonNull) })
             return
         }
-        if (!isPortable(current.videoId)) {
+        if (!isPortable(current.sentId())) {
             link.send(buildJsonObject { put("hand", JsonNull) })
             toast(app.getString(R.string.connect_track_not_portable, link.link.name))
             return
@@ -575,7 +579,7 @@ object LanConnect {
         val at = c.currentMediaItemIndex
         val start = (at - ConnectProtocol.QUEUE_BEHIND).coerceAtLeast(0)
         val end = (at + ConnectProtocol.QUEUE_AHEAD).coerceAtMost(c.mediaItemCount - 1)
-        val songs = (start..end).map { it to c.getMediaItemAt(it).toSong() }.filter { isPortable(it.second.videoId) }
+        val songs = (start..end).map { it to c.getMediaItemAt(it).toSong() }.filter { isPortable(it.second.sentId()) }
         val load = Load(
             songs.map { it.second.toConnect() }, songs.indexOfFirst { it.first == at }, c.currentPosition.coerceAtLeast(0L),
             c.playWhenReady, Repeat.fromPlayer(c.repeatMode), QueueShuffle.enabled.value,
@@ -692,21 +696,39 @@ object LanConnect {
     }
 }
 
+/** This phone's files as they were sent to the computer, by [sentId]: how they come back as the same songs. */
+// shortcut: lost when Anora is closed, and then the computer's copy plays on; save it if people hand over for that long.
+private val sentFiles = ConcurrentHashMap<String, Song>()
+
+private fun isFile(id: String) = id.startsWith("content://") || id.startsWith("file://")
+
+/**
+ * What the computer calls this song. One of this phone's own files goes by what it is, not by
+ * where it lies here: the computer plays its own file of it, or finds it on YouTube Music.
+ */
+internal fun Song.sentId(): String {
+    if (!isFile(videoId)) return videoId
+    val about = MessageDigest.getInstance("SHA-256").digest("$title\n$artist\n$durationText".toByteArray())
+    return StreamResolver.OTHERS_FILE + about.take(8).joinToString("") { "%02x".format(it) }
+}
+
+internal fun MediaItem.sentId(): String = if (isFile(mediaId)) toSong().sentId() else mediaId
+
 /** What a desktop needs to find and show one of this phone's tracks. */
 internal fun Song.toConnect() = ConnectTrack(
-    id = videoId,
+    id = sentId().also { if (it != videoId) sentFiles[it] = this },
     title = title,
     artist = artist,
     artistId = artistId,
     album = albumName,
     albumId = albumId,
     durationMs = durationText?.let(::parseDurationMs),
-    thumbnail = thumbnailUrl,
+    thumbnail = thumbnailUrl?.takeUnless(::isFile),
     explicit = isExplicit == true,
     video = isVideo,
 )
 
-internal fun ConnectTrack.toSong() = Song(
+internal fun ConnectTrack.toSong() = sentFiles[id] ?: Song(
     videoId = id,
     title = title,
     artist = artist,
@@ -735,5 +757,6 @@ internal fun formatDuration(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
-/** What both the phone and the computer can play: a YouTube video, or a song the computer shares. */
-internal fun isPortable(id: String): Boolean = Regex("^[A-Za-z0-9_-]{11}$").matches(id) || SharedFiles.isShared(id)
+/** What both the phone and the computer can play: a YouTube video, a song the computer shares, or a file by [sentId]. */
+internal fun isPortable(id: String): Boolean = Regex("^[A-Za-z0-9_-]{11}$").matches(id) || SharedFiles.isShared(id) ||
+    id.startsWith(StreamResolver.OTHERS_FILE)

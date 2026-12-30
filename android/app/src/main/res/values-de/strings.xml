@@ -282,6 +282,8 @@
     <string name="animated_cover_art_subtitle">Spielt das Endlosvideo ab, das manche Veröffentlichungen anstelle eines Standbilds mitbringen</string>
     <string name="dont_repeat_songs_subtitle">Die automatische Wiedergabe schlägt in dieser Sitzung keinen bereits gespielten oder vorgeschlagenen Song erneut vor</string>
     <string name="download_quality_subtitle">%1$s pro Track, unabhängig von der Verbindung</string>
+    <string name="prefer_local_music">Eigene Dateien abspielen</string>
+    <string name="prefer_local_music_subtitle">Ist ein Song auch in deiner lokalen Musik, wird stattdessen diese Datei abgespielt</string>
     <string name="filter_non_music_audio">Nicht-Musik-Audio filtern</string>
     <string name="filter_non_music_audio_subtitle">Blendet Clips unter 30 Sekunden, WAV-Dateien, Sprachnotizen, Aufnahmen und Systemtöne aus</string>
     <string name="performance">Leistung</string>

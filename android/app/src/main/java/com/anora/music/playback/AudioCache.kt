@@ -1559,7 +1559,7 @@ object AudioCache {
                     .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
                     .getOrNull()
                 val stream = addon ?: runCatching {
-                    val url = StreamResolver.resolve(id)
+                    val url = StreamResolver.resolve(id, upcoming.target)
                     SourceStream(url, headers = StreamResolver.mediaHeadersFor(url))
                 }
                     .onFailure {

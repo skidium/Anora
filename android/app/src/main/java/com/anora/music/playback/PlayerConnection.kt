@@ -30,6 +30,7 @@ import com.anora.music.data.model.NOTIFICATION_ART_PX
 import com.anora.music.data.model.PlaybackSourceType
 import com.anora.music.data.model.QueueEntryIdentity
 import com.anora.music.data.model.QueueTier
+import com.anora.music.data.LocalFirst
 import com.anora.music.data.model.Song
 import com.anora.music.data.model.artworkAt
 import com.anora.music.data.model.SongEdits
@@ -862,8 +863,12 @@ fun Song.toMediaItem(): MediaItem {
     // [MediaItem.toSong], so an item waiting in the live queue can carry a URI
     // that has become stale since it was created. Checking only the lookup
     // leaves that path unguarded.
-    val offlineUri = localUri?.takeUnless(Downloads::isMissingLocalFile)
+    val savedUri = localUri?.takeUnless(Downloads::isMissingLocalFile)
         ?: Downloads.verifiedSavedUri(videoId)
+    // A song put back to its original version by hand stays there.
+    val ownFile = if (savedUri != null || OriginalVersion.isPinned(videoId)) null else LocalFirst.fileOf(copy(localUri = null))
+    val offlineUri = savedUri ?: ownFile?.localUri
+    val offlinePath = ownFile?.localPath ?: localPath
     val uriString = offlineUri ?: when {
         videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId
         // Title, artist and runtime ride along in the URI because they are what
@@ -890,7 +895,7 @@ fun Song.toMediaItem(): MediaItem {
     }
     return MediaItem.Builder()
         .setMediaId(videoId)
-        .setUri(resolvePlaybackUri(uriString, localPath))
+        .setUri(resolvePlaybackUri(uriString, offlinePath))
     .setMediaMetadata(
         MediaMetadata.Builder()
             .setTitle(edited().title)
@@ -953,7 +958,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_PLAYBACK_SOURCE_TYPE to playbackSourceType?.name,
                             EXTRA_PLAYBACK_SOURCE_ID to playbackSourceId,
                             EXTRA_LOCAL_URI to offlineUri,
-                            EXTRA_LOCAL_PATH to localPath,
+                            EXTRA_LOCAL_PATH to offlinePath,
                             EXTRA_DURATION to durationText,
                             EXTRA_ARTIST_ID to artistId,
                             EXTRA_ALBUM_ID to albumId,

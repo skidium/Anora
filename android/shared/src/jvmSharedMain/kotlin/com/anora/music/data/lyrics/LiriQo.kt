@@ -15,7 +15,7 @@ object LiriQo {
             .apply { if (durationMs >= 1000) addQueryParameter("duration", (durationMs / 1000).toString()) }
             .build()
         // Its terms ask for the app's real name and a fixed client id on every request.
-        lyricsGet(url.toString(), "User-Agent" to "Anora/1.12.0", "X-Client-ID" to "anora")
+        lyricsGet(url.toString(), "User-Agent" to "Anora/1.13.0", "X-Client-ID" to "anora")
             ?.let { parse(it, title, artist, durationMs) }
     }
 

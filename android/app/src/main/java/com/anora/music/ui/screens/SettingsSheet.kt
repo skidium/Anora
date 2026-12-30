@@ -339,6 +339,7 @@ fun SettingsScreen(
     val hideHomeMoods by AppSettings.hideHomeMoods.collectAsStateWithLifecycle()
     val smartVersionAlignment by AppSettings.smartVersionAlignment.collectAsStateWithLifecycle()
     val filterNonMusicAudio by AppSettings.filterNonMusicAudio.collectAsStateWithLifecycle()
+    val preferLocalMusic by AppSettings.preferLocalMusic.collectAsStateWithLifecycle()
     val localMusicFolderUri by AppSettings.localMusicFolderUri.collectAsStateWithLifecycle()
     val highPerformanceMode by AppSettings.highPerformanceMode.collectAsStateWithLifecycle()
     val performanceRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
@@ -1944,6 +1945,18 @@ fun SettingsScreen(
                         onClick = { AppSettings.setLocalMusicFolderUri("") },
                     )
                 }
+            }
+            val preferLocalMusicTitle = stringResource(R.string.prefer_local_music)
+            row(preferLocalMusicTitle, "file", "offline") {
+                SettingsRow(
+                    icon = SfIcons.LibraryMusic,
+                    title = preferLocalMusicTitle,
+                    subtitle = stringResource(R.string.prefer_local_music_subtitle),
+                    trailing = {
+                        IosSwitch(checked = preferLocalMusic, onCheckedChange = AppSettings::setPreferLocalMusic)
+                    },
+                    onClick = { AppSettings.setPreferLocalMusic(!preferLocalMusic) },
+                )
             }
             val filterNonMusicAudioTitle = stringResource(R.string.filter_non_music_audio)
             row(filterNonMusicAudioTitle, "podcast", "recording") {

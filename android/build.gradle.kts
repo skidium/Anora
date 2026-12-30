@@ -41,8 +41,8 @@ buildscript {
  * No "v" in the name — the in-app updater reads it as a number; the "v" is the
  * release tag's alone.
  */
-extra["anoraVersionCode"] = 6
-extra["anoraVersionName"] = "1.12.0"
+extra["anoraVersionCode"] = 7
+extra["anoraVersionName"] = "1.13.0"
 
 /*
  * Bump this by hand before cutting each sideloaded test build ("beta2",
