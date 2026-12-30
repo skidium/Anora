@@ -171,62 +171,61 @@ fn resolve_youtube(yt: &YouTube, db: &Database, modules: &[ModuleEntry], plugin:
     // Known audio songs (`video == Some(false)`) skip the `/next` round-trip
     // entirely. For unknown/video entries, hit the cache first; on a miss,
     // look up the song version in parallel with resolving the stream.
-    let (song, stream_res) = if search_yt.video == Some(false) {
-        (None, resolve_id(&search_yt.video_id))
+    let song = if search_yt.video == Some(false) {
+        None
     } else if let Some(cached) = cached_song_for_video(db, &search_yt.video_id) {
-        let target = cached.as_ref().unwrap_or(&search_yt);
-        (cached.clone(), resolve_id(&target.video_id))
+        cached
     } else {
-        let (song, first) = std::thread::scope(|scope| {
-            let s_handle = scope.spawn(|| song_for_video(yt, db, &search_yt));
-            let r_handle = scope.spawn(|| resolve_id(&search_yt.video_id));
-            (s_handle.join().ok().flatten(), r_handle.join().unwrap_or_else(|_| Err(anyhow::anyhow!("stream resolver panicked"))))
-        });
-        let res = if let Some(ref s) = song { resolve_id(&s.video_id) } else { first };
-        (song, res)
+        std::thread::scope(|scope| {
+            // Its answer waits in the stream cache.
+            scope.spawn(|| resolve_id(&search_yt.video_id));
+            song_for_video(yt, db, &search_yt)
+        })
+    };
+    let refused = |e: &anyhow::Error| e.is::<providers::youtube::player::Unplayable>();
+    // A video's song can be blocked in a country where the video itself plays.
+    let song = match song {
+        Some(s) => match resolve_id(&s.video_id) {
+            Err(e) if refused(&e) && resolve_id(&search_yt.video_id).is_ok() => {
+                log::info!("{} doesn't play ({e}); keeping its video {}", s.video_id, search_yt.video_id);
+                None
+            }
+            _ => Some(s),
+        },
+        None => None,
     };
     let playing = song.as_ref().unwrap_or(&search_yt);
-    let s = match stream_res {
-        Ok(s) => s,
-        Err(e) if e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated) => {
-            // YouTube age-restricts uploads, not songs: another upload of it (the
-            // Topic channel's, the clean one) often plays.
-            if let Some((alt, s)) = unrestricted_upload(yt, playing) {
-                log::info!("{} is age-restricted; playing its other upload {}", playing.video_id, alt.video_id);
-                let mut r = youtube_resolved(s, &alt);
-                r.song = Some(alt);
-                return Ok(r);
-            }
-            // Age-restricted: the user's own file of it plays instead.
-            let local = library::LocalIndex::new(db);
-            if let Some(path) = [playing, track].into_iter().find_map(|t| local.find_track(t)).and_then(|f| f.local_path) {
-                log::info!("{} is age-restricted; playing your file of it", playing.video_id);
-                let mut r = local_file(&path, playing.duration_sec);
-                r.song = song.clone();
-                return Ok(r);
-            }
-            match module_stand_in(modules, playing) {
-                Some((entry, mt)) => {
-                    let mut r = resolve_module(entry, &mt)?;
-                    r.song = song;
-                    return Ok(r);
-                }
-                None => {
-                    if let Some(r) = extension_stand_in(&streamers, playing) {
-                        return Ok(r);
-                    }
-                    bail!(
-                    "This song is age-restricted and isn't in your local music{}, so it can't play",
-                    if modules.is_empty() && streamers.is_empty() { "" } else { " or your modules and extensions" }
-                    )
-                }
-            }
+    let e = match library::stream(yt, playing, stream_retry > 0 && song.is_none()) {
+        Ok((other, s)) => {
+            let mut r = youtube_resolved(s, playing);
+            r.song = other.or(song);
+            return Ok(r);
         }
+        Err(e) if refused(&e) => e,
         Err(e) => return Err(e),
     };
-    let mut r = youtube_resolved(s, playing);
-    r.song = song;
-    Ok(r)
+    // YouTube has no copy that plays: the user's own file of it does instead.
+    let local = library::LocalIndex::new(db);
+    if let Some(path) = [playing, track].into_iter().find_map(|t| local.find_track(t)).and_then(|f| f.local_path) {
+        log::info!("{} doesn't play ({e}); playing your file of it", playing.video_id);
+        let mut r = local_file(&path, playing.duration_sec);
+        r.song = song.clone();
+        return Ok(r);
+    }
+    if let Some((entry, mt)) = module_stand_in(modules, playing) {
+        let mut r = resolve_module(entry, &mt)?;
+        r.song = song;
+        return Ok(r);
+    }
+    if let Some(r) = extension_stand_in(&streamers, playing) {
+        return Ok(r);
+    }
+    let age_gated = e.downcast_ref::<providers::youtube::player::Unplayable>().is_some_and(|u| u.age_gated);
+    bail!(
+        "{}, and it isn't in your local music{}",
+        if age_gated { "This song is age-restricted".to_string() } else { format!("{e}") },
+        if modules.is_empty() && streamers.is_empty() { "" } else { " or your modules and extensions" }
+    )
 }
 
 fn youtube_resolved(s: providers::youtube::player::ResolvedStream, playing: &Track) -> Resolved {
@@ -247,22 +246,6 @@ fn youtube_resolved(s: providers::youtube::player::ResolvedStream, playing: &Tra
             loudness_db: s.loudness_db,
         },
     }
-}
-
-/// Another upload of `track` that YouTube will play: same title, artist and
-/// length within 3 s, from YouTube Music's Songs search. Tries at most 3.
-fn unrestricted_upload(yt: &YouTube, track: &Track) -> Option<(Track, providers::youtube::player::ResolvedStream)> {
-    use providers::youtube::{fold_title, song_title_key};
-    let title = song_title_key(&track.title);
-    let artist = track.artists.first().map(|a| fold_title(&a.name)).unwrap_or_default();
-    let found = yt.search(&format!("{} {}", track.title, track.artist_line()), Some(providers::youtube::SearchFilter::Songs)).ok()?;
-    found
-        .songs
-        .iter()
-        .filter_map(|item| item.as_track())
-        .filter(|t| t.video_id != track.video_id && same_song(t, &title, &artist, track.duration_sec))
-        .take(3)
-        .find_map(|t| yt.resolve_stream(&t.video_id).ok().map(|s| (t, s)))
 }
 
 fn same_song(t: &Track, title: &str, artist: &str, duration_sec: Option<u32>) -> bool {
@@ -311,7 +294,7 @@ fn extension_stand_in(streamers: &Streamers, track: &Track) -> Option<Resolved> 
             }
             match plugin_resolved(rt, &pt, track.duration_sec) {
                 Ok(r) => {
-                    log::info!("{} is age-restricted; playing it from extension {}", track.video_id, rt.manifest.id);
+                    log::info!("{} doesn't play on YouTube; playing it from extension {}", track.video_id, rt.manifest.id);
                     return Some(r);
                 }
                 Err(e) => log::info!("extension {} couldn't play {}: {e:#}", rt.manifest.id, pt.id),
@@ -339,7 +322,7 @@ fn module_stand_in(modules: &[ModuleEntry], track: &Track) -> Option<(ModuleEntr
                 }
         };
         if let Some(mt) = found.into_iter().find(same) {
-            log::info!("{} is age-restricted; playing it from a module", track.video_id);
+            log::info!("{} doesn't play on YouTube; playing it from a module", track.video_id);
             return Some((entry.clone(), mt));
         }
     }
@@ -400,6 +383,7 @@ fn album_for(yt: &YouTube, db: &Database, track: &Track) -> Option<AlbumRef> {
 impl Anora {
     /// Finds the playing song's album when the track came without it.
     pub(crate) fn find_album(&mut self, cx: &mut Context<Self>) {
+        self.fetch_moving_cover(self.player.current().map(|e| e.track.clone()), cx);
         let Some(entry) = self.player.current().filter(|e| e.track.album.is_none()).cloned() else { return };
         if let Some(album) = entry.source_album() {
             return self.set_album(&entry, album, cx);
@@ -429,6 +413,7 @@ impl Anora {
             }
             let _ = self.db.replace_last_history(&track.video_id, &track);
             self.presence_sent = None;
+            self.fetch_moving_cover(Some(track), cx);
         }
         self.save_session();
         cx.notify();
@@ -494,7 +479,8 @@ impl Anora {
         self.position_at = Instant::now();
         self.player.status = PlayerStatus::Loading;
         self.player.error = None;
-        if !entry.track.playable() && entry.track.local_path.is_none() && !entry.track.video_id.starts_with("module:") {
+        // An unavailable song can still be in the user's own files.
+        if !entry.track.playable() && !self.settings.library.local_everywhere && entry.track.local_path.is_none() && !entry.track.video_id.starts_with("module:") {
             self.player.status = PlayerStatus::Error;
             self.player.error = Some("This song isn't available".into());
             return;

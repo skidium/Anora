@@ -13,7 +13,7 @@ use remote::{Friend, Host, HostEvent, Me};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use state::RepeatMode;
-use state::player::{Handoff, PlayerState, PlayerStatus, elsewhere, portable};
+use state::player::{Handoff, OTHERS_FILE, PlayerState, PlayerStatus, described, elsewhere};
 use state::queue::QueueSource;
 use storage::{Database, Secrets};
 
@@ -165,13 +165,14 @@ impl Remote {
         elsewhere(&self.shares.as_ref().map_or_else(|| track.clone(), |s| s.outward(track)))
     }
 
-    /// A song a phone asked for. Whatever it sends, no file of this computer is opened by its path.
-    fn inward(&self, track: &Track) -> Track {
-        self.shares.as_ref().and_then(|s| s.inward(track)).unwrap_or_else(|| elsewhere(track))
+    /// Songs a phone asked for. Whatever it sends, no file of this computer is opened by its path.
+    fn inward(&self, db: &Database, tracks: &[Track]) -> Vec<Track> {
+        let files = tracks.iter().any(|t| t.video_id.starts_with(OTHERS_FILE)).then(|| library::LocalIndex::new(db));
+        tracks.iter().map(|t| self.shares.as_ref().and_then(|s| s.inward(t)).unwrap_or_else(|| own_file(files.as_ref(), elsewhere(t)))).collect()
     }
 
     fn hand_over(&self, player: &PlayerState, position: f64, play: bool) -> Option<Handoff> {
-        player.hand_over(position, play, |t| portable(&self.outward(t)))
+        player.hand_over(position, play, |t| described(&self.outward(t)).or_else(|| described(t)))
     }
 
     fn send(&self, phone: &str, message: Value) {
@@ -179,6 +180,12 @@ impl Remote {
             let _ = out.send((phone.into(), message));
         }
     }
+}
+
+/// A phone's own file as this computer's file of the same song, any other song as it is.
+/// It keeps the phone's id, so the phone recognises the song it sent.
+fn own_file(files: Option<&library::LocalIndex>, track: Track) -> Track {
+    files.filter(|_| track.video_id.starts_with(OTHERS_FILE)).and_then(|f| f.find_track(&track)).map(|found| Track { video_id: track.video_id.clone(), ..found }).unwrap_or(track)
 }
 
 fn computer_name() -> String {
@@ -412,8 +419,9 @@ impl Anora {
         } else if let Some(hand) = message.get_mut("hand") {
             match serde_json::from_value::<Handoff>(hand.take()) {
                 Ok(mut hand) => {
-                    for entry in &mut hand.queue {
-                        entry.track = self.remote.inward(&entry.track);
+                    let tracks: Vec<Track> = hand.queue.iter().map(|e| e.track.clone()).collect();
+                    for (entry, track) in hand.queue.iter_mut().zip(self.remote.inward(&self.db, &tracks)) {
+                        entry.track = track;
                     }
                     self.player.take_over(&hand);
                     self.remote.stay_here = true;
@@ -426,7 +434,8 @@ impl Anora {
     }
 
     fn carry_out(&mut self, order: Order, cx: &mut Context<Self>) {
-        let safe = |this: &Self, list: Vec<Track>| list.iter().map(|t| this.remote.inward(t)).collect::<Vec<_>>();
+        let safe = |this: &Self, list: Vec<Track>| this.remote.inward(&this.db, &list);
+        let safe_one = |this: &Self, track: Track| safe(this, vec![track]).remove(0);
         let requeued = |this: &mut Self, cx: &mut Context<Self>| {
             this.prepared_next = None;
             this.prepare_next(cx);
@@ -440,10 +449,10 @@ impl Anora {
                 self.play_list(&safe(self, tracks), start, source, cx);
             }
             Order::PlayTrack { track, source } => {
-                let at = self.player.play_track(self.remote.inward(&track), source);
+                let at = self.player.play_track(safe_one(self, track), source);
                 self.begin(at, true, cx);
             }
-            Order::Radio { track } => self.start_radio(self.remote.inward(&track), cx),
+            Order::Radio { track } => self.start_radio(safe_one(self, track), cx),
             Order::Enqueue { tracks, next } => {
                 let first = self.player.current().is_none();
                 self.player.insert_user(&safe(self, tracks), None, next);
@@ -607,7 +616,20 @@ pub fn devices_menu(menu: PopupMenu, weak: WeakEntity<Anora>, cx: &App) -> Popup
 
 #[cfg(test)]
 mod tests {
-    use super::{Order, json};
+    use super::{Order, Track, json, own_file};
+
+    #[test]
+    fn plays_its_own_file_of_a_phones_file() {
+        let db = storage::Database::open(&std::env::temp_dir().join(format!("anora-own-file-{}.db", std::process::id()))).unwrap();
+        db.upsert_local(&serde_json::from_value(json!({ "path": "C:/song.flac", "title": "Song", "artist": "Someone", "duration_sec": 180, "modified": 0 })).unwrap()).unwrap();
+        let files = library::LocalIndex::new(&db);
+        let asked = |id: &str, title: &str| -> Track { serde_json::from_value(json!({ "video_id": id, "title": title, "artists": [{ "name": "Someone" }], "duration_sec": 181, "explicit": false })).unwrap() };
+        let played = |t| own_file(Some(&files), t);
+        let found = played(asked("spotify:file:1", "Song"));
+        assert_eq!((found.video_id.as_str(), found.local_path.as_deref()), ("spotify:file:1", Some("C:/song.flac")));
+        assert_eq!(played(asked("spotify:file:2", "Other")).video_id, "spotify:file:2", "YouTube Music has it instead");
+        assert!(played(asked("dQw4w9WgXcQ", "Song")).local_path.is_none());
+    }
 
     #[test]
     fn understands_what_the_phone_asks() {

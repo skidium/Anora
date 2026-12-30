@@ -6149,6 +6149,36 @@ impl Window {
         });
     }
 
+    /// Whether `paint_glass` paints anything here: only the Direct3D 11
+    /// renderer draws glass (Anora).
+    pub const DRAWS_GLASS: bool = cfg!(target_os = "windows");
+
+    /// Paints a piece of glass over what is painted so far (Anora). It keeps
+    /// its fractional edges, so it can move and grow smoothly.
+    #[cfg_attr(any(target_os = "macos", target_os = "ios"), allow(unused_variables))]
+    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, glass: crate::Glass) {
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            self.invalidator.debug_assert_paint();
+            let scale = self.scale_factor();
+            let content_mask = self.snapped_content_mask();
+            let opacity = glass.opacity * self.element_opacity();
+            self.next_frame.scene.insert_primitive(crate::PaintSurface {
+                order: 0,
+                bounds: bounds.scale(scale),
+                content_mask,
+                glass: crate::Glass {
+                    corner_radius: glass.corner_radius * scale,
+                    blur: glass.blur * scale,
+                    bend: glass.bend * scale,
+                    depth: glass.depth * scale,
+                    opacity,
+                    ..glass
+                },
+            });
+        }
+    }
+
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
         self.image_atlas_cache.request_drop(

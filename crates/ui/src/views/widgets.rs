@@ -11,6 +11,7 @@ use model::{ItemKind, MusicItem, Shelf, ShelfLayout, Track, format_duration};
 use state::queue::{QueueSource, SourceType};
 use state::ui::Route;
 
+use super::glass;
 use crate::app::{Anora, DownloadState};
 use crate::assets::icon;
 use crate::theme::{TypeExt as _, size, ty};
@@ -191,10 +192,14 @@ pub fn list_search(app: &Anora, cx: &mut Context<Anora>) -> AnyElement {
 
 /// A switch styled like the web's toggles, using gpui-component's Switch.
 pub fn switch(id: impl Into<ElementId>, on: bool, app: &Anora, set: impl Fn(&mut Anora, bool, &mut Context<Anora>) + 'static, cx: &mut Context<Anora>) -> AnyElement {
+    let flip = cx.listener(move |this, checked: &bool, _, cx| set(this, *checked, cx));
+    if glass::on(app) {
+        return glass::switch(id.into(), on, app, flip);
+    }
     gpui_kit::component::switch::Switch::new(id)
         .checked(on)
         .color(app.palette.green)
-        .on_click(cx.listener(move |this, checked: &bool, _, cx| set(this, *checked, cx)))
+        .on_click(flip)
         .into_any_element()
 }
 
@@ -206,6 +211,7 @@ struct Glide {
     selected: Option<usize>,
     from: Option<usize>,
     generation: u64,
+    moved: Option<std::time::Instant>,
 }
 
 thread_local! {
@@ -228,19 +234,39 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
     let p = app.palette;
     let on_pick = std::rc::Rc::new(on_pick);
     let picked = options.iter().position(|(v, _)| v == selected);
-    let (laid_out, from, generation) = GLIDES.with(|g| {
+    let (laid_out, from, generation, moved) = GLIDES.with(|g| {
         let mut g = g.borrow_mut();
         let st = g.entry(id).or_default();
         if st.selected != picked {
             st.from = st.selected;
             st.selected = picked;
             st.generation += 1;
+            st.moved = st.from.map(|_| std::time::Instant::now());
         }
-        (st.options.clone(), st.from, st.generation)
+        (st.options.clone(), st.from, st.generation, st.moved)
     });
     // Until the options have been laid out once, the selected one draws its own background.
     let known = laid_out.len() == options.len();
+    let in_glass = glass::on(app);
+    let count = options.len();
+    // In glass the thumb is painted under the labels and its lens over them.
+    let thumb = picked.filter(|_| known && in_glass).map(|to| (from.and_then(|f| laid_out.get(f).copied()).unwrap_or(laid_out[to]), laid_out[to]));
+    let glide = move |b: Bounds<Pixels>, window: &mut Window| {
+        thumb.map(|(from, to)| glass::travel(Bounds { origin: b.origin + from.origin, ..from }, Bounds { origin: b.origin + to.origin, ..to }, moved, window))
+    };
+    let resting = p.segmented_selected;
     let highlight = match picked.filter(|_| known) {
+        Some(_) if in_glass => canvas(
+            move |b, window, _| glide(b, window),
+            move |_, at, window, _| {
+                if let Some((b, lift)) = at {
+                    glass::paint_thumb(b, lift, resting, window);
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element(),
         Some(to) => {
             let target = laid_out[to];
             let start = from.and_then(|f| laid_out.get(f).copied()).unwrap_or(target);
@@ -268,15 +294,15 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         .flex_wrap()
         .gap(px(2.0))
         .p(px(2.0))
-        .rounded(px(8.0))
+        .rounded(px(if in_glass { 14.0 } else { 8.0 }))
         .bg(p.segmented_bg)
-        // Children: the highlight, the frame recorder, then the options.
+        // Children: the highlight, the frame recorder, the options, then the lens.
         .on_children_prepainted(move |b, _, _| {
-            if b.len() < 2 {
+            if b.len() < 2 + count {
                 return;
             }
             let o = b[1].origin;
-            let options = b[2..].iter().map(|r| Bounds { origin: point(r.origin.x - o.x, r.origin.y - o.y), size: r.size }).collect();
+            let options = b[2..2 + count].iter().map(|r| Bounds { origin: point(r.origin.x - o.x, r.origin.y - o.y), size: r.size }).collect();
             GLIDES.with(|g| g.borrow_mut().entry(id).or_default().options = options);
         })
         .child(highlight)
@@ -295,12 +321,26 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
             .h(px(24.0))
             .flex()
             .items_center()
-            .rounded(px(6.0))
+            .rounded(px(if in_glass { 12.0 } else { 6.0 }))
             .when(active && !known, |d| d.bg(p.segmented_selected).shadow_sm())
             .cursor_pointer()
             .child(text)
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| on_pick(this, value.clone(), cx)))
     }))
+    .when(in_glass, |d| {
+        d.child(
+            canvas(
+                move |b, window, _| glide(b, window),
+                |_, at, window, _| {
+                    if let Some((b, lift)) = at {
+                        glass::paint_lens(b, lift, window);
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        )
+    })
 }
 
 // ---- track menu ----------------------------------------------------------------------

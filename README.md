@@ -120,7 +120,7 @@ Anora is a native music player that does what only a desktop app can: its own au
 
 **Windows**
 
-Get `Anora-Setup-1.12.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
+Get `Anora-Setup-1.13.0.exe` from the [latest release](https://github.com/skidium/Anora/releases/latest) and run it. It installs for your user only, so it doesn't ask for admin rights. It adds Anora to the Start menu, and you remove it from **Settings → Apps** like anything else.
 
 If you used an earlier version under another name, Anora moves its settings, library and sign-ins over the first time it starts.
 
@@ -185,7 +185,7 @@ cargo build --release -p anora
 iscc installer\anora.iss
 ```
 
-You get `target\installer\Anora-Setup-1.12.0.exe`.
+You get `target\installer\Anora-Setup-1.13.0.exe`.
 
 ---
 
@@ -255,7 +255,7 @@ Anora/
 
 Anora is a fork of BitChord and its web player, whose design, lyrics model and much of whose logic it ports to Rust. Thanks to the BitChord contributors.
 
-Lyrics come from the community and the services listed above; Anora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
+Lyrics come from the community and the services listed above; Anora shows the credit each one sends. The DM Sans typeface is under the SIL Open Font License ([`crates/ui/fonts/DMSans-OFL.txt`](crates/ui/fonts/DMSans-OFL.txt)). The drag-to-install window, the immersive background and the moving covers are based on yourLyrics by nurislamaibekuly https://github.com/nurislamaibekuly/yourLyrics (GPL-3.0), rewritten in Rust and changed for Anora, which its author has no part in. The liquid glass is adapted from [rust-glass](https://github.com/masterkpg/rust-glass) (MIT or Apache-2.0). The UI is built on [gpui-kit](https://github.com/longbridge/gpui-component) and Zed's [GPUI](https://www.gpui.rs).
 
 ---
 

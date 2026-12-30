@@ -134,6 +134,22 @@ pub fn portable(track: &Track) -> Option<Track> {
     Some(elsewhere(track))
 }
 
+/// The id of another device's own file. The apps know a `spotify:` song as one
+/// to find on YouTube Music, so an Anora without this plays that.
+pub const OTHERS_FILE: &str = "spotify:file:";
+
+/// The song as another device can play it: a file only this one has goes by its
+/// name, for the other to find its own file of it, or YouTube Music's.
+pub fn described(track: &Track) -> Option<Track> {
+    portable(track).or_else(|| {
+        track.video_id.starts_with("local:").then(|| {
+            let mut hash = std::hash::DefaultHasher::new();
+            std::hash::Hash::hash(&(&track.title, track.artist_line(), track.duration_sec), &mut hash);
+            Track { video_id: format!("{OTHERS_FILE}{:016x}", std::hash::Hasher::finish(&hash)), unavailable: None, ..elsewhere(track) }
+        })
+    })
+}
+
 /// The song as another device shows it, without the files of this one.
 pub fn elsewhere(track: &Track) -> Track {
     let mut track = Track { local_path: None, ..track.clone() };
@@ -492,6 +508,16 @@ pub fn extend_station(existing: &[Track], candidates: Vec<Track>, wanted: usize)
 mod tests {
     use super::*;
     use model::ArtistRef;
+
+    #[test]
+    fn a_devices_own_file_goes_by_its_name() {
+        let file = Track { local_path: Some("/a.flac".into()), thumbnail: Some("/a.jpg".into()), ..track("local:/a.flac") };
+        let sent = described(&file).unwrap();
+        assert!(sent.video_id.starts_with(OTHERS_FILE) && sent.local_path.is_none() && sent.thumbnail.is_none());
+        assert_eq!((&sent.title, &sent.video_id), (&file.title, &described(&file).unwrap().video_id));
+        assert_eq!(described(&track("b")).unwrap().video_id, "b");
+        assert!(described(&track("module:x")).is_none());
+    }
 
     fn track(id: &str) -> Track {
         Track {

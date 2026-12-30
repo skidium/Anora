@@ -80,6 +80,15 @@ fn use_saved_cookies(yt: &YouTube) {
     }
 }
 
+/// Asks once more when that failed and `renew` brought a newer login.
+fn ask_renewed<T>(yt: &YouTube, ask: impl Fn() -> Result<T>, renew: impl FnOnce()) -> Result<T> {
+    let used = yt.credentials();
+    ask().or_else(|e| {
+        renew();
+        if yt.credentials() == used { Err(e) } else { ask() }
+    })
+}
+
 /// Makes a change to the YouTube account. When YouTube refuses the login, the
 /// paired browser is asked for its current one (it looks in every half minute)
 /// and the change is tried once more. Blocks: for background work only.
@@ -143,7 +152,17 @@ impl Anora {
                 };
                 let signed_in = creds.is_some();
                 yt.set_credentials(creds);
-                if signed_in { yt.account().map(|a| Some(crate::showcase::account(a))) } else { Ok(None) }
+                if !signed_in {
+                    return Ok(None);
+                }
+                // After some hours closed, the login is refused until it's renewed.
+                let account = ask_renewed(&yt, || yt.account(), || {
+                    if let Err(e) = auth::google::renew_window_session() {
+                        log::warn!("renewing the YouTube Music login: {e:#}");
+                    }
+                    use_saved_cookies(&yt);
+                })?;
+                Ok(Some(crate::showcase::account(account)))
             },
             move |this, res, cx| {
                 if generation != this.accounts.generation {
@@ -2262,8 +2281,25 @@ fn extension_track(t: &Track) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{Credentials, Result, YouTube, anyhow, retry_refused};
+    use super::{Credentials, Result, YouTube, anyhow, ask_renewed, retry_refused};
     use std::cell::Cell;
+
+    #[test]
+    fn an_old_login_is_renewed_before_it_counts_as_signed_out() {
+        let login = |cookie: &str| Some(Credentials::Cookies { cookie: cookie.into(), auth_user: 0, page_id: None });
+        // (what renewing leaves, times asked, signed in)
+        for (renewed, asks, works) in [("new", 2, true), ("old", 1, false)] {
+            let yt = YouTube::default();
+            yt.set_credentials(login("old"));
+            let asked = Cell::new(0);
+            let ask = || {
+                asked.set(asked.get() + 1);
+                if yt.credentials() == login("new") { Ok(()) } else { Err(anyhow!("not recognised")) }
+            };
+            let res = ask_renewed(&yt, ask, || yt.set_credentials(login(renewed)));
+            assert_eq!((asked.get(), res.is_ok()), (asks, works), "{renewed}");
+        }
+    }
 
     #[test]
     fn a_refused_change_is_retried_with_a_newer_login() {

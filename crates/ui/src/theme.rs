@@ -338,4 +338,5 @@ pub fn apply(p: &Palette, window: Option<&mut Window>, cx: &mut App) {
     t.danger = p.red;
     t.success = p.green;
     t.scrollbar = gpui_kit::transparent_black();
+    t.overlay = gpui_kit::black().opacity(0.4);
 }

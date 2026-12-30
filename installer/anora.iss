@@ -4,12 +4,13 @@
 ; Output: target\installer\Anora-Setup-<version>.exe
 
 #define AppName "Anora"
-#define AppVersion "1.12.0"
+#define AppVersion "1.13.0"
 #define AppExe "anora.exe"
+#define AppGuid "{6F3C2B8E-4D1A-4E7B-9C55-5A0E2D9B7F31}"
 #define Root ".."
 
 [Setup]
-AppId={{6F3C2B8E-4D1A-4E7B-9C55-5A0E2D9B7F31}
+AppId={{#AppGuid}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
@@ -19,7 +20,8 @@ AppSupportURL=https://github.com/skidium/Anora/issues
 AppUpdatesURL=https://github.com/skidium/Anora/releases
 ; Per-user install: no admin prompt, goes to %LOCALAPPDATA%\Programs\Anora.
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; For everyone on this PC: run it with /ALLUSERS (the updater does, over such an install).
+PrivilegesRequiredOverridesAllowed=commandline
 DefaultDirName={autopf}\{#AppName}
 ; Same AppId as when it was called Sonora, so it replaces that install; but in its own folder.
 UsePreviousAppDir=no
@@ -48,6 +50,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 Source: "{#Root}\target\release\{#AppExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Root}\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "{#Root}\NOTICE"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignoreversion
 Source: "{#Root}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 ; The browser extension, to load unpacked if you want Anora to follow your browser's accounts.
 Source: "{#Root}\extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs
@@ -73,12 +76,39 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [Code]
+// Opened by a person: Anora's own window (crates/ui/src/installer.rs) takes the
+// wizard's place, and runs this setup again, silently. If it can't open, the wizard does.
+function InitializeSetup: Boolean;
+var Code: Integer;
+begin
+  Result := True;
+  if WizardSilent or (ExpandConstant('{param:wizard|0}') = '1') or IsAdminInstallMode then
+    exit;
+  ExtractTemporaryFile('{#AppExe}');
+  if Exec(ExpandConstant('{tmp}\{#AppExe}'), '--install-window "' + ExpandConstant('{srcexe}') + '" "' + ExpandConstant('{autopf}\{#AppName}') + '"', '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) and (Code = 0) then
+    Result := False;
+end;
+
+// How far it is, in thousandths, for that window.
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var Path: String;
+begin
+  Path := ExpandConstant('{param:progress|}');
+  if (Path <> '') and (MaxProgress > 0) then
+    SaveStringToFile(Path, IntToStr(Round(CurProgress * 1000.0 / MaxProgress)), False);
+end;
+
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
 
 // "Start with Windows" from before the rename: keep it on, pointing at the new exe.
 procedure CurStepChanged(CurStep: TSetupStep);
 var Old: String;
 begin
+  // Windows' list of apps opens Anora's own window for removing it. Not for an
+  // install for everyone, whose uninstaller has to ask for an administrator first.
+  if (CurStep = ssPostInstall) and not IsAdminInstallMode then
+    RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppGuid}_is1', 'UninstallString',
+      '"' + ExpandConstant('{app}\{#AppExe}') + '" --uninstall-window "' + ExpandConstant('{uninstallexe}') + '"');
   if (CurStep = ssPostInstall) and RegQueryStringValue(HKCU, RunKey, 'Sonora', Old) then
   begin
     RegWriteStringValue(HKCU, RunKey, '{#AppName}', '"' + ExpandConstant('{app}\{#AppExe}') + '"');

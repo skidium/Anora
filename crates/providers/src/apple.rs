@@ -154,6 +154,53 @@ fn catalog_art(artist_id: &str) -> Option<AppleArtistArt> {
     parse_catalog_artist(&body)
 }
 
+/// The square moving cover among an Apple catalogue search's albums. Only the
+/// same album by the same artist counts; another edition may look different.
+fn moving_cover_of(found: &Value, artist: &str, album: &str) -> Option<String> {
+    let (artist, album) = (normalized(artist), normalized(album));
+    if artist.is_empty() || album.is_empty() {
+        return None;
+    }
+    found.pointer("/results/albums/data")?.as_array()?.iter().filter_map(|a| a.get("attributes")).find_map(|a| {
+        let name = |key: &str| a.get(key).and_then(Value::as_str).map(normalized).unwrap_or_default();
+        let videos = a.get("editorialVideo").filter(|_| name("name") == album && name("artistName").contains(&artist))?;
+        let video = videos.get("motionDetailSquare").or_else(|| videos.get("motionSquareVideo1x1"))?;
+        Some(video.get("video")?.as_str()?.to_string())
+    })
+}
+
+/// The best H.264 version at most `width` wide in an HLS list of versions.
+fn best_version(list: &str, width: u32) -> Option<&str> {
+    let lines: Vec<&str> = list.lines().collect();
+    let number = |line: &str, key: &str| -> Option<u32> {
+        let rest = &line[line.find(key)? + key.len()..];
+        rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
+    };
+    lines
+        .windows(2)
+        .filter(|w| w[0].starts_with("#EXT-X-STREAM-INF:") && w[0].contains("avc1") && number(w[0], "RESOLUTION=").is_some_and(|n| n <= width))
+        .max_by_key(|w| number(w[0], ",BANDWIDTH=").or_else(|| number(w[0], ":BANDWIDTH=")))
+        .map(|w| w[1])
+}
+
+/// The address of the moving cover Apple Music shows for `album`: one short
+/// MP4 without sound, meant to be repeated. Most albums have none.
+pub fn moving_cover(artist: &str, album: &str) -> Result<Option<String>> {
+    let Some(token) = web_token() else { anyhow::bail!("Apple Music couldn't be reached.") };
+    let mut search = url::Url::parse(&format!("https://amp-api.music.apple.com/v1/catalog/{STOREFRONT}/search"))?;
+    search.query_pairs_mut().append_pair("term", &format!("{artist} {album}")).append_pair("types", "albums").append_pair("limit", "10").append_pair("extend", "editorialVideo");
+    let auth = format!("Bearer {token}");
+    let found = http::get_json(search.as_str(), &[("Authorization", &auth), ("Origin", "https://music.apple.com")])?;
+    let Some(versions) = moving_cover_of(&found, artist, album) else { return Ok(None) };
+    let list = http::get_text(&versions, &[])?;
+    let Some(version) = best_version(&list, 800) else { return Ok(None) };
+    let version = url::Url::parse(&versions)?.join(version)?;
+    // Each version is one file, which its list only cuts into parts.
+    let parts = http::get_text(version.as_str(), &[])?;
+    let file = parts.lines().find(|l| !l.starts_with('#') && l.ends_with(".mp4"));
+    Ok(file.map(|f| version.join(f)).transpose()?.map(Into::into))
+}
+
 /// The cover of `album` by `artist` in Apple's catalogue (else the cover of
 /// the song `title`), 600 px, for a file whose tags name it. Only a result
 /// whose artist and album (or title) agree with the tags counts.
@@ -218,6 +265,30 @@ pub fn artist_art(name: &str) -> Result<Option<AppleArtistArt>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_moving_cover() {
+        let album = |name: &str, artist: &str, video: &str| serde_json::json!({ "attributes": { "name": name, "artistName": artist, "editorialVideo": { "motionDetailSquare": { "video": video } } } });
+        let found = serde_json::json!({ "results": { "albums": { "data": [
+            { "attributes": { "name": "After Hours", "artistName": "The Weeknd" } },
+            album("After Hours", "Somebody Else", "a"), album("After Hours (Deluxe)", "The Weeknd", "b"), album("After Hours", "The Weeknd", "c"),
+        ] } } });
+        assert_eq!(moving_cover_of(&found, "The Weeknd", "After Hours").as_deref(), Some("c"));
+        assert_eq!(moving_cover_of(&found, "The Weeknd", "Starboy"), None);
+        assert_eq!(moving_cover_of(&found, "", "After Hours"), None);
+        let list = "#EXTM3U\n#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=9,BANDWIDTH=20,CODECS=\"avc1.64\",RESOLUTION=360x360\nsmall\n\
+            #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=1,BANDWIDTH=30,CODECS=\"avc1.64\",RESOLUTION=768x768\nright\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=90,CODECS=\"hvc1.2\",RESOLUTION=768x768\nother\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=99,CODECS=\"avc1.64\",RESOLUTION=1080x1080\nlarge\n";
+        assert_eq!(best_version(list, 800), Some("right"));
+    }
+
+    #[test]
+    #[ignore = "asks Apple"]
+    fn moving_cover_from_apple() {
+        assert!(moving_cover("The Weeknd", "After Hours").unwrap().unwrap().ends_with(".mp4"));
+        assert_eq!(moving_cover("Playboi Carti", "MUSIC").unwrap(), None);
+    }
 
     #[test]
     fn reads_the_header_from_the_page() {

@@ -6,7 +6,8 @@
 //! On Windows the strip and the buttons are native hit areas
 //! (`window_control_area`), so the system handles them: drag, double-click to
 //! maximise, Aero Snap, and the snap layouts flyout over maximise. On Linux the
-//! buttons act themselves. macOS keeps its own traffic lights, as the web does.
+//! buttons act themselves. macOS keeps its own traffic lights, as the web does;
+//! elsewhere a setting draws them instead of the buttons at the right.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,6 +19,9 @@ use crate::app::Anora;
 pub const DRAG_HEIGHT: f32 = 32.0;
 /// One control's side (web: `size-11`).
 pub const CONTROL: f32 = 44.0;
+
+/// The room the traffic lights take at the top left, margins included.
+pub const LIGHTS_WIDTH: f32 = 76.0;
 
 /// Whether the app draws its own minimise / maximise / close.
 pub fn draws_controls() -> bool {
@@ -38,7 +42,22 @@ enum Control {
     Close,
 }
 
+impl Control {
+    fn act(self, window: &mut Window) {
+        match self {
+            Control::Minimize => window.minimize_window(),
+            Control::Maximize => window.zoom_window(),
+            Control::Close => window.remove_window(),
+        }
+    }
+}
+
 impl Anora {
+    /// Close, minimise and maximise at the top left, as macOS draws them.
+    pub fn traffic_lights(&self) -> bool {
+        draws_controls() && self.settings.appearance.traffic_lights
+    }
+
     pub fn render_title_bar(&self, window: &Window) -> AnyElement {
         // In OS full screen there's no window to move or resize.
         if window.is_fullscreen() {
@@ -80,15 +99,56 @@ impl Anora {
                     })
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
-                        match control {
-                            Control::Minimize => window.minimize_window(),
-                            Control::Maximize => window.zoom_window(),
-                            Control::Close => window.remove_window(),
-                        }
+                        control.act(window);
                     })
                 })
                 .child(svg_icon(icon, size, p.secondary).group_hover(id, move |s| s.text_color(lit)))
         };
+        // 12px lights, 8 apart, grey while the window isn't in front; the
+        // pointer over any of them shows all three signs.
+        let front = window.is_window_active();
+        let light = |control: Control| {
+            let (id, icon, color, area) = match control {
+                Control::Close => ("light-close", "window-x", 0xff5f57ff, WindowControlArea::Close),
+                Control::Minimize => ("light-min", "window-minus", 0xfebc2eff, WindowControlArea::Min),
+                Control::Maximize => ("light-max", "plus", 0x28c840ff, WindowControlArea::Max),
+            };
+            let color = if front { crate::theme::hex(color) } else { p.quaternary };
+            div()
+                .id(id)
+                .w(px(20.0))
+                .h(px(DRAG_HEIGHT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(cfg!(target_os = "windows"), |d| d.window_control_area(area))
+                .when(!cfg!(target_os = "windows"), |d| {
+                    d.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        control.act(window);
+                    })
+                })
+                .child(
+                    div()
+                        .size(px(12.0))
+                        .rounded_full()
+                        .bg(color)
+                        .group_hover("lights", move |s| s.bg(crate::theme::hex(match control {
+                            Control::Close => 0xff5f57ff,
+                            Control::Minimize => 0xfebc2eff,
+                            Control::Maximize => 0x28c840ff,
+                        })))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(svg_icon(icon, 10.0, hsla(0.0, 0.0, 0.0, 0.0)).group_hover("lights", |s| s.text_color(hsla(0.0, 0.0, 0.0, 0.6)))),
+                )
+        };
+        let lights = self.traffic_lights();
         let bar = div()
             .absolute()
             .top_0()
@@ -111,7 +171,23 @@ impl Anora {
                         })
                     }),
             )
-            .when(draws_controls(), |d| {
+            .when(lights, |d| {
+                d.child(
+                    div()
+                        .id("lights")
+                        .group("lights")
+                        .absolute()
+                        .top(px(2.0))
+                        // 12 to the first light, less the room around it: centred over the slim sidebar.
+                        .left(px(8.0))
+                        .flex()
+                        .occlude()
+                        .child(light(Control::Close))
+                        .child(light(Control::Minimize))
+                        .child(light(Control::Maximize)),
+                )
+            })
+            .when(draws_controls() && !lights, |d| {
                 d.child(
                     div()
                         .absolute()

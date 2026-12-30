@@ -575,6 +575,14 @@ pub struct AppearanceSettings {
     pub zoom_percent: u32,
     /// The sidebar is a slim strip of icons.
     pub sidebar_collapsed: bool,
+    /// The full-screen player's cover fills the top and melts into the background.
+    pub immersive_background: bool,
+    /// Covers move where Apple Music has a moving one.
+    pub animated_covers: bool,
+    /// Switches, segmented buttons and the player are drawn as glass.
+    pub liquid_glass: bool,
+    /// Close, minimise and maximise as macOS has them, at the top left.
+    pub traffic_lights: bool,
 }
 
 /// Browser zoom steps, in percent.

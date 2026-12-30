@@ -730,25 +730,37 @@ impl Anora {
     fn settings_appearance(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let a = self.settings.appearance.clone();
         let l = self.settings.lyrics.clone();
-        let sources = self.lyric_source_rows(&l, cx);
+        let mut sources = self.lyric_source_rows(&l, cx);
+        let words = switch("lyrics-syllables", l.prefer_syllables, self, |a, on, cx| {
+            a.update_settings(cx, |s| s.lyrics.prefer_syllables = on);
+            a.lyrics.clear();
+            providers::lyrics::forget();
+        }, cx);
+        sources.insert(0, row(self, "Prefer word-by-word lyrics", "On: asks every source below until one has word-by-word timing, and takes line-by-line only when none does. Off: takes the first source in your order that has the song", words));
+        let mut looks = vec![
+            row(self, "Theme", "", segmented("theme", vec![(ThemePreference::System, "System".into()), (ThemePreference::Light, "Light".into()), (ThemePreference::Dark, "Dark".into())], &a.theme, self, |a, v, cx| a.update_settings(cx, |s| s.appearance.theme = v), cx).into_any_element()),
+            row(self, "Full Screen Player", "", segmented("fs-theme", vec![(FullScreenTheme::Simple, "Simple".into()), (FullScreenTheme::Glassy, "Glassy".into())], &a.full_screen_theme, self, |a, v, cx| a.update_settings(cx, |s| s.appearance.full_screen_theme = v), cx).into_any_element()),
+            row(self, "Tint pages with artwork colour", "Album and playlist headers take their artwork's colour", switch("tint", a.page_tint, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.page_tint = on), cx)),
+            row(self, "Reduce Motion", "", switch("motion", a.reduce_motion, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.reduce_motion = on), cx)),
+            row(self, "Immersive background", "In the full screen player, the cover fills the top of the window and melts into a background of its own colours, as in Apple Music", switch("immersive", a.immersive_background, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.immersive_background = on), cx)),
+        ];
+        if crate::moving::PLAYS {
+            looks.push(row(self, "Animated covers", "In the full screen player, covers move for albums that have a moving cover on Apple Music", switch("animated-covers", a.animated_covers, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.animated_covers = on), cx)));
+        }
+        if Window::DRAWS_GLASS {
+            looks.push(row(self, "Liquid Glass", "Switches, segmented buttons and the player bar bend and blur what's behind them", switch("liquid-glass", a.liquid_glass, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.liquid_glass = on), cx)));
+        }
+        if super::title_bar::draws_controls() {
+            looks.push(row(self, "macOS window buttons", "Close, minimise and maximise as three coloured lights at the top left", switch("traffic-lights", a.traffic_lights, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.traffic_lights = on), cx)));
+        }
         vec![
-            group(self, "Appearance", vec![
-                row(self, "Theme", "", segmented("theme", vec![(ThemePreference::System, "System".into()), (ThemePreference::Light, "Light".into()), (ThemePreference::Dark, "Dark".into())], &a.theme, self, |a, v, cx| a.update_settings(cx, |s| s.appearance.theme = v), cx).into_any_element()),
-                row(self, "Full Screen Player", "", segmented("fs-theme", vec![(FullScreenTheme::Simple, "Simple".into()), (FullScreenTheme::Glassy, "Glassy".into())], &a.full_screen_theme, self, |a, v, cx| a.update_settings(cx, |s| s.appearance.full_screen_theme = v), cx).into_any_element()),
-                row(self, "Tint pages with artwork colour", "Album and playlist headers take their artwork's colour", switch("tint", a.page_tint, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.page_tint = on), cx)),
-                row(self, "Reduce Motion", "", switch("motion", a.reduce_motion, self, |a, on, cx| a.update_settings(cx, |s| s.appearance.reduce_motion = on), cx)),
-            ]),
+            group(self, "Appearance", looks),
             group(self, "Lyrics", vec![
                 row(self, "Lyrics", "Fetch synced lyrics for each song", switch("lyrics-on", l.enabled, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.enabled = on), cx)),
                 row(self, "Text Size", "", segmented("lyrics-size", vec![(LyricsSize::Small, "Small".into()), (LyricsSize::Medium, "Medium".into()), (LyricsSize::Large, "Large".into())], &l.size, self, |a, v, cx| a.update_settings(cx, |s| s.lyrics.size = v), cx).into_any_element()),
                 row(self, "Word Style", "In word-by-word lyrics, Bounce lifts each word a little as it's sung. Slide only lights it up. Classic is the lift from earlier versions", segmented("lyrics-style", vec![(LyricsStyle::Bounce, "Bounce".into()), (LyricsStyle::Slide, "Slide".into()), (LyricsStyle::Classic, "Classic".into())], &l.style, self, |a, v, cx| a.update_settings(cx, |s| s.lyrics.style = v), cx).into_any_element()),
                 row(self, "Dim inactive lines", "", switch("lyrics-blur", l.blur_inactive, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.blur_inactive = on), cx)),
                 row(self, "Letter-by-letter lyrics", "In word-by-word lyrics, each letter lifts as it's sung instead of the whole word at once", switch("lyrics-letters", l.letter_by_letter, self, |a, on, cx| a.update_settings(cx, |s| s.lyrics.letter_by_letter = on), cx)),
-                row(self, "Prefer syllable timing", "Keep looking for word-by-word timing when a source only times whole lines", switch("lyrics-syllables", l.prefer_syllables, self, |a, on, cx| {
-                    a.update_settings(cx, |s| s.lyrics.prefer_syllables = on);
-                    a.lyrics.clear();
-                    providers::lyrics::forget();
-                }, cx)),
             ]),
             group(self, "Lyric Providers", sources),
             group(self, "Spicy Lyrics", vec![if providers::lyrics::providers::has_spicy_lyrics_key() {
@@ -1179,6 +1191,10 @@ impl Anora {
             }, cx).into_any_element()),
             row(self, "Setup guide", "Walk through signing in and Last.fm again", pill_button("onb-again", None, "Show", false, self, |a, _, cx| a.onboarding_settings_row_action(cx), cx).into_any_element()),
             row(self, "Debug", "Engine and connection details", pill_button("debug", None, "Open", false, self, |a, _, cx| a.navigate(Route::Debug, cx), cx).into_any_element()),
+            // The credit yourLyrics' licence asks for in the app itself.
+            row(self, "Credits", "Based on yourLyrics by nurislamaibekuly https://github.com/nurislamaibekuly/yourLyrics (changed for Anora, not endorsed by its author). Liquid glass adapted from rust-glass by Mohammad Amara.", pill_button("credits", None, "Open", false, self, |_, _, _| {
+                let _ = crate::services::open_url("https://github.com/nurislamaibekuly/yourLyrics");
+            }, cx).into_any_element()),
         ])])
         .collect()
     }

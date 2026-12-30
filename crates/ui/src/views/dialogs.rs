@@ -2,6 +2,7 @@
 //! custom sleep timer). Menus ask for one; the next render opens it, since
 //! opening needs the window.
 
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,9 +10,9 @@ use gpui_kit::*;
 
 use model::{Track, format_duration};
 
-use super::widgets::*;
+use super::{glass, widgets::*};
 use crate::app::{Anora, PlaylistSort, now_ms};
-use crate::theme::{TypeExt as _, ty};
+use crate::theme::{Palette, Type, TypeExt as _, hex, ty};
 
 /// Orders and filters editable YouTube Music playlists for the picker dialog.
 /// `PlaylistSort::Sidebar` matches the left sidebar's playlist order (matching
@@ -91,7 +92,87 @@ pub enum DialogRequest {
     },
 }
 
-fn row(label: &str, value: String, p: &crate::theme::Palette) -> Div {
+/// A pop-up's button. It closes the pop-up once `press` has run.
+struct Choice {
+    label: SharedString,
+    main: bool,
+    press: Box<dyn Fn(&mut Window, &mut App)>,
+}
+
+fn choice(label: impl Into<SharedString>, main: bool, press: impl Fn(&mut Window, &mut App) + 'static) -> Choice {
+    Choice { label: label.into(), main, press: Box::new(press) }
+}
+
+fn cancel() -> Choice {
+    choice("Cancel", false, |_, _| {})
+}
+
+/// The text of a pop-up, in line with its title.
+fn message(text: impl Into<SharedString>, p: &Palette) -> Div {
+    div().px(px(10.0)).ty(Type { weight: FontWeight::NORMAL, size: 15.0, line: 20.0 }).text_color(hex(if p.dark { 0xebebf5b8 } else { 0x3c3c43b8 })).child(text.into())
+}
+
+/// The look every pop-up shares, from yourLyrics' `AlertView.qml` (its sizes and
+/// colours): glass when the setting is on, a solid card of the same shape when off.
+fn alert(dialog: Dialog, app: &Anora, width: f32, title: impl Into<SharedString>, body: impl IntoElement, choices: Vec<Choice>) -> Dialog {
+    const RADIUS: f32 = 34.0;
+    let p = app.palette;
+    let title = title.into();
+    let stacked = choices.len() > 2;
+    let (pill, pill_over, solid, edge) = if p.dark { (0x78788057, 0x7878806b, 0x2c2c2eff, 0xffffff24) } else { (0x78788029, 0x78788038, 0xfafafaff, 0x0000001a) };
+    let buttons = choices.into_iter().enumerate().map(|(i, Choice { label, main, press })| {
+        div()
+            .id(("choice", i))
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(46.0))
+            .px(px(12.0))
+            .rounded(px(23.0))
+            .map(|d| if stacked { d.w_full() } else { d.flex_1().min_w_0() })
+            .ty(Type { weight: if main { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }, size: 16.0, line: 20.0 })
+            .map(|d| if main { d.bg(p.blue).text_color(white()) } else { d.bg(hex(pill)).text_color(p.primary).hover(move |s| s.bg(hex(pill_over))) })
+            .active(|s| s.opacity(0.86))
+            .focus_visible(move |s| s.border_2().border_color(p.primary))
+            .cursor_pointer()
+            .child(div().truncate().child(label))
+            .on_click(move |_, window, cx| {
+                press(window, cx);
+                window.close_dialog(cx);
+            })
+    });
+    dialog
+        .entrance(DialogEntrance::Fade)
+        .centered()
+        .close_button(false)
+        .w(px(width))
+        .p_0()
+        .border_0()
+        .bg(transparent_black())
+        .rounded(px(RADIUS))
+        .child(
+            div()
+                .id("alert")
+                .role(Role::AlertDialog)
+                .aria_label(title.clone())
+                .relative()
+                .flex()
+                .flex_col()
+                .pt(px(24.0))
+                .px(px(14.0))
+                .pb(px(14.0))
+                .rounded(px(RADIUS))
+                .map(|d| if glass::on(app) { d.child(glass::card(p.dark, RADIUS)) } else { d.bg(hex(solid)).border_1().border_color(hex(edge)) })
+                .child(div().px(px(10.0)).pb(px(8.0)).ty(Type { weight: FontWeight::SEMIBOLD, size: 17.0, line: 22.0 }).text_color(p.primary).child(title))
+                .child(body)
+                .child(div().flex().when(stacked, |d| d.flex_col()).gap(px(10.0)).pt(px(19.0)).children(buttons)),
+        )
+}
+
+fn row(label: &str, value: String, p: &Palette) -> Div {
     div()
         .flex()
         .gap(px(12.0))
@@ -159,11 +240,8 @@ impl Anora {
                     let a = app.read(cx);
                     let p = a.palette;
                     let stats = a.player.current().filter(|e| e.track.video_id == t.video_id).and_then(|_| a.stats.clone());
-                    dialog
-                        .title("Song Info")
-                        .w(px(460.0))
-                        .child(
-                            div()
+                    let info = div()
+                                .px(px(10.0))
                                 .flex()
                                 .flex_col()
                                 .child(row("Title", t.title.clone(), &p))
@@ -173,8 +251,8 @@ impl Anora {
                                 .when(t.plays.is_some(), |d| d.child(row("Plays", t.plays.clone().unwrap_or_default(), &p)))
                                 .child(row("Explicit", if t.explicit { "Yes".into() } else { "No".into() }, &p))
                                 .child(row(if t.local_path.is_some() { "File" } else { "ID" }, t.local_path.clone().unwrap_or_else(|| t.video_id.clone()), &p))
-                                .when_some(stats, |d, s| d.child(row("Format", s.summary(), &p)).child(row("Source", s.source.clone(), &p))),
-                        )
+                                .when_some(stats, |d, s| d.child(row("Format", s.summary(), &p)).child(row("Source", s.source.clone(), &p)));
+                    alert(dialog, a, 460.0, "Song Info", info, vec![choice("OK", true, |_, _| {})])
                 });
             }
             DialogRequest::AddToPlaylist(t, lists) => {
@@ -272,10 +350,7 @@ impl Anora {
                             .children(rows)
                             .into_any_element()
                     };
-                    dialog
-                        .title(format!("Add “{}” to a Playlist", t.title))
-                        .w(px(420.0))
-                        .child(div().flex().flex_col().child(toolbar).child(body))
+                    alert(dialog, a, 420.0, format!("Add “{}” to a Playlist", t.title), div().flex().flex_col().child(toolbar).child(body), vec![cancel()])
                 });
             }
             DialogRequest::AddToAnoraPlaylist(t) => {
@@ -314,7 +389,8 @@ impl Anora {
                         .collect();
                     let song = t.clone();
                     rows.push(pick("anora-pl-new".into(), "plus", "New Playlist…".into(), std::rc::Rc::new(move |this: &mut Anora, cx: &mut Context<Anora>| this.open_anora_playlist_name(None, Some(song.clone()), cx))));
-                    dialog.title(format!("Add “{}” to an Anora Playlist", t.title)).w(px(420.0)).child(div().flex().flex_col().children(rows))
+                    let list = div().id("anora-pl-list").flex().flex_col().max_h(px(360.0)).overflow_y_scroll().children(rows.into_iter().map(|r| r.flex_none()));
+                    alert(dialog, a, 420.0, format!("Add “{}” to an Anora Playlist", t.title), list, vec![cancel()])
                 });
             }
             DialogRequest::AnoraPlaylistName { rename, add } => {
@@ -330,33 +406,14 @@ impl Anora {
                     let a = app.read(cx);
                     let input = a.fields.get("anora_playlist_name").cloned();
                     let (w, add) = (weak.clone(), add.clone());
-                    dialog
-                        .title(if rename.is_some() { "Rename Playlist" } else { "New Anora Playlist" })
-                        .w(px(380.0))
-                        .when_some(input, |d, i| d.child(Input::new(&i)))
-                        .child(
-                            div().flex().justify_end().pt(px(12.0)).child(
-                                div()
-                                    .id("anora-name-save")
-                                    .px(px(14.0))
-                                    .h(px(28.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(1000.0))
-                                    .bg(a.palette.key_bg)
-                                    .text_color(gpui_kit::white())
-                                    .cursor_pointer()
-                                    .child(if rename.is_some() { "Save" } else { "Create" })
-                                    .on_click(move |_, window, cx| {
-                                        let add = add.clone();
-                                        let _ = w.update(cx, |this, cx| {
-                                            let name = this.field_value("anora_playlist_name", cx).trim().to_string();
-                                            this.save_anora_playlist_name(rename, if name.is_empty() { "My Playlist".into() } else { name }, add, cx);
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                        )
+                    let save = choice(if rename.is_some() { "Save" } else { "Create" }, true, move |_, cx| {
+                        let add = add.clone();
+                        let _ = w.update(cx, |this, cx| {
+                            let name = this.field_value("anora_playlist_name", cx).trim().to_string();
+                            this.save_anora_playlist_name(rename, if name.is_empty() { "My Playlist".into() } else { name }, add, cx);
+                        });
+                    });
+                    alert(dialog, a, 340.0, if rename.is_some() { "Rename Playlist" } else { "New Anora Playlist" }, div().children(input.map(|i| Input::new(&i))), vec![cancel(), save])
                 });
             }
             DialogRequest::EditSong(original) => {
@@ -385,49 +442,26 @@ impl Anora {
                             body = body.child(label(text)).child(Input::new(i));
                         }
                     }
-                    let button = |id: &'static str, text: &'static str, primary: bool| {
-                        div()
-                            .id(id)
-                            .px(px(14.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(1000.0))
-                            .when(primary, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
-                            .when(!primary, |d| d.bg(p.hover).text_color(p.primary))
-                            .cursor_pointer()
-                            .child(text)
-                    };
                     let (w, w2, save_original, revert_id) = (weak.clone(), weak.clone(), original.clone(), original.video_id.clone());
-                    dialog
-                        .title("Edit Song Info")
-                        .w(px(420.0))
-                        .child(body)
-                        .child(div().pt(px(10.0)).ty(ty::CALLOUT).text_color(p.secondary).child("Shown in Anora and sent to Last.fm and ListenBrainz from now on. Settings → Edited Songs lists every song you edit."))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap(px(8.0))
-                                .pt(px(12.0))
-                                .when(edited, |d| {
-                                    d.child(button("edit-song-revert", "Revert to Original", false).on_click(move |_, window, cx| {
-                                        let id = revert_id.clone();
-                                        let _ = w2.update(cx, |this, cx| this.revert_song_edit(&id, cx));
-                                        window.close_dialog(cx);
-                                    }))
-                                })
-                                .child(button("edit-song-save", "Save", true).on_click(move |_, window, cx| {
-                                    let original = save_original.clone();
-                                    let _ = w.update(cx, |this, cx| {
-                                        let title = this.field_value("edit_title", cx).trim().to_string();
-                                        let artist = this.field_value("edit_artist", cx).trim().to_string();
-                                        let album = Some(this.field_value("edit_album", cx).trim().to_string()).filter(|s| !s.is_empty());
-                                        this.save_song_edit(original, title, artist, album, cx);
-                                    });
-                                    window.close_dialog(cx);
-                                })),
-                        )
+                    let save = choice("Save", true, move |_, cx| {
+                        let original = save_original.clone();
+                        let _ = w.update(cx, |this, cx| {
+                            let title = this.field_value("edit_title", cx).trim().to_string();
+                            let artist = this.field_value("edit_artist", cx).trim().to_string();
+                            let album = Some(this.field_value("edit_album", cx).trim().to_string()).filter(|s| !s.is_empty());
+                            this.save_song_edit(original, title, artist, album, cx);
+                        });
+                    });
+                    let choices = if edited {
+                        let revert = choice("Revert to Original", false, move |_, cx| {
+                            let _ = w2.update(cx, |this, cx| this.revert_song_edit(&revert_id, cx));
+                        });
+                        vec![save, revert, cancel()]
+                    } else {
+                        vec![cancel(), save]
+                    };
+                    let body = body.child(div().pt(px(10.0)).ty(ty::CALLOUT).text_color(p.secondary).child("Shown in Anora and sent to Last.fm and ListenBrainz from now on. Settings → Edited Songs lists every song you edit."));
+                    alert(dialog, a, 420.0, "Edit Song Info", body.px(px(10.0)), choices)
                 });
             }
             DialogRequest::SleepCustom => {
@@ -436,96 +470,43 @@ impl Anora {
                     let a = app.read(cx);
                     let input = a.fields.get("sleep_custom").cloned();
                     let w = weak.clone();
-                    dialog
-                        .title("Sleep Timer")
-                        .w(px(360.0))
-                        .when_some(input, |d, i| d.child(Input::new(&i)))
-                        .child(
-                            div().flex().justify_end().pt(px(12.0)).child(
-                                div()
-                                    .id("sleep-start")
-                                    .px(px(14.0))
-                                    .h(px(28.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(1000.0))
-                                    .bg(a.palette.key_bg)
-                                    .text_color(gpui_kit::white())
-                                    .cursor_pointer()
-                                    .child("Start")
-                                    .on_click(move |_, window, cx| {
-                                        let _ = w.update(cx, |this, cx| {
-                                            let v: u32 = this.field_value("sleep_custom", cx).parse().unwrap_or(30);
-                                            let minutes = state::sleep::clamp_custom(v);
-                                            this.sleep.fade_out = this.settings.sleep.fade_out;
-                                            this.sleep.start_minutes(now_ms(), minutes);
-                                            this.update_settings(cx, |s| s.sleep.custom_minutes = minutes);
-                                        });
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                        )
+                    let start = choice("Start", true, move |_, cx| {
+                        let _ = w.update(cx, |this, cx| {
+                            let v: u32 = this.field_value("sleep_custom", cx).parse().unwrap_or(30);
+                            let minutes = state::sleep::clamp_custom(v);
+                            this.sleep.fade_out = this.settings.sleep.fade_out;
+                            this.sleep.start_minutes(now_ms(), minutes);
+                            this.update_settings(cx, |s| s.sleep.custom_minutes = minutes);
+                        });
+                    });
+                    alert(dialog, a, 300.0, "Sleep Timer", div().children(input.map(|i| Input::new(&i))), vec![cancel(), start])
                 });
             }
             DialogRequest::Discord => {
                 window.open_dialog(cx, move |dialog, _, cx| {
                     let Some(app) = weak.upgrade() else { return dialog };
-                    let (join, later) = app.update(cx, |app, cx| {
-                        (
-                            pill_button("discord-join", None, "Join", true, app, |_, window, cx| {
-                                window.close_dialog(cx);
-                                let _ = crate::services::open_url(DISCORD);
-                            }, cx),
-                            pill_button("discord-later", None, "Not Now", false, app, |_, window, cx| window.close_dialog(cx), cx),
-                        )
+                    let a = app.read(cx);
+                    let text = "It's the easiest place to report bugs, ask for features and hear about new versions. You can also join later from Settings › Discord.";
+                    let join = choice("Join", true, |_, _| {
+                        let _ = crate::services::open_url(DISCORD);
                     });
-                    dialog.title("Join Anora on Discord?").w(px(420.0)).child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(12.0))
-                            .child(div().ty(ty::BODY_TALL).text_color(app.read(cx).palette.secondary).child(
-                                "It's the easiest place to report bugs, ask for features and hear about new versions. You can also join later from Settings › Discord.",
-                            ))
-                            .child(div().flex().justify_end().gap(px(8.0)).child(later).child(join)),
-                    )
+                    alert(dialog, a, 300.0, "Join Anora on Discord?", message(text, &a.palette), vec![choice("Not Now", false, |_, _| {}), join])
                 });
             }
             DialogRequest::PairExtension(browser) => {
                 window.open_dialog(cx, move |dialog, _, cx| {
                     let Some(app) = weak.upgrade() else { return dialog };
-                    let p = app.read(cx).palette;
-                    let button = |id: &'static str, label: &'static str, primary: bool, allow: bool| {
+                    let a = app.read(cx);
+                    let answer = |label: &'static str, allow: bool| {
                         let w = weak.clone();
-                        div()
-                            .id(id)
-                            .px(px(14.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(1000.0))
-                            .when(primary, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
-                            .when(!primary, |d| d.bg(p.quinary).text_color(p.primary))
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| if allow { this.allow_pairing(cx) } else { this.refuse_pairing(cx) });
-                                window.close_dialog(cx);
-                            })
+                        choice(label, allow, move |_, cx| {
+                            let _ = w.update(cx, |this, cx| if allow { this.allow_pairing(cx) } else { this.refuse_pairing(cx) });
+                        })
                     };
-                    dialog
-                        .title("Pair the browser extension?")
-                        .w(px(420.0))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(12.0))
-                                .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(format!(
-                                    "The Anora extension in {browser} wants to sign Anora in with that browser's YouTube Music and Spotify sessions. Allow it only if you just installed or opened the extension."
-                                )))
-                                .child(div().flex().justify_end().gap(px(8.0)).child(button("pair-refuse", "Don't Allow", false, false)).child(button("pair-allow", "Allow", true, true))),
-                        )
+                    let text = format!(
+                        "The Anora extension in {browser} wants to sign Anora in with that browser's YouTube Music and Spotify sessions. Allow it only if you just installed or opened the extension."
+                    );
+                    alert(dialog, a, 300.0, "Pair the browser extension?", message(text, &a.palette), vec![answer("Don't Allow", false), answer("Allow", true)])
                 });
             }
             DialogRequest::AddPhone => {
@@ -539,33 +520,16 @@ impl Anora {
                         None => ("Add a Phone".into(), "On your phone, open the player in Anora, tap the button between the lyrics and the queue and choose this computer. Then click Allow here. Both need the same Wi-Fi. If Windows asks about the network, allow Anora.".into()),
                     };
                     let closed = (weak.clone(), asking.clone());
-                    let button = |id: &'static str, label: &'static str, allow: bool| {
+                    let answer = |label: &'static str, allow: bool| {
                         let (w, phone) = (weak.clone(), asking.clone());
-                        div()
-                            .id(id)
-                            .h(px(32.0))
-                            .px(px(18.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(1000.0))
-                            .when(allow, |d| d.bg(p.key_bg).text_color(gpui_kit::white()))
-                            .when(!allow, |d| d.bg(p.quinary).text_color(p.primary))
-                            .cursor_pointer()
-                            .child(label)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, _| this.answer_phone(phone.as_ref(), allow));
-                                window.close_dialog(cx);
-                            })
-                    };
-                    dialog
-                        .title(title)
-                        .w(px(420.0))
-                        .on_close(move |_, _, cx| {
-                            let _ = closed.0.update(cx, |this, _| this.answer_phone(closed.1.as_ref(), false));
+                        choice(label, allow, move |_, cx| {
+                            let _ = w.update(cx, |this, _| this.answer_phone(phone.as_ref(), allow));
                         })
-                        .child(div().flex().flex_col().gap(px(16.0)).child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(text)).when(asking.is_some(), |d| {
-                            d.child(div().flex().justify_end().gap(px(8.0)).child(button("phone-refuse", "Don't Allow", false)).child(button("phone-allow", "Allow", true)))
-                        }))
+                    };
+                    let choices = if asking.is_some() { vec![answer("Don't Allow", false), answer("Allow", true)] } else { vec![answer("Cancel", false)] };
+                    alert(dialog, a, 300.0, title, message(text, &p), choices).on_close(move |_, _, cx| {
+                        let _ = closed.0.update(cx, |this, _| this.answer_phone(closed.1.as_ref(), false));
+                    })
                 });
             }
             DialogRequest::Pipeline => {
@@ -587,16 +551,17 @@ impl Anora {
                         ("Volume".into(), format!("{:.0}%{}", pb.volume * 100.0, if pb.muted { " (muted)" } else { "" })),
                         ("Output".into(), format!("{} · {:.1} kHz", a.snapshot.device, a.snapshot.output_rate as f32 / 1000.0)),
                     ];
-                    dialog.title("Audio Pipeline").w(px(480.0)).child(div().flex().flex_col().children(stages.into_iter().enumerate().map(|(i, (k, v))| {
+                    let list = div().px(px(10.0)).flex().flex_col().children(stages.into_iter().enumerate().map(|(i, (k, v))| {
                         div()
                             .flex()
                             .items_center()
                             .gap(px(10.0))
                             .py(px(6.0))
-                            .child(div().size(px(20.0)).rounded_full().bg(p.key.opacity(0.15)).flex().items_center().justify_center().text_size(px(10.0)).text_color(p.key).child((i + 1).to_string()))
-                            .child(div().w(px(100.0)).ty(ty::BODY_EMPHASIZED).child(k))
-                            .child(div().flex_1().ty(ty::BODY).text_color(p.secondary).child(v))
-                    })))
+                            .child(div().size(px(20.0)).flex_none().rounded_full().bg(p.key.opacity(0.15)).flex().items_center().justify_center().text_size(px(10.0)).text_color(p.key).child((i + 1).to_string()))
+                            .child(div().w(px(100.0)).flex_none().ty(ty::BODY_EMPHASIZED).child(k))
+                            .child(div().flex_1().min_w_0().ty(ty::BODY).text_color(p.secondary).child(v))
+                    }));
+                    alert(dialog, a, 480.0, "Audio Pipeline", list, vec![choice("OK", true, |_, _| {})])
                 });
             }
             DialogRequest::PluginDownload(tracks) => {
@@ -768,11 +733,7 @@ impl Anora {
                         })
                         .collect();
 
-                    dialog
-                        .title(subtitle)
-                        .w(px(520.0))
-                        .child(
-                            div()
+                    let body = div().px(px(10.0))
                                 .flex()
                                 .flex_col()
                                 .gap(px(14.0))
@@ -791,8 +752,8 @@ impl Anora {
                                         .gap(px(8.0))
                                         .child(div().ty(ty::BODY_EMPHASIZED).text_color(p.primary).child("Select Quality"))
                                         .child(div().flex().flex_col().gap(px(6.0)).children(quality_rows)),
-                                ),
-                        )
+                                );
+                    alert(dialog, a, 520.0, subtitle, body, vec![cancel()])
                 });
             }
             DialogRequest::PluginVerify {
@@ -806,7 +767,7 @@ impl Anora {
                     let Some(app) = weak.upgrade() else { return dialog };
                     let a = app.read(cx);
                     let p = a.palette;
-                    let grant_field = a.field("plugin_grant", 460.0);
+                    let grant_field = a.field("plugin_grant", 392.0);
                     let url_open = auth_url.clone();
                     let w_verify = weak.clone();
                     let w_retry = weak.clone();
@@ -818,16 +779,13 @@ impl Anora {
                     let t2 = tracks.clone();
                     let q1 = quality.clone();
                     let q2 = quality.clone();
-                    dialog
-                        .title(format!("Verification Required ({provider_id})"))
-                        .w(px(520.0))
-                        .child(
-                            div()
+                    let body = div()
                                 .flex()
                                 .flex_col()
                                 .gap(px(12.0))
-                                .child(div().ty(ty::BODY_TALL).text_color(p.secondary).child(
+                                .child(message(
                                     "Your browser was opened to the verification page. Complete the check there, then paste the callback URL or grant code below and click Verify & Download.",
+                                    &p,
                                 ))
                                 .when(!auth_url.is_empty(), |d| {
                                     d.child(
@@ -849,79 +807,28 @@ impl Anora {
                                             }),
                                     )
                                 })
-                                .child(grant_field)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .id("pv-retry")
-                                                .px(px(14.0))
-                                                .h(px(30.0))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(1000.0))
-                                                .bg(p.quinary)
-                                                .text_color(p.primary)
-                                                .cursor_pointer()
-                                                .child(if tracks.is_empty() { "Retry Search" } else { "Retry Download" })
-                                                .on_click(move |_, window, cx| {
-                                                    let pl2 = pl2.clone();
-                                                    let pid2 = pid2.clone();
-                                                    let t2 = t2.clone();
-                                                    let q2 = q2.clone();
-                                                    let _ = w_retry.update(cx, |this, cx| {
-                                                        if t2.is_empty() {
-                                                            this.search_plugin(cx);
-                                                        } else {
-                                                            this.download_with_plugin(t2, pl2, pid2, q2, cx);
-                                                        }
-                                                    });
-                                                    window.close_dialog(cx);
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .id("pv-submit")
-                                                .px(px(16.0))
-                                                .h(px(30.0))
-                                                .flex()
-                                                .items_center()
-                                                .rounded(px(1000.0))
-                                                .bg(p.key_bg)
-                                                .text_color(gpui_kit::white())
-                                                .cursor_pointer()
-                                                .child(if tracks.is_empty() { "Verify & Search" } else { "Verify & Download" })
-                                                .on_click(move |_, window, cx| {
-                                                    let pl1 = pl1.clone();
-                                                    let pid1 = pid1.clone();
-                                                    let t1 = t1.clone();
-                                                    let q1 = q1.clone();
-                                                    let _ = w_verify.update(cx, |this, cx| {
-                                                        let grant = this.field_value("plugin_grant", cx);
-                                                        if let Some(rt) = this.plugins.iter().find(|p| p.manifest.id == pl1).map(|p| p.runtime.clone()) {
-                                                            match rt.complete_verification(&pid1, &grant) {
-                                                                Ok(()) => {
-                                                                    this.clear_field("plugin_grant", window, cx);
-                                                                    if t1.is_empty() {
-                                                                        this.search_plugin(cx);
-                                                                    } else {
-                                                                        this.download_with_plugin(t1, pl1, pid1, q1, cx);
-                                                                    }
-                                                                }
-                                                                Err(e) => {
-                                                                    this.toast_error(format!("Verification failed: {e:#}"));
-                                                                }
-                                                            }
-                                                        }
-                                                    });
-                                                    window.close_dialog(cx);
-                                                }),
-                                        ),
-                                ),
-                        )
+                                .child(grant_field);
+                    let retry = choice(if tracks.is_empty() { "Retry Search" } else { "Retry Download" }, false, move |_, cx| {
+                        let (pl, pid, tracks, quality) = (pl2.clone(), pid2.clone(), t2.clone(), q2.clone());
+                        let _ = w_retry.update(cx, |this, cx| if tracks.is_empty() { this.search_plugin(cx) } else { this.download_with_plugin(tracks, pl, pid, quality, cx) });
+                    });
+                    let verify = choice(if tracks.is_empty() { "Verify & Search" } else { "Verify & Download" }, true, move |window, cx| {
+                        let (pl, pid, tracks, quality) = (pl1.clone(), pid1.clone(), t1.clone(), q1.clone());
+                        let _ = w_verify.update(cx, |this, cx| {
+                            let grant = this.field_value("plugin_grant", cx);
+                            let Some(rt) = this.plugins.iter().find(|p| p.manifest.id == pl).map(|p| p.runtime.clone()) else { return };
+                            if let Err(e) = rt.complete_verification(&pid, &grant) {
+                                return this.toast_error(format!("Verification failed: {e:#}"));
+                            }
+                            this.clear_field("plugin_grant", window, cx);
+                            if tracks.is_empty() {
+                                this.search_plugin(cx);
+                            } else {
+                                this.download_with_plugin(tracks, pl, pid, quality, cx);
+                            }
+                        });
+                    });
+                    alert(dialog, a, 420.0, format!("Verification Required ({provider_id})"), body, vec![verify, retry, cancel()])
                 });
             }
         }

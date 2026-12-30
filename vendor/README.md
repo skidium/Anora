@@ -57,3 +57,17 @@ everything inside `deferred` (gpui-component's menus and popovers are sized
 in rems), so Anora's context menus are a little larger without growing the
 switches and fields drawn in the window itself. Always taken from the
 window's own em, so nested overlays aren't scaled twice.
+
+## Liquid glass (`gpui-pre/src/{scene,window}.rs`, `gpui-pre-d3d11`)
+
+gpui can't blur what is behind an element. `Window::paint_glass` paints a
+rounded piece of glass that bends, blurs and tints everything painted before
+it. It travels through the scene as a `PaintSurface`, which upstream only uses
+on Apple systems. `gpui-pre-d3d11` 0.3.16 is vendored to draw it: the frame so
+far is copied into a texture with mip levels, and the `glass` shader at the end
+of `shaders.hlsl` samples it. The shader is a reduced port of rust-glass
+(https://github.com/masterkpg/rust-glass, MIT OR Apache-2.0). Other renderers
+draw nothing (`Window::DRAWS_GLASS`).
+
+Rectangles without any transparency are drawn before everything else, so one
+painted over the glass is already in what the glass shows.

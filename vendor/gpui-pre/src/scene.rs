@@ -1172,6 +1172,30 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    /// What `Window::paint_glass` painted (Anora), in device pixels.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub glass: Glass,
+}
+
+/// How a piece of glass bends and blurs what was painted under it (Anora).
+/// Lengths are logical pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(C)]
+pub struct Glass {
+    /// Laid over what shows through; its alpha is how much it hides.
+    pub tint: crate::Hsla,
+    /// Radius of all four corners.
+    pub corner_radius: f32,
+    /// Radius of the blur; 0 is clear glass.
+    pub blur: f32,
+    /// How far the rim moves what's behind it.
+    pub bend: f32,
+    /// How far in from the edge the rim reaches.
+    pub depth: f32,
+    /// Strength of the bright line around the edge.
+    pub rim: f32,
+    /// Opacity of the whole piece.
+    pub opacity: f32,
 }
 
 impl From<PaintSurface> for Primitive {

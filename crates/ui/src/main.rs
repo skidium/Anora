@@ -9,6 +9,7 @@ mod art;
 mod assets;
 mod mesh;
 mod motion;
+mod moving;
 mod playback;
 mod remote;
 mod services;
@@ -18,6 +19,8 @@ mod theme;
 mod autoscroll;
 mod autostart;
 mod edits;
+#[cfg(windows)]
+mod installer;
 mod media_controls;
 mod song_drag;
 mod tray;
@@ -53,6 +56,11 @@ fn init_logging() {
 }
 
 fn main() {
+    // Before anything that touches Anora's own data: nothing is installed yet.
+    #[cfg(windows)]
+    if let Some(asked) = installer::asked_for() {
+        return installer::run(asked);
+    }
     if !tray::claim_single_instance() {
         return;
     }

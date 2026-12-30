@@ -11,6 +11,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod artist;
 pub mod full_screen;
+pub mod glass;
 pub mod glide;
 pub mod title_bar;
 pub mod hosts;
@@ -53,6 +54,9 @@ impl Render for Anora {
         let panel_open = self.side_panel.is_some() && self.full_screen.is_none();
         if !panel_open {
             self.side_panel_shown = None;
+        }
+        if self.full_screen.is_none() {
+            self.fs.covers.stop(window);
         }
         if self.hosts.is_none() {
             self.hosts = Some(hosts::Hosts::new(cx));

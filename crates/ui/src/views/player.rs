@@ -213,6 +213,7 @@ impl Anora {
             window.request_animation_frame();
         }
         let wide = window.viewport_size().width >= px(1280.0);
+        let in_glass = super::glass::on(self);
         let (shift, squeeze) = if wide { (aside * size::SIDE_PANEL / 2.0, 0.0) } else { (0.0, aside * size::SIDE_PANEL) };
 
         div()
@@ -236,7 +237,7 @@ impl Anora {
                     .max_w(px(size::PILL_MAX_WIDTH))
                     .h(px(size::PILL_HEIGHT))
                     .rounded(px(1000.0))
-                    .bg(p.glass)
+                    .map(|d| if in_glass { d.child(super::glass::pane(p.glass_tint, size::PILL_HEIGHT / 2.0)) } else { d.bg(p.glass) })
                     // glass-pill: 0 10px 40px glassMaterialShadowColor, and a 0.5px inner stroke.
                     .shadow(vec![BoxShadow { color: p.glass_shadow, offset: point(px(0.0), px(10.0)), blur_radius: px(40.0), spread_radius: px(0.0), inset: false }])
                     .border_1()

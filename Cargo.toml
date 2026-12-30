@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["probe", "vendor"]
 
 [workspace.package]
-version = "1.12.0"
+version = "1.13.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
@@ -24,3 +24,5 @@ debug = false
 # gpui-pre with vertical sub-pixel glyph positioning (see vendor/README.md).
 [patch.crates-io]
 gpui-pre = { path = "vendor/gpui-pre" }
+# ...and with liquid glass (see vendor/README.md).
+gpui-pre-d3d11 = { path = "vendor/gpui-pre-d3d11" }

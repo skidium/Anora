@@ -300,6 +300,9 @@ pub fn session_alive() -> Option<bool> {
 // to the PC, `__Secure-1PSIDTS` may stay as it was. Renew inside a kept browser
 // profile if such logins turn out to end early.
 pub fn renew_window_session() -> Result<bool> {
+    // Two at once would renew the same cookies twice, which looks like a stolen login.
+    static RENEWING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = RENEWING.lock().unwrap_or_else(|e| e.into_inner());
     let kept = || Secrets.get_json::<serde_json::Value>(KEY_COOKIES).filter(|v| v["source"] == "window");
     let Some(mut stored) = kept() else { return Ok(false) };
     let old = stored["cookie"].as_str().unwrap_or_default().to_string();

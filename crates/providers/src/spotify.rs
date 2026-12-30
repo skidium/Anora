@@ -501,9 +501,9 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
     match (answered, last_err) {
         (true, _) => {
             let named = format!("{first_artist} {}", t.title);
-            let mut found = upload_of(&yt.search(&named, Some(SearchFilter::Videos))?.videos, &target).and_then(MusicItem::as_track);
+            let mut found = uploads_of(&yt.search(&named, Some(SearchFilter::Videos))?.videos, &target).next().and_then(MusicItem::as_track);
             if found.is_none() {
-                found = upload_of(&yt.youtube_search(&named)?, &target).and_then(MusicItem::as_track);
+                found = uploads_of(&yt.youtube_search(&named)?, &target).next().and_then(MusicItem::as_track);
             }
             Ok(found.map(|found| Track {
                 video_id: found.video_id,
@@ -518,19 +518,37 @@ pub fn match_on_youtube(yt: &YouTube, t: &SpotifyTrack) -> Result<Option<Track>>
     }
 }
 
-/// The first video that is `target` as someone uploaded it: named after the
+/// `track`'s other copies on YouTube, for when it doesn't play: the same song
+/// again, then videos of it. Labels block songs in countries where the
+/// artist's own video of them still plays.
+pub fn other_uploads(yt: &YouTube, track: &Track) -> Vec<Track> {
+    let t = SpotifyTrack::from_track(track);
+    let target = Candidate { title: t.title.clone(), artist: t.artists.join(", "), album: None, duration_sec: track.duration_sec, explicit: None };
+    let named = format!("{} {}", t.artists.first().map(String::as_str).unwrap_or(""), t.title);
+    let search = |filter| yt.search(&named, Some(filter)).unwrap_or_default();
+    let (songs, videos) = (search(SearchFilter::Songs).songs, search(SearchFilter::Videos).videos);
+    uploads_of(&songs, &target)
+        .chain(uploads_of(&videos, &target))
+        .filter_map(MusicItem::as_track)
+        .filter(|found| found.video_id != track.video_id)
+        .map(|found| Track { video_id: found.video_id, video: found.video, unavailable: None, ..track.clone() })
+        .collect()
+}
+
+/// The videos that are `target` as someone uploaded it: named after the
 /// artist and the song ("Artist - Title (Lyrics)"), or by the artist, and just
 /// as long, which leaves out the slowed and sped up ones.
-fn upload_of<'a>(videos: &'a [MusicItem], target: &Candidate) -> Option<&'a MusicItem> {
-    let main = matcher::artist_names(&target.artist).into_iter().next()?;
-    videos.iter().find(|v| {
+fn uploads_of<'a>(videos: &'a [MusicItem], target: &Candidate) -> impl Iterator<Item = &'a MusicItem> {
+    let main = matcher::artist_names(&target.artist).into_iter().next();
+    videos.iter().filter(move |v| {
+        let Some(main) = &main else { return false };
         let title = matcher::normalize(&v.title);
         let named = [" - ", " – ", " — ", ": "]
             .iter()
             .filter_map(|dash| title.split_once(dash))
-            .find(|(by, _)| matcher::shares_artist(&main, by))
+            .find(|(by, _)| matcher::shares_artist(main, by))
             .map(|(_, song)| song)
-            .or_else(|| title.strip_prefix(&main).filter(|song| song.starts_with(' ')));
+            .or_else(|| title.strip_prefix(main.as_str()).filter(|song| song.starts_with(' ')));
         let video = Candidate {
             artist: if named.is_some() { target.artist.clone() } else { model::join_artists(&v.artists) },
             title: named.unwrap_or(&title).to_string(),
@@ -549,6 +567,18 @@ mod web_tests {
     use super::*;
 
     #[test]
+    #[ignore = "live: searches YouTube Music"]
+    fn finds_other_uploads_live() {
+        // Blocked in about half the world's countries; the artist's videos play everywhere.
+        for (id, title, secs, video) in [("CkbR7lAQNj0", "yu broke me down i built myself up", 148, "tIpTB6vdlPg"), ("M3lj188DQcY", "diablo may weep", 155, "x1K2H-mLdgA")] {
+            let song = Track { video_id: id.into(), ..SpotifyTrack { id: "x".into(), title: title.into(), artists: vec!["bleood".into()], album: None, duration_sec: secs, explicit: true, image: None }.as_pending_track() };
+            let found = other_uploads(&YouTube::new("en", "US"), &song);
+            assert_eq!(found[0].video_id, video, "{found:?}");
+            assert!(found.iter().all(|t| t.duration_sec == Some(secs)));
+        }
+    }
+
+    #[test]
     fn takes_only_the_same_song_from_a_video() {
         let target = Candidate { title: "Tell the Reaper I'm Sorry".into(), artist: "Lil Revive".into(), album: Some("Grim Peaks".into()), duration_sec: Some(161), explicit: Some(true) };
         let taken = |title: &str, by: &str, secs: u32| {
@@ -564,7 +594,7 @@ mod web_tests {
                 duration_sec: Some(secs),
                 explicit: false,
             };
-            upload_of(&[video], &target).is_some()
+            uploads_of(&[video], &target).next().is_some()
         };
         assert!(taken("Lil Revive - Tell The Reaper I'm Sorry (Lyrics)", "Arcade Motion", 162));
         assert!(taken("Tell The Reaper I'm Sorry", "Lil Revive", 161));
