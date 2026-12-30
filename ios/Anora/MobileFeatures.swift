@@ -599,8 +599,8 @@ struct MobileSettingsView: View {
                         Text("When a song's lyrics are only timed line by line, light the words one after another anyway. Off lights the whole line at once.")
                     }
                     Toggle(isOn: $store.preferSyllables) {
-                        Text("Prefer Syllable Timing")
-                        Text("Keep looking for word-by-word timing when a source only times whole lines.")
+                        Text("Prefer Word-by-Word Lyrics")
+                        Text("Look through every source for lyrics timed word by word before taking ones timed line by line. Off takes the first source that has any, in your order.")
                     }
                     NavigationLink("Lyric Sources", value: Route.lyricSources)
                 }

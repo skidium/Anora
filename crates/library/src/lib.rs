@@ -1,18 +1,86 @@
 //! The listener's own songs, for the desktop and phone apps: finding a song
 //! among their files, scanning folders, and downloading from YouTube Music.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result};
 use model::{ArtistPage, ArtistRef, BrowsePage, ItemKind, MusicItem, Shelf, ShelfLayout, Track};
 use providers::youtube::YouTube;
+use providers::youtube::player::{ResolvedStream, Unplayable};
 use storage::LocalTrack;
 
 // The key's "2": matches made before artists had to agree are dropped.
 const MATCH_FOUND_TTL: i64 = 30 * 24 * 3600;
 const MATCH_MISSING_TTL: i64 = 24 * 3600;
+
+/// The file of the moving cover Apple Music shows for the track's album,
+/// fetched once and kept in the cache. None: it has none.
+pub fn moving_cover(db: &storage::Database, track: &Track) -> Result<Option<PathBuf>> {
+    let (Some(artist), Some(album)) = (track.artists.first(), &track.album) else { return Ok(None) };
+    let key = format!("moving-cover:{}:{}", providers::apple::normalized(&artist.name), providers::apple::normalized(&album.name));
+    // The player opened while the song's start is still fetching it: wait for that one.
+    static FETCHING: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+    let one = FETCHING.lock().unwrap().entry(key.clone()).or_default().clone();
+    let _one = one.lock().unwrap();
+    let address: Option<String> = match db.cache_get(&key).and_then(|v| serde_json::from_str(&v).ok()) {
+        Some(saved) => saved,
+        None => {
+            let found = providers::apple::moving_cover(&artist.name, &album.name)?;
+            let _ = db.cache_put(&key, &serde_json::to_string(&found)?, 7 * 86_400);
+            found
+        }
+    };
+    let Some(address) = address else { return Ok(None) };
+    let dir = storage::cache_dir().join("moving");
+    let file = dir.join(address.rsplit('/').next().unwrap_or_default());
+    if !file.exists() {
+        let mut bytes = providers::http::get_bytes(&address, 25 << 20)?;
+        start_at_zero(&mut bytes);
+        std::fs::create_dir_all(&dir)?;
+        // Never half a file under its own name.
+        let part = file.with_extension("part");
+        std::fs::write(&part, bytes)?;
+        std::fs::rename(&part, &file)?;
+        // The 30 newest stay, about 150 MB.
+        let mut all: Vec<_> = std::fs::read_dir(&dir)?.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+        all.sort();
+        for (_, old) in all.iter().rev().skip(30) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+    Ok(Some(file))
+}
+
+/// Apple's clips start counting at 10 s, which a player may wait out before
+/// the first picture, on every round. Moves the times of all parts (`tfdt`,
+/// in the clip's only track) so the first is at zero.
+fn start_at_zero(clip: &mut [u8]) {
+    fn times(clip: &[u8], mut at: usize, end: usize, found: &mut Vec<usize>) {
+        while at + 8 <= end {
+            let size = u32::from_be_bytes(clip[at..at + 4].try_into().unwrap()) as usize;
+            if size < 8 || size > end - at {
+                return;
+            }
+            match &clip[at + 4..at + 8] {
+                b"moof" | b"traf" => times(clip, at + 8, at + size, found),
+                // Version 1: the time has 64 bits, as in all of Apple's.
+                b"tfdt" if size == 20 && clip[at + 8] == 1 => found.push(at + 12),
+                _ => {}
+            }
+            at += size;
+        }
+    }
+    let mut found = Vec::new();
+    times(clip, 0, clip.len(), &mut found);
+    let time = |clip: &[u8], at: usize| u64::from_be_bytes(clip[at..at + 8].try_into().unwrap());
+    let Some(first) = found.first().map(|&at| time(clip, at)) else { return };
+    for at in found {
+        let moved = time(clip, at).saturating_sub(first);
+        clip[at..at + 8].copy_from_slice(&moved.to_be_bytes());
+    }
+}
 
 /// The local library, keyed for finding a Spotify song among the user's files.
 #[derive(Default)]
@@ -104,6 +172,22 @@ pub fn on_youtube(yt: &YouTube, db: &storage::Database, track: &Track) -> Result
     Ok(song)
 }
 
+/// `track`'s stream. When YouTube refuses `track` itself (blocked in this
+/// country, age-restricted), another copy of the same song, returned with it.
+pub fn stream(yt: &YouTube, track: &Track, fresh: bool) -> Result<(Option<Track>, ResolvedStream)> {
+    let refused = match if fresh { yt.resolve_stream_fresh(&track.video_id) } else { yt.resolve_stream(&track.video_id) } {
+        Ok(s) => return Ok((None, s)),
+        Err(e) if e.is::<Unplayable>() => e,
+        Err(e) => return Err(e),
+    };
+    for other in providers::spotify::other_uploads(yt, track).into_iter().take(3) {
+        if let Ok(s) = yt.resolve_stream(&other.video_id) {
+            return Ok((Some(other), s));
+        }
+    }
+    Err(refused)
+}
+
 pub fn remember_match(db: &storage::Database, spotify_id: &str, found: Option<&Track>) {
     let key = format!("spotify-match2:{spotify_id}");
     let stored = match found {
@@ -147,7 +231,7 @@ pub struct DownloadTo {
 /// Saves `track` from YouTube Music as a tagged file and adds it to the library.
 /// `progress` goes from 0 to 1.
 pub fn download(yt: &Arc<YouTube>, db: &storage::Database, track: &Track, to: &DownloadTo, progress: impl Fn(f32), cancelled: impl Fn() -> bool) -> Result<()> {
-    let s = yt.resolve_stream(&track.video_id)?;
+    let (_, s) = stream(yt, track, false)?;
     let lyrics = if let Some(sources) = &to.lyrics {
         let q = providers::lyrics::LyricsTrack {
             video_id: track.video_id.clone(),
@@ -505,5 +589,32 @@ mod transfer_tests {
         missing.unavailable = Some(model::Unavailable::Missing);
         let tracks = vec![song("dQw4w9WgXcQ"), song("local:C:/a.flac"), song("spotify:1"), missing, song("dQw4w9WgXcQ"), song("x1")];
         assert_eq!(super::youtube_ids(&tracks), ["dQw4w9WgXcQ", "x1"]);
+    }
+}
+
+#[cfg(test)]
+mod moving_cover_tests {
+    #[test]
+    fn a_clip_starts_at_zero() {
+        let part = |name: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes()[..], name, body].concat();
+        let piece = |time: u64| part(b"moof", &part(b"traf", &part(b"tfdt", &[&[1, 0, 0, 0][..], &time.to_be_bytes()].concat())));
+        let clip = |times: [u64; 2]| [part(b"ftyp", b"iso5"), piece(times[0]), part(b"mdat", b"tfdt"), piece(times[1])].concat();
+        let mut moved = clip([250, 343]);
+        super::start_at_zero(&mut moved);
+        assert_eq!(moved, clip([0, 93]));
+        // A broken file is left alone.
+        let mut broken = b"\0\0\xff\xffmoof".to_vec();
+        super::start_at_zero(&mut broken);
+        assert_eq!(broken, b"\0\0\xff\xffmoof");
+    }
+
+    /// Fetches one from Apple into `ANORA_CLIP`, to look at with other tools.
+    #[test]
+    #[ignore = "goes online"]
+    fn a_real_clip_starts_at_zero() {
+        let address = providers::apple::moving_cover("The Weeknd", "After Hours").unwrap().unwrap();
+        let mut clip = providers::http::get_bytes(&address, 25 << 20).unwrap();
+        super::start_at_zero(&mut clip);
+        std::fs::write(std::env::var("ANORA_CLIP").unwrap(), clip).unwrap();
     }
 }

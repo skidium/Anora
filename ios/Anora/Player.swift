@@ -24,6 +24,8 @@ final class Player {
     private(set) var forward = true
     /// When the song last changed.
     @ObservationIgnored private(set) var changedAt = Date.distantPast
+    /// The moving cover of the playing song's album, once it is on the phone.
+    private(set) var film: (album: String, file: String)?
     /// Shown once as an alert.
     var problem: String?
 
@@ -35,6 +37,8 @@ final class Player {
     @ObservationIgnored private var shownPosition = 0.0
     /// The last song counted as played: the one left from last time isn't, until it plays.
     @ObservationIgnored private var heard: String?
+    /// The album `film` was last looked up for.
+    @ObservationIgnored private var filmAlbum: String?
     @ObservationIgnored private var artwork: (url: String, image: MPMediaItemArtwork)?
     @ObservationIgnored weak var library: Library?
 
@@ -230,6 +234,9 @@ final class Player {
             if let track = new.track { loadLyrics(track) }
         }
         if new.track != track { track = new.track }
+        // A lookup that found nothing may have failed: each song tries again.
+        if changed, film == nil { filmAlbum = nil }
+        findFilm()
         if new != old { state = new }
         if new.shuffle != old.shuffle || new.repeat != old.repeat { showModes() }
         if let error = new.error, error != old.error { problem = error }
@@ -258,6 +265,22 @@ final class Player {
         let jumped = abs(sampled - shownPosition) > 2
         if new.track != old.track || new.status != old.status || new.duration != old.duration || new.device != old.device || jumped { showNowPlaying() }
         shownPosition = sampled
+    }
+
+    /// Fetches the album's moving cover before the player is opened. Called on every
+    /// refresh, as the album can come a moment after the song.
+    private func findFilm() {
+        let wanted = (library?.mobile.choices.movingCovers ?? false) && !UIAccessibility.isReduceMotionEnabled
+        let album = wanted ? track?.filmAlbum : nil
+        guard album != filmAlbum else { return }
+        filmAlbum = album
+        if film != nil { withAnimation(.smooth(duration: 0.5)) { film = nil } }
+        guard let album, let track else { return }
+        Task {
+            let file: String? = try? await Core.call(Command(cmd: "moving_cover", track: track))
+            guard let file, filmAlbum == album else { return }
+            withAnimation(.smooth(duration: 0.5)) { film = (album, file) }
+        }
     }
 
     func reloadLyrics() {

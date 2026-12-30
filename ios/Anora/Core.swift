@@ -121,6 +121,8 @@ struct Track: Codable, Hashable {
     var localPath: String?
 
     var artistLine: String { artists.line }
+    /// What its moving cover goes by: songs of one album share it.
+    var filmAlbum: String? { album.map { (artists.first?.name ?? "") + "\n" + $0.name } }
     var playable: Bool { unavailable == nil || unavailable == "greyed" }
 }
 

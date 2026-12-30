@@ -16,7 +16,7 @@ use model::Track;
 use parking_lot::Mutex;
 use remote::{Files, Found, Friend, Me, Sender};
 use serde_json::{Value, json};
-use state::player::{Handoff, portable};
+use state::player::{Handoff, described};
 use storage::Secrets;
 
 use crate::player::Core;
@@ -89,16 +89,16 @@ fn by_now(state: &Value, passed: Duration) -> Value {
 fn for_computer(mut request: Value) -> Result<Value> {
     if let Some(track) = request.get("track") {
         let track: Track = serde_json::from_value(track.clone())?;
-        request["track"] = json!(portable(&track).context(ONLY_HERE)?);
+        request["track"] = json!(described(&track).context(ONLY_HERE)?);
     }
     if let Some(tracks) = request.get("tracks") {
         let tracks: Vec<Track> = serde_json::from_value(tracks.clone())?;
         let start = request["start"].as_u64().unwrap_or(0) as usize;
-        if request.get("start").is_some() && tracks.get(start).is_some_and(|t| portable(t).is_none()) {
+        if request.get("start").is_some() && tracks.get(start).is_some_and(|t| described(t).is_none()) {
             bail!(ONLY_HERE);
         }
-        let before = tracks.iter().take(start).filter_map(portable).count();
-        let list: Vec<Track> = tracks.iter().filter_map(portable).collect();
+        let before = tracks.iter().take(start).filter_map(described).count();
+        let list: Vec<Track> = tracks.iter().filter_map(described).collect();
         if list.is_empty() {
             bail!(ONLY_HERE);
         }
@@ -575,11 +575,12 @@ mod tests {
 
     #[test]
     fn asks_the_computer_only_for_what_it_can_play() {
-        let list = ["local:/a.flac", "b", "local:/c.flac", "d"].map(track);
+        let list = ["module:a", "b", "module:c", "d"].map(track);
         let sent = for_computer(json!({ "cmd": "play_tracks", "tracks": list, "start": 3 })).unwrap();
         assert_eq!((sent["tracks"].as_array().unwrap().len(), &sent["start"]), (2, &json!(1)));
         assert!(for_computer(json!({ "cmd": "play_tracks", "tracks": list, "start": 0 })).is_err());
-        assert!(for_computer(json!({ "cmd": "play_track", "track": list[2] })).is_err());
+        let file = for_computer(json!({ "cmd": "play_track", "track": track("local:/a.flac") })).unwrap();
+        assert!(file["track"]["video_id"].as_str().unwrap().starts_with(state::player::OTHERS_FILE));
     }
 
     #[test]
@@ -604,7 +605,7 @@ mod tests {
         let mut player = state::player::PlayerState::default();
         player.play_tracks(&["a", "b"].map(track), 1, source);
         player.index = 1;
-        core.hear(&json!({ "hand": player.hand_over(33.0, true, portable) }), |_| true);
+        core.hear(&json!({ "hand": player.hand_over(33.0, true, state::player::portable) }), |_| true);
         let back = core.state();
         assert_eq!((&back["track"]["video_id"], &back["position"], &back["resume"]), (&json!("b"), &json!(33.0), &json!(true)));
         assert!(back.get("device").is_none() && core.elsewhere(&json!({ "cmd": "pause" })).unwrap().is_none());

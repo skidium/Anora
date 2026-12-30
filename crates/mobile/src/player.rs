@@ -10,9 +10,10 @@ use audio::{Dsp, Engine, Event, Media, TrackSpec};
 use model::{AlbumRef, Track};
 use parking_lot::Mutex;
 use providers::navidrome;
+use providers::youtube::player::Unplayable;
 use providers::youtube::{YouTube, is_video_id};
 use serde_json::{Value, json};
-use state::player::{BackPlan, Handoff, NextPlan, PlayerState, portable};
+use state::player::{BackPlan, Handoff, NextPlan, PlayerState, described};
 use state::queue::{QueueEntry, QueueSource, Tier};
 use state::settings::PlaybackSettings;
 
@@ -250,7 +251,7 @@ impl Core {
 
     pub fn hand_over(&self) -> Option<Handoff> {
         let s = self.inner.lock();
-        s.player.hand_over(self.position(&s), s.want_play, portable)
+        s.player.hand_over(self.position(&s), s.want_play, described)
     }
 
     /// A computer's buttons for the music on this phone.
@@ -468,8 +469,12 @@ impl Core {
         if let Some(path) = track.local_path.clone().filter(|p| std::path::Path::new(p).exists()) {
             return Ok((None, file(path)));
         }
+        // Before YouTube Music, which may not have the song, or be out of reach.
+        if let Some(path) = self.songs.file_of(track) {
+            return Ok((None, file(path)));
+        }
         let matched = track.video_id.starts_with(SPOTIFY).then(|| self.on_youtube(track)).transpose()?;
-        if let Some(path) = self.songs.file_of(matched.as_ref().unwrap_or(track)) {
+        if let Some(path) = matched.as_ref().and_then(|m| self.songs.file_of(m)) {
             return Ok((matched, file(path)));
         }
         if track.video_id.starts_with("local:") {
@@ -486,8 +491,10 @@ impl Core {
             }));
         }
         let song = if matched.is_some() { matched } else if track.video == Some(false) { None } else { self.yt.song_for_video(track).ok().flatten() };
-        let id = &song.as_ref().unwrap_or(track).video_id;
-        let r = if attempt == 0 { self.yt.resolve_stream(id)? } else { self.yt.resolve_stream_fresh(id)? };
+        // A label can block its song in a country where the video of it still plays.
+        let song = song.filter(|song| track.video_id.starts_with(SPOTIFY) || !self.yt.resolve_stream(&song.video_id).is_err_and(|e| e.is::<Unplayable>()));
+        let (other, r) = library::stream(&self.yt, song.as_ref().unwrap_or(track), attempt > 0)?;
+        let song = other.or(song);
         let spec = TrackSpec {
             key: String::new(),
             media: Media::Http { url: r.url, length: r.content_length },

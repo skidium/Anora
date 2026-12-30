@@ -29,6 +29,12 @@ struct Choices: Codable, Equatable {
     var lyricsStyle: String?
     /// Lines without word times are swept through anyway, unless turned off.
     var guessWords: Bool?
+    /// The player's cover from edge to edge, melting into the backdrop.
+    var immersive: Bool?
+    /// Immersive only for songs whose cover moves.
+    var immersiveMoving: Bool?
+    /// Covers that move, where Apple Music has one.
+    var movingCovers: Bool?
     var lastfm = true
     var listenbrainz = true
     var nowPlaying = true
@@ -278,6 +284,20 @@ struct GeneralSettings: View {
             }
             if store.choices.artistArt == "spotify", !spotify {
                 Text("Sign in to Spotify for these.").font(.footnote).foregroundStyle(.secondary)
+            }
+            Toggle(isOn: Binding { store.choices.immersive ?? false } set: { store.choices.immersive = $0 }) {
+                Text("Immersive Background")
+                Text("In the player, the cover fills the top of the screen and melts into the background.")
+            }
+            Toggle(isOn: Binding { store.choices.movingCovers ?? false } set: { store.choices.movingCovers = $0 }) {
+                Text("Animated Covers")
+                Text("Covers move in the player when Apple Music has a moving one. Each is a download of a few megabytes.")
+            }
+            if store.choices.immersive ?? false, store.choices.movingCovers ?? false {
+                Toggle(isOn: Binding { store.choices.immersiveMoving ?? false } set: { store.choices.immersiveMoving = $0 }) {
+                    Text("Immersive Only with Animated Covers")
+                    Text("Songs without a moving cover show the normal player.")
+                }
             }
         } header: {
             Text("General")

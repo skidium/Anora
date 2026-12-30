@@ -78,6 +78,8 @@ const CLIENTS: [PlayerClient; 2] = [
 
 const AGE_GATE: [&str; 4] = ["confirm your age", "age-restricted", "inappropriate for some users", "sign in to confirm"];
 
+const NOT_HERE: &str = "YouTube doesn't play this song where you are";
+
 /// Why a refusal is about the track, not the client (resolver.ts permanentReason).
 fn permanent_reason(status: &str, reason: &str) -> Option<(String, bool)> {
     let text = reason.to_lowercase();
@@ -98,6 +100,9 @@ fn permanent_reason(status: &str, reason: &str) -> Option<(String, bool)> {
         "This track needs YouTube Music Premium"
     } else if status == "ERROR" && (text.contains("removed") || text.contains("no longer available") || text.contains("does not exist")) {
         "This track was removed from YouTube"
+    } else if text.contains("not available") || text.contains("unavailable") {
+        // What a song blocked in this country mostly says, with no word of the country.
+        NOT_HERE
     } else {
         return None;
     };
@@ -315,7 +320,8 @@ impl YouTube {
                 last = format!("{}: no AAC stream in the response", client.name);
                 continue;
             }
-            if let Some(p) = permanent_reason(status, reason) {
+            // The vaguest reason never hides what the other client said.
+            if let Some(p) = permanent_reason(status, reason).filter(|p| p.0 != NOT_HERE || permanent.is_none()) {
                 permanent = Some(p);
             }
             last = format!("{}: {status}: {reason}", client.name);
@@ -354,6 +360,7 @@ mod tests {
         assert_eq!(permanent_reason("LOGIN_REQUIRED", "Sign in to confirm you\u{2019}re not a bot"), None);
         assert_eq!(permanent_reason("UNPLAYABLE", "The page needs to be reloaded."), None);
         assert!(permanent_reason("UNPLAYABLE", "Not available in your country").is_some());
+        assert_eq!(permanent_reason("UNPLAYABLE", "This video is not available"), Some((NOT_HERE.into(), false)));
     }
 
     #[test]

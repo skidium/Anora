@@ -239,6 +239,7 @@ struct NowPlayingView: View {
     @Environment(Player.self) private var player
     @Environment(Library.self) private var library
     @Environment(Router.self) private var router
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var panel = Panel.none
     /// Under the lyrics the controls leave after a while.
     @State private var controls = true
@@ -267,6 +268,8 @@ struct NowPlayingView: View {
             .modifier(Light())
             .accessibilityLabel("Close")
             .accessibilityIdentifier("close-player")
+            // An immersive cover reaches up beneath it.
+            .zIndex(1)
             PlayerLayout(shown: away ? 0 : 1) {
                 GeometryReader { stage($0.size) }
                 // The rows leave by different ways, so they close up on each other.
@@ -300,7 +303,7 @@ struct NowPlayingView: View {
         let compact = panel != .none
         let big = max(100, min(size.width - 48, size.height - titleRoom)) * (player.playing ? 1 : 0.73)
         // From the small cover's lower edge to the big one's.
-        let fall = (size.height - titleRoom) / 2 + big / 2 - 76.5
+        let fall = (immersive ? size.height - titleRoom : (size.height - titleRoom) / 2 + big / 2) - 76.5
         let shift = panel == .queue ? carried : 0
         // Carried off by the queue, the song goes under the edges of the stage.
         let edges = Rectangle().padding(.horizontal, -60).padding(.vertical, shift == 0 ? -400 : 0)
@@ -357,24 +360,46 @@ struct NowPlayingView: View {
         .transition(hanging(fall))
     }
 
+    private var immersive: Bool {
+        let choices = library.mobile.choices
+        guard choices.immersive ?? false else { return false }
+        let onlyMoving = (choices.immersiveMoving ?? false) && (choices.movingCovers ?? false)
+        return !onlyMoving || player.film != nil
+    }
+
     private func cover(_ size: CGSize, _ big: CGFloat) -> some View {
         let compact = panel != .none
-        let side = folded ? 30 : compact ? 72 : big
-        let shape = RoundedRectangle(cornerRadius: compact || folded ? 6 : 10, style: .continuous)
+        let wide = immersive && !compact && !folded
+        // From the stage's top up to the screen's.
+        let above = insets.top + 28
+        let side: CGFloat = folded ? 30 : compact ? 72 : wide ? size.width : big
+        // On a short screen it is cut off above the title.
+        let tall: CGFloat = wide ? min(side, above + size.height - titleRoom) : side
+        let shape = RoundedRectangle(cornerRadius: wide ? 0 : compact || folded ? 6 : 10, style: .continuous)
         let x = folded ? 31 : compact ? margin + 36 : size.width / 2
         // Folded, it lies in the middle of the mini player's place for it; the stage starts under the close bar.
-        let y = folded ? mini / 2 - insets.top - 28 : compact ? 40.5 : (size.height - titleRoom) / 2
+        let y: CGFloat = folded ? mini / 2 - above : compact ? 40.5 : wide ? tall / 2 - above : (size.height - titleRoom) / 2
         let alone = compact || folded
         let songs = strip.covers.items(or: player.track).filter { !alone || $0.id == strip.covers.at }
         return Button { if compact { show(.none) } } label: {
-            ReelRow(turn: strip.covers.turn, at: strip.covers.at, items: songs, span: size.width) { track, _ in
+            ReelRow(turn: strip.covers.turn, at: strip.covers.at, items: songs, span: size.width) { track, current in
                 Cover(url: track?.thumbnail)
-                    .frame(width: side, height: side)
+                    .overlay {
+                        if current, !folded, !still, let film = player.film, film.album == track?.filmAlbum {
+                            Film(file: film.file).id(film.file).allowsHitTesting(false).accessibilityHidden(true)
+                        }
+                    }
+                    // Keeps the clock readable over a bright cover.
+                    .overlay(alignment: .top) {
+                        LinearGradient(colors: [.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom).frame(height: above).opacity(wide ? 1 : 0)
+                    }
+                    .frame(width: side, height: tall)
                     .clipShape(shape)
+                    .mask { LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .black.opacity(wide ? 0 : 1), location: 1)], startPoint: .top, endPoint: .bottom) }
                     // Cast by a plain shape, which is far cheaper than by a picture.
-                    .background { shape.fill(.black).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
+                    .background { shape.fill(.black.opacity(wide ? 0 : 1)).shadow(color: .black.opacity(folded ? 0 : compact ? 0.15 : 0.35), radius: compact ? 6 : 24, y: compact ? 2 : 12) }
             }
-            .frame(width: side, height: side)
+            .frame(width: side, height: tall)
         }
         .buttonStyle(.plain)
         .allowsHitTesting(compact)
@@ -529,6 +554,42 @@ private struct Cover: View {
                 if !Task.isCancelled { shown = full ?? ready }
             }
     }
+}
+
+/// A cover as a silent film going round, over the still one.
+private struct Film: UIViewRepresentable {
+    var file: String
+
+    final class Screen: UIView {
+        private let player = AVQueuePlayer()
+        private var looper: AVPlayerLooper?
+
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+
+        func show(_ file: String) {
+            looper = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: URL(filePath: file)))
+            player.isMuted = true
+            // Else the screen would never lock, and AirPlay would take the cover to the television.
+            player.preventsDisplaySleepDuringVideoPlayback = false
+            player.allowsExternalPlayback = false
+            player.audiovisualBackgroundPlaybackPolicy = .pauses
+            let film = layer as? AVPlayerLayer
+            film?.videoGravity = .resizeAspectFill
+            film?.player = player
+            NotificationCenter.default.addObserver(self, selector: #selector(resume), name: UIApplication.didBecomeActiveNotification, object: nil)
+            player.play()
+        }
+
+        @objc private func resume() { player.play() }
+    }
+
+    func makeUIView(context: Context) -> Screen {
+        let screen = Screen()
+        screen.show(file)
+        return screen
+    }
+
+    func updateUIView(_ screen: Screen, context: Context) {}
 }
 
 /// A disc appears under the finger and the icon shrinks into it, then springs back a little too far.
