@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One of each for the screens and for Siri, which can start the app without a screen.
+/// One of each for the screens and for the widgets, which can start the app without a screen.
 @MainActor
 enum Shared {
     static let library = Library()

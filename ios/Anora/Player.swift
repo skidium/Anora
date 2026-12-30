@@ -168,11 +168,6 @@ final class Player {
         guard let from = order.firstIndex(of: state.repeat), let to = order.firstIndex(of: mode) else { return }
         for _ in 0..<((to - from + 3) % 3) { cycleRepeat() }
     }
-    /// Forward, or back when below zero. Past the end is the next song.
-    func skip(_ seconds: Double) {
-        let to = position() + seconds
-        if duration > 0, to >= duration { next() } else { seek(to: max(0, to)) }
-    }
     func toggleAutoplay() { send(Command(cmd: "autoplay", on: !state.autoplay)) }
 
     private func edit(_ entry: QueueEntry, _ command: (Int) -> Command) {

@@ -21,7 +21,6 @@ env:
   ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
   DISCORD_KIT_PASSWORD: ${{ secrets.DISCORD_KIT_PASSWORD }}
   IPHONEOS_DEPLOYMENT_TARGET: "26.0"
-  # Siri's one-sentence requests need the iOS 27 tools.
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 
 jobs:

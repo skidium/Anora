@@ -107,7 +107,14 @@ impl Accounts {
     pub fn status(&self, yt: &YouTube) -> Value {
         let (youtube, spotify) = std::thread::scope(|scope| {
             let youtube = scope.spawn(|| {
-                yt.signed_in().then(|| match yt.account() {
+                let used = yt.credentials();
+                // After some hours closed, the login is refused until it's renewed.
+                let account = || yt.account().or_else(|e| {
+                    let _ = auth::google::renew_window_session();
+                    use_saved_login(yt);
+                    if yt.credentials() == used { Err(e) } else { yt.account() }
+                });
+                yt.signed_in().then(|| match account() {
                     Ok(a) => json!({ "name": a.name, "expired": false }),
                     Err(_) => json!({ "name": "", "expired": auth::google::session_alive() == Some(false) }),
                 })

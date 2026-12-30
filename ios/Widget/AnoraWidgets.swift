@@ -11,25 +11,29 @@ struct AnoraWidgets: WidgetBundle {
 }
 
 // MARK: - Buttons
-// iOS runs these in the app, where Siri.swift has the ones of the same name that do the work.
+// iOS runs these in the app, where WidgetButtons.swift has the ones of the same name that do the work.
 
 struct PlayPauseIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play or Pause"
+    static let isDiscoverable = false
     func perform() async throws -> some IntentResult { .result() }
 }
 
 struct NextSongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Next Song"
+    static let isDiscoverable = false
     func perform() async throws -> some IntentResult { .result() }
 }
 
 struct PreviousSongIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Previous Song"
+    static let isDiscoverable = false
     func perform() async throws -> some IntentResult { .result() }
 }
 
 struct PlayRecentIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "Play a Recent Song"
+    static let isDiscoverable = false
     @Parameter(title: "Song") var id: String
     init() {}
     init(_ id: String) { self.id = id }

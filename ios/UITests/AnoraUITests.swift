@@ -182,29 +182,6 @@ final class AnoraUITests: XCTestCase {
         XCTAssert(element("top-pick").waitForExistence(timeout: 40), "Home didn't load")
     }
 
-    /// A misspelt icon is an empty space, and nothing else reports it.
-    /// The phrases reach the system: Apple's Shortcuts app lists them.
-    func testSiri() {
-        let shortcuts = XCUIApplication(bundleIdentifier: "com.apple.shortcuts")
-        shortcuts.launch()
-        sleep(5)
-        for name in ["Continue", "Get Started"] where shortcuts.buttons[name].exists { shortcuts.buttons[name].tap(); sleep(2) }
-        let listed = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Anora'")).firstMatch
-        // It opens on the person's own shortcuts; the apps' are one page back.
-        if !listed.waitForExistence(timeout: 10), shortcuts.buttons["BackButton"].exists { shortcuts.buttons["BackButton"].tap() }
-        let there = listed.waitForExistence(timeout: 10)
-        keep("12 Shortcuts")
-        XCTAssert(there, "The Shortcuts app doesn't list Anora")
-        // A simulator may have no Siri, so this only leaves a picture.
-        let options = XCTExpectedFailure.Options()
-        options.isStrict = false
-        XCTExpectFailure("Siri may be missing here", options: options) {
-            XCUIDevice.shared.siriService.activate(voiceRecognitionText: "Skip 10 seconds in Anora")
-            sleep(8)
-            keep("13 Siri")
-        }
-    }
-
     /// The whole screen, also when another app is in front.
     private func keep(_ name: String) {
         let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -213,6 +190,7 @@ final class AnoraUITests: XCTestCase {
         add(picture)
     }
 
+    /// A misspelt icon is an empty space, and nothing else reports it.
     func testIcons() {
         for name in ["play.circle", "waveform.circle", "dot.radiowaves.left.and.right", "airplay.audio", "headphones", "quote.bubble", "list.bullet", "repeat.1", "infinity", "speaker.wave.3.fill", "square.and.arrow.up.fill", "star.slash.fill",
                      "plus.circle.fill", "minus.circle.fill", "badge.plus.radiowaves.right", "music.microphone", "square.stack", "music.note.square.stack.fill",
