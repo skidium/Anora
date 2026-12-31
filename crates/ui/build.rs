@@ -27,6 +27,7 @@ fn main() {
     println!("cargo::rerun-if-changed=assets/anora.ico");
 
     // Native macOS moving-cover decoder (AVAssetReader -> BGRA frames).
+    #[cfg(target_os = "macos")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo::rerun-if-changed=src/moving_macos.m");
         cc::Build::new()
