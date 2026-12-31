@@ -161,8 +161,18 @@ impl Anora {
                     .absolute()
                     .inset_0()
                     .window_control_area(WindowControlArea::Drag)
+                    .when(cfg!(target_os = "macos"), |d| {
+                        d.occlude().on_mouse_up(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                    })
                     .when(!cfg!(target_os = "windows"), |d| {
-                        d.on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        d.on_mouse_down(MouseButton::Left, |ev, window, cx| {
+                            if cfg!(target_os = "macos") {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            }
                             if ev.click_count == 2 {
                                 window.zoom_window();
                             } else {

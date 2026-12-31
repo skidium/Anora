@@ -296,15 +296,32 @@ impl Anora {
         let shelves: Vec<AnyElement> = b.shelves.iter().enumerate().map(|(i, s)| shelf_view(self, s, i, cx)).collect();
         let grid_el = (!b.grid.is_empty()).then(|| grid(self, &b.grid.clone(), "browse-grid", cx));
         let tracks = (!b.tracks.is_empty()).then(|| {
+            let filtered = Rc::new(self.filter_explicit(&b.tracks));
+            let source = Anora::source(&title, SourceType::Library, None);
+            let (t1, t2) = (filtered.clone(), filtered.clone());
+            let (s1, s2) = (source.clone(), source.clone());
             let ctx = RowContext {
                 id: "browse-tracks",
-                tracks: Rc::new(self.filter_explicit(&b.tracks)),
-                source: Anora::source(&title, SourceType::Library, None),
+                tracks: filtered,
+                source,
                 show_art: true,
                 show_album: true,
                 numbered: false,
             };
-            track_list(self, &ctx, cx)
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(12.0))
+                        .pb(px(16.0))
+                        .child(pill_button("play-tracks", Some("play"), "Play", true, self, move |a, _, cx| a.play_list(&t1, 0, s1.clone(), cx), cx))
+                        .child(pill_button("shuffle-tracks", Some("shuffle"), "Shuffle", true, self, move |a, _, cx| a.shuffle_list(&t2, s2.clone(), cx), cx)),
+                )
+                .child(track_list(self, &ctx, cx))
         });
         let empty = shelves.is_empty() && grid_el.is_none() && tracks.is_none();
         div()

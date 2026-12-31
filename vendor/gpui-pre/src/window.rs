@@ -5776,9 +5776,14 @@ impl Window {
             round_half_toward_zero(glyph_origin.y.0 * SUBPIXEL_VARIANTS_Y as f32)
                 / SUBPIXEL_VARIANTS_Y as f32,
         );
+        let subpixel_y = (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8;
+        // CoreGraphics adds 1 px at the top for subpixel_variant.y > 0 (shifting
+        // the glyph down 1 px) and shifts upward by +variant/4, so invert it on macOS.
+        #[cfg(target_os = "macos")]
+        let subpixel_y = (SUBPIXEL_VARIANTS_Y - subpixel_y) % SUBPIXEL_VARIANTS_Y;
         let subpixel_variant = Point::new(
             (quantized_origin.x.fract() * SUBPIXEL_VARIANTS_X as f32) as u8,
-            (quantized_origin.y.fract() * SUBPIXEL_VARIANTS_Y as f32) as u8,
+            subpixel_y,
         );
         let integer_origin = quantized_origin.map(|c| ScaledPixels(c.trunc()));
         let subpixel_rendering = self.should_use_subpixel_rendering(font_id, font_size);

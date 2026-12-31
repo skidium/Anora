@@ -119,3 +119,29 @@ jobs:
       - if: env.TAG != ''
         run: gh release upload "$TAG" $ASSETS --clobber
         env: { GH_TOKEN: "${{ github.token }}" }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p anora
+      - name: Package installer
+        shell: pwsh
+        run: |
+          $v = (cargo pkgid -p anora) -replace '.*[#@]', ''
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc installer\anora.iss
+          $exe = "target\installer\Anora-Setup-$v.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          "ASSETS=$exe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: "target/installer/*.exe" }
+      - if: env.TAG != ''
+        shell: pwsh
+        run: gh release upload "$env:TAG" "$env:ASSETS" --clobber
+        env: { GH_TOKEN: "${{ github.token }}" }

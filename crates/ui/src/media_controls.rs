@@ -45,6 +45,8 @@ pub struct MediaControls {
     last: Option<MediaInfo>,
     #[cfg(windows)]
     inner: Option<win::Controls>,
+    #[cfg(target_os = "macos")]
+    inner: Option<mac::Controls>,
 }
 
 impl MediaControls {
@@ -54,7 +56,13 @@ impl MediaControls {
             let inner = win::Controls::install(window.hwnd());
             Self { last: None, inner }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window;
+            let inner = mac::Controls::install();
+            Self { last: None, inner }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = window;
             Self { last: None }
@@ -70,7 +78,82 @@ impl MediaControls {
         if let Some(inner) = &self.inner {
             inner.update(self.last.as_ref(), &info);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(inner) = &mut self.inner {
+            inner.update(self.last.as_ref(), &info);
+        }
         self.last = Some(info);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{MediaCommand, MediaInfo, push};
+    use souvlaki::{MediaControlEvent, MediaControls as SysControls, MediaMetadata, MediaPlayback, PlatformConfig};
+
+    pub struct Controls {
+        controls: SysControls,
+    }
+
+    impl Controls {
+        pub fn install() -> Option<Self> {
+            let config = PlatformConfig {
+                dbus_name: "app.anora.desktop",
+                display_name: "Anora",
+                hwnd: None,
+            };
+            let mut controls = match SysControls::new(config) {
+                Ok(c) => c,
+                Err(e) => {
+                    log::warn!("macOS media controls unavailable: {e:?}");
+                    return None;
+                }
+            };
+            if let Err(e) = controls.attach(|event| {
+                let cmd = match event {
+                    MediaControlEvent::Toggle => MediaCommand::PlayPause,
+                    MediaControlEvent::Play => MediaCommand::Play,
+                    MediaControlEvent::Pause => MediaCommand::Pause,
+                    MediaControlEvent::Next => MediaCommand::Next,
+                    MediaControlEvent::Previous => MediaCommand::Previous,
+                    _ => return,
+                };
+                push(cmd);
+            }) {
+                log::warn!("macOS media controls attach failed: {e:?}");
+                return None;
+            }
+            Some(Self { controls })
+        }
+
+        pub fn update(&mut self, prev: Option<&MediaInfo>, info: &MediaInfo) {
+            if !info.has_track {
+                let _ = self.controls.set_playback(MediaPlayback::Stopped);
+                return;
+            }
+            let meta_changed = prev.is_none_or(|p| {
+                !p.has_track
+                    || p.title != info.title
+                    || p.artist != info.artist
+                    || p.album != info.album
+                    || p.cover != info.cover
+            });
+            if meta_changed {
+                let _ = self.controls.set_metadata(MediaMetadata {
+                    title: Some(&info.title),
+                    artist: Some(&info.artist),
+                    album: info.album.as_deref(),
+                    cover_url: info.cover.as_deref(),
+                    duration: None,
+                });
+            }
+            let playback = if info.playing {
+                MediaPlayback::Playing { progress: None }
+            } else {
+                MediaPlayback::Paused { progress: None }
+            };
+            let _ = self.controls.set_playback(playback);
+        }
     }
 }
 

@@ -259,7 +259,7 @@ impl Anora {
                 div()
                     .id("logo")
                     // Under the traffic lights, when they're there.
-                    .mt(px(if self.traffic_lights() { 28.0 } else { 4.0 }))
+                    .mt(px(if cfg!(target_os = "macos") || self.traffic_lights() { 28.0 } else { 4.0 }))
                     .when(!slim, |d| d.h(px(60.0)).px(px(18.0)))
                     .when(slim, |d| d.flex_col().gap(px(8.0)).pt(px(20.0)).pb(px(12.0)))
                     .flex()

@@ -643,7 +643,7 @@ impl Anora {
         // while it opens or closes its buttons stay inside it.
         let still = morph >= 1.0 && self.fs.closing.is_none();
         let above = move |child: Stateful<Div>| if still { super::title_bar::above_title_bar(child).into_any_element() } else { child.into_any_element() };
-        let lights = self.traffic_lights() && !fullscreen;
+        let lights = (cfg!(target_os = "macos") || self.traffic_lights()) && !fullscreen;
         // The top buttons hang on the player's own top edge, wherever it is.
         let top_corners = div()
             .absolute()
@@ -666,7 +666,10 @@ impl Anora {
                     .pt(px(10.0))
                     .cursor_pointer()
                     .child(div().h(px(4.0)).w(px(36.0)).rounded_full().bg(hsla(0.0, 0.0, 1.0, 0.3)).group_hover("fs-grabber", |s| s.w(px(44.0)).bg(hsla(0.0, 0.0, 1.0, 0.55))))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        if cfg!(target_os = "macos") {
+                            window.prevent_default();
+                        }
                         this.start_pull(f32::from(ev.position.y), true);
                         cx.stop_propagation();
                     }))
@@ -676,7 +679,7 @@ impl Anora {
                     .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_pull(cx)))
                     .occlude(),
             ))
-            .child(above(chrome("fs-close", "chevron-down", 22.0, false).absolute().top(px(if lights { 2.0 } else { 16.0 })).left(px(if lights { super::title_bar::LIGHTS_WIDTH } else { 20.0 })).occlude().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_full_screen(cx)))))
+            .child(above(chrome("fs-close", "chevron-down", 22.0, false).absolute().top(px(if !lights { 16.0 } else if cfg!(target_os = "macos") { 6.0 } else { 2.0 })).left(px(if !lights { 20.0 } else if cfg!(target_os = "macos") { 92.0 } else { super::title_bar::LIGHTS_WIDTH })).occlude().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_full_screen(cx)))))
             .child({
                 // Beside the window controls when they're drawn (in their row,
                 // centred on them); in its corner otherwise.

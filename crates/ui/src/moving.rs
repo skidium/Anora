@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, Weak};
 use gpui_kit::*;
 
 /// Whether this platform can decode them.
-pub const PLAYS: bool = cfg!(windows);
+pub const PLAYS: bool = cfg!(any(windows, target_os = "macos"));
 
 /// Which edges of the cover melt into the background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,9 +229,117 @@ mod decode {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 mod decode {
-    // shortcut: moving covers play only on Windows, which decodes H.264 itself; add GStreamer for Linux when asked.
+    use std::ffi::CString;
+    use std::os::raw::{c_char, c_int};
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The moving cover fades in over the still one.
+    const FADE: f32 = 0.6;
+
+    #[repr(C)]
+    struct AnoraVideo {
+        _private: [u8; 0],
+    }
+
+    unsafe extern "C" {
+        fn anora_video_open(utf8_path: *const c_char) -> *mut AnoraVideo;
+        fn anora_video_next_frame(
+            v: *mut AnoraVideo,
+            out_buf: *mut *mut u8,
+            out_w: *mut c_int,
+            out_h: *mut c_int,
+            out_pts_sec: *mut f64,
+        ) -> c_int;
+        fn anora_video_free_buf(buf: *mut u8);
+        fn anora_video_rewind(v: *mut AnoraVideo) -> c_int;
+        fn anora_video_close(v: *mut AnoraVideo);
+    }
+
+    struct VideoHandle(*mut AnoraVideo);
+
+    impl Drop for VideoHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { anora_video_close(self.0) };
+            }
+        }
+    }
+
+    pub fn play(file: &Path, film: &Weak<Film>) -> anyhow::Result<()> {
+        let path_str = file.to_str().ok_or_else(|| anyhow::anyhow!("non-UTF-8 moving cover path"))?;
+        let c_path = CString::new(path_str)?;
+        let raw = unsafe { anora_video_open(c_path.as_ptr()) };
+        if raw.is_null() {
+            anyhow::bail!("AVAssetReader could not open {}", file.display());
+        }
+        let video = VideoHandle(raw);
+        let opened = Instant::now();
+        let mut began: Option<Instant> = None;
+
+        loop {
+            let mut buf: *mut u8 = std::ptr::null_mut();
+            let (mut w, mut h, mut pts_sec) = (0 as c_int, 0 as c_int, 0.0f64);
+            let status = unsafe { anora_video_next_frame(video.0, &mut buf, &mut w, &mut h, &mut pts_sec) };
+            if status == 0 {
+                if film.strong_count() == 0 {
+                    return Ok(());
+                }
+                if unsafe { anora_video_rewind(video.0) } == 0 {
+                    anyhow::bail!("failed to rewind moving cover");
+                }
+                began = None;
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            if status < 0 || buf.is_null() || w <= 0 || h <= 0 {
+                anyhow::bail!("failed to decode moving cover frame");
+            }
+            let (w, h) = (w as usize, h as usize);
+            let at = Duration::from_secs_f64(pts_sec.max(0.0));
+            let zero = *began.get_or_insert_with(|| Instant::now().checked_sub(at).unwrap_or_else(Instant::now));
+            let due = zero + at;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+
+            let edges = loop {
+                let Some(film) = film.upgrade() else {
+                    unsafe { anora_video_free_buf(buf) };
+                    return Ok(());
+                };
+                if film.next.lock().unwrap().is_none() {
+                    break match film.edges.load(Ordering::Relaxed) {
+                        1 => Edges::Corner,
+                        2 => Edges::Middle,
+                        _ => Edges::Whole,
+                    };
+                }
+                drop(film);
+                std::thread::sleep(Duration::from_millis(8));
+            };
+
+            let late = Instant::now().saturating_duration_since(due);
+            if late > Duration::from_millis(100) {
+                began = Some(zero + late);
+            }
+
+            let opacity = (opened.elapsed().as_secs_f32() / FADE).min(1.0);
+            let bytes = unsafe { std::slice::from_raw_parts(buf, w * h * 4) };
+            let picture = melted(bytes, (w, h), edges, opacity);
+            unsafe { anora_video_free_buf(buf) };
+
+            let Some(film) = film.upgrade() else { return Ok(()) };
+            *film.next.lock().unwrap() = picture;
+        }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+mod decode {
+    // shortcut: add GStreamer for Linux when asked.
     pub fn play(_: &std::path::Path, _: &super::Weak<super::Film>) -> anyhow::Result<()> {
         Ok(())
     }

@@ -711,29 +711,27 @@ impl Anora {
         let text = w.text.trim();
         let lead_trim = w.text.chars().take_while(|c| c.is_whitespace()).count();
         // Letters, a combining mark kept with the letter before it.
-        let mut letters: Vec<(String, usize)> = Vec::new(); // (text, first char index)
-        for (ci, ch) in text.chars().enumerate() {
+        let mut letters: Vec<(String, usize, usize)> = Vec::new(); // (text, first char index, first byte index)
+        for (ci, (bi, ch)) in text.char_indices().enumerate() {
             let combining = matches!(ch as u32, 0x0300..=0x036F | 0x0483..=0x0489 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F | 0x200D | 0xFE0F);
             match letters.last_mut() {
-                Some((l, _)) if combining => l.push(ch),
-                _ => letters.push((ch.to_string(), ci)),
+                Some((l, _, _)) if combining => l.push(ch),
+                _ => letters.push((ch.to_string(), ci, bi)),
             }
         }
-        // Each letter where it sits in the whole word (kerning included), so
-        // switching between the whole word and its letters moves nothing.
-        let chars: Vec<char> = text.chars().collect();
-        let mut xs: Vec<f32> = Vec::with_capacity(letters.len());
-        for (_, ci) in &letters {
-            let prefix: String = chars[..*ci].iter().collect();
-            xs.push(if prefix.is_empty() { 0.0 } else { self.lyric_view.width(window, &prefix, size) });
-        }
-        let total = self.lyric_view.width(window, text, size);
+        // Shape the whole word once so each letter uses its true glyph position
+        // (matching kerning and contextual shaping of the whole word at rest,
+        // instead of measuring isolated prefixes which can shift letters like e/a).
+        let run = TextRun { len: text.len(), font: font(FONT_LYRICS).bold(), color: black(), background_color: None, underline: None, strikethrough: None };
+        let shaped = window.text_system().shape_line(SharedString::from(text.to_string()), px(size), &[run], None);
+        let xs: Vec<f32> = letters.iter().map(|(_, _, bi)| f32::from(shaped.x_for_index(*bi))).collect();
+        let total = f32::from(shaped.width);
         let widths: Vec<f32> = (0..xs.len()).map(|i| xs.get(i + 1).copied().unwrap_or(total) - xs[i]).collect();
         let char_count = text.chars().count();
         // Where char `n` starts, across the letters (`char_count` → the end).
         let mut char_x = vec![total; char_count + 1];
-        for (li, (_, ci)) in letters.iter().enumerate() {
-            let next = letters.get(li + 1).map_or(char_count, |(_, c)| *c);
+        for (li, (_, ci, _)) in letters.iter().enumerate() {
+            let next = letters.get(li + 1).map_or(char_count, |(_, c, _)| *c);
             for x in &mut char_x[*ci..next] {
                 *x = xs[li];
             }
@@ -777,7 +775,7 @@ impl Anora {
             .iter()
             .zip(xs.iter().zip(&widths))
             .enumerate()
-            .map(|(li, ((letter, _), (&x, &lw)))| {
+            .map(|(li, ((letter, _, _), (&x, &lw)))| {
                 let text_el = |color: Hsla| div().whitespace_nowrap().text_color(color).child(letter.clone());
                 let (body, rise) = {
                     let rise = -raised(self.settings.lyrics.style, size, at - reached_at(x), 800.0);
