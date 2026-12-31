@@ -166,6 +166,26 @@ static SECRETS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// (Named before the rename; kept so values saved then still read.)
 const CHUNKED_PREFIX: &str = "bitchord-chunked:";
 
+/// On macOS, keep every secret inside a single Keychain item (`vault`) cached
+/// in memory. macOS Keychain has no 2,560-byte limit like Windows Credential
+/// Manager, and bundling into one item avoids prompting for dozens of separate
+/// entries and cookie chunks after an update or unsigned rebuild.
+#[cfg(target_os = "macos")]
+const MAC_VAULT_KEY: &str = "vault";
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacVault {
+    loaded: bool,
+    values: std::collections::BTreeMap<String, String>,
+    /// Keys checked and confirmed absent this launch, so repeated reads don't
+    /// keep querying Keychain (or legacy service names).
+    missing: std::collections::HashSet<String>,
+}
+
+#[cfg(target_os = "macos")]
+static MAC_VAULT: std::sync::Mutex<Option<MacVault>> = std::sync::Mutex::new(None);
+
 /// The OS credential store. Keys are short names ("google", "spotify", "lastfm").
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Secrets;
@@ -288,11 +308,68 @@ impl Secrets {
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<String> {
-        let _held = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fn get_chunked(key: &str) -> Option<String> {
         let head = Self::get_one(key)?;
         let Some(parts) = Self::parts_of(key, &head) else { return Some(head) };
         parts.iter().map(|p| Self::get_one(p)).collect()
+    }
+
+    fn delete_chunked(key: &str) {
+        if let Some(parts) = Self::get_one(key).and_then(|h| Self::parts_of(key, &h)) {
+            for part in parts {
+                Self::delete_one(&part);
+            }
+        }
+        Self::delete_one(key);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_ensure_loaded(guard: &mut Option<MacVault>) -> &mut MacVault {
+        let vault = guard.get_or_insert_with(MacVault::default);
+        if !vault.loaded {
+            vault.loaded = true;
+            if let Some(raw) = Self::entry(MAC_VAULT_KEY).ok().and_then(|e| e.get_password().ok()) {
+                if let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&raw) {
+                    vault.values = map;
+                }
+            }
+        }
+        vault
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_save(values: &std::collections::BTreeMap<String, String>) -> Result<()> {
+        let json = serde_json::to_string(values)?;
+        Self::set_one(MAC_VAULT_KEY, &json)
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        let _held = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(target_os = "macos")]
+        {
+            let mut guard = MAC_VAULT.lock().unwrap_or_else(|e| e.into_inner());
+            let vault = Self::mac_ensure_loaded(&mut guard);
+            if let Some(value) = vault.values.get(key) {
+                return Some(value.clone());
+            }
+            if vault.missing.contains(key) {
+                return None;
+            }
+            // Migrate a legacy per-key entry (and any chunks) into the single vault once.
+            if let Some(value) = Self::get_chunked(key) {
+                vault.values.insert(key.to_string(), value.clone());
+                if Self::mac_save(&vault.values).is_ok() {
+                    Self::delete_chunked(key);
+                }
+                return Some(value);
+            }
+            vault.missing.insert(key.to_string());
+            return None;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::get_chunked(key)
+        }
     }
 
     /// Windows Credential Manager holds at most 2,560 bytes (1,280 UTF-16
@@ -305,32 +382,68 @@ impl Secrets {
     /// (the extension bridge writes from its own thread while the UI reads).
     pub fn set(&self, key: &str, value: &str) -> Result<()> {
         let _held = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let old = Self::get_one(key).and_then(|h| Self::parts_of(key, &h)).unwrap_or_default();
-        let chars: Vec<char> = value.chars().collect();
-        if chars.len() <= CHUNK_CHARS {
-            Self::set_one(key, value)?;
-        } else {
-            let generation = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) & 0xffff_ffff);
-            let parts: Vec<String> = chars.chunks(CHUNK_CHARS).map(|c| c.iter().collect()).collect();
-            for (i, part) in parts.iter().enumerate() {
-                Self::set_one(&format!("{key}#{generation}.{i}"), part)?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut guard = MAC_VAULT.lock().unwrap_or_else(|e| e.into_inner());
+            let vault = Self::mac_ensure_loaded(&mut guard);
+            vault.missing.remove(key);
+            if vault.values.get(key).map(String::as_str) == Some(value) {
+                return Ok(());
             }
-            Self::set_one(key, &format!("{CHUNKED_PREFIX}{generation}:{}", parts.len()))?;
+            let prev = vault.values.insert(key.to_string(), value.to_string());
+            if let Err(e) = Self::mac_save(&vault.values) {
+                match prev {
+                    Some(old) => {
+                        vault.values.insert(key.to_string(), old);
+                    }
+                    None => {
+                        vault.values.remove(key);
+                    }
+                }
+                return Err(e);
+            }
+            Self::delete_chunked(key);
+            return Ok(());
         }
-        for part in old {
-            Self::delete_one(&part);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let old = Self::get_one(key).and_then(|h| Self::parts_of(key, &h)).unwrap_or_default();
+            let chars: Vec<char> = value.chars().collect();
+            if chars.len() <= CHUNK_CHARS {
+                Self::set_one(key, value)?;
+            } else {
+                let generation = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) & 0xffff_ffff);
+                let parts: Vec<String> = chars.chunks(CHUNK_CHARS).map(|c| c.iter().collect()).collect();
+                for (i, part) in parts.iter().enumerate() {
+                    Self::set_one(&format!("{key}#{generation}.{i}"), part)?;
+                }
+                Self::set_one(key, &format!("{CHUNKED_PREFIX}{generation}:{}", parts.len()))?;
+            }
+            for part in old {
+                Self::delete_one(&part);
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     pub fn delete(&self, key: &str) {
         let _held = SECRETS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(parts) = Self::get_one(key).and_then(|h| Self::parts_of(key, &h)) {
-            for part in parts {
-                Self::delete_one(&part);
+        #[cfg(target_os = "macos")]
+        {
+            let mut guard = MAC_VAULT.lock().unwrap_or_else(|e| e.into_inner());
+            let vault = Self::mac_ensure_loaded(&mut guard);
+            let existed = vault.values.remove(key).is_some();
+            vault.missing.insert(key.to_string());
+            if existed {
+                let _ = Self::mac_save(&vault.values);
             }
+            Self::delete_chunked(key);
+            return;
         }
-        Self::delete_one(key);
+        #[cfg(not(target_os = "macos"))]
+        {
+            Self::delete_chunked(key);
+        }
     }
 
     pub fn get_json<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
