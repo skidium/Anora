@@ -727,8 +727,9 @@ impl Anora {
                     |a, v, cx| {
                         a.update_settings(cx, |s| s.content.catalogue = v);
                         a.pages.retain(|k, _| k != "Home" && !k.starts_with("Search {"));
-                        if matches!(a.route, Route::Home | Route::Search { .. }) {
-                            a.load_route(a.route.clone(), cx);
+                        let current = a.route().clone();
+                        if matches!(current, Route::Home | Route::Search { .. }) {
+                            a.load_route(current, cx);
                         }
                     },
                     cx,
