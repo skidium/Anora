@@ -1472,7 +1472,13 @@ impl Anora {
         let finish = move |this: &mut Self, page: anyhow::Result<Page>, _: &mut Context<Self>| {
             this.pages.insert(key, page.unwrap_or_else(|e| Page::Failed(format!("{e:#}"))));
         };
+        let spotify_catalogue = self.settings.content.catalogue == state::CatalogueSource::Spotify && auth::spotify_web::signed_in();
         match route {
+            Route::Home if spotify_catalogue => self.bg(
+                cx,
+                || providers::spotify::home(&|op, vars| auth::spotify_web::gql(op, vars)).map(Page::Home),
+                finish,
+            ),
             Route::Home => self.bg(cx, move || yt.home().map(|home| Page::Home(crate::showcase::home(&yt, home))), finish),
             Route::New => self.bg(cx, move || library::new_music(&yt, &db, || yt.new_releases()).map(Page::Browse), finish),
             Route::Search { query } if query.is_empty() => self.bg(cx, move || yt.moods_and_genres().map(Page::Categories), finish),
@@ -1505,6 +1511,14 @@ impl Anora {
                         finish,
                     )
                 }
+                scope if spotify_catalogue => {
+                    let filter = scope.filter();
+                    self.bg(
+                        cx,
+                        move || providers::spotify::search(&|op, vars| auth::spotify_web::gql(op, vars), &query, filter).map(Page::Search),
+                        finish,
+                    )
+                }
                 scope => {
                     let filter = scope.filter();
                     self.bg(cx, move || yt.search(&query, filter).map(Page::Search), finish)
@@ -1520,6 +1534,16 @@ impl Anora {
             Route::Album { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::album(&id).map(Page::Album), finish),
             Route::Artist { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::artist(&id).map(Page::Artist), finish),
             Route::Playlist { id } if id.starts_with(navidrome::PREFIX) => self.bg(cx, move || navidrome::playlist(&id).map(Page::Playlist), finish),
+            Route::Album { id } if id.starts_with(providers::spotify::PREFIX) => self.bg(
+                cx,
+                move || providers::spotify::album(&|op, vars| auth::spotify_web::gql(op, vars), &id).map(Page::Album),
+                finish,
+            ),
+            Route::Artist { id } if id.starts_with(providers::spotify::PREFIX) => self.bg(
+                cx,
+                move || providers::spotify::artist(&|op, vars| auth::spotify_web::gql(op, vars), &id).map(Page::Artist),
+                finish,
+            ),
             Route::Album { id } => self.bg(cx, move || yt.album(&id).map(Page::Album), finish),
             Route::Artist { id } => self.bg(cx, move || yt.artist(&id).map(Page::Artist), finish),
             Route::Playlist { id } => self.bg(cx, move || yt.playlist(&id).map(Page::Playlist), finish),

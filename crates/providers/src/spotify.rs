@@ -7,14 +7,16 @@
 //! to YouTube Music to play, as `SpotifyImporter.matchTrack` does.
 
 use anyhow::{Context, Result};
-use model::{AlbumRef, ArtistRef, MusicItem, Track, Unavailable};
-use serde_json::Value;
+use model::{AlbumPage, AlbumRef, ArtistPage, ArtistRef, HeaderInfo, HomePage, ItemKind, MusicItem, SearchResults, Shelf, ShelfLayout, Track, Unavailable};
+use serde_json::{Value, json};
 
 use crate::http;
 use crate::matcher::{self, Candidate};
 use crate::youtube::{SearchFilter, YouTube};
 
 const API: &str = "https://api.spotify.com/v1";
+/// Prefix for Spotify album/artist/track IDs in routes and playback.
+pub const PREFIX: &str = "spotify:";
 /// Liked Songs has no playlist id; this stands in for it in routes.
 pub const LIKED_SONGS_ID: &str = "liked";
 
@@ -424,6 +426,470 @@ impl Library for WebLibrary {
     }
 }
 
+// ---- Home, Search, Album & Artist catalogue via the web player's GraphQL ----------------
+
+fn best_image(data: &Value) -> Option<String> {
+    let candidates = [
+        ptr(data, "/coverArt/sources"),
+        ptr(data, "/visuals/avatarImage/sources"),
+        ptr(data, "/images/items/0/sources"),
+        ptr(data, "/avatar/sources"),
+        ptr(data, "/image/sources"),
+        ptr(data, "/albumOfTrack/coverArt/sources"),
+    ];
+    for c in candidates {
+        if let Some(u) = largest(c) {
+            return Some(u);
+        }
+    }
+    None
+}
+
+fn artist_refs(data: &Value) -> Vec<ArtistRef> {
+    let mut out: Vec<ArtistRef> = ptr(data, "/artists/items")
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|a| {
+                    let name = ptr(a, "/profile/name").as_str().filter(|s| !s.trim().is_empty())?;
+                    let id = a["uri"].as_str().and_then(|u| u.strip_prefix("spotify:artist:")).map(|s| format!("{PREFIX}{s}"));
+                    Some(ArtistRef { name: name.to_string(), id })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if out.is_empty() {
+        if let Some(name) = ptr(data, "/firstArtist/items/0/profile/name").as_str().filter(|s| !s.trim().is_empty()) {
+            let id = ptr(data, "/firstArtist/items/0/uri")
+                .as_str()
+                .and_then(|u| u.strip_prefix("spotify:artist:"))
+                .map(|s| format!("{PREFIX}{s}"));
+            out.push(ArtistRef { name: name.to_string(), id });
+        }
+    }
+    out
+}
+
+fn is_long_form_uri(uri: &str) -> bool {
+    uri.starts_with("spotify:show:") || uri.starts_with("spotify:episode:") || uri.starts_with("spotify:audiobook:") || uri.starts_with("spotify:chapter:")
+}
+
+fn item_from_card(data: &Value, uri: &str) -> Option<MusicItem> {
+    if is_long_form_uri(uri) {
+        return None;
+    }
+    let id = uri.rsplit(':').next().unwrap_or(uri);
+    let title = data["name"]
+        .as_str()
+        .or_else(|| ptr(data, "/profile/name").as_str())
+        .or_else(|| data["displayName"].as_str())?
+        .trim();
+    if title.is_empty() {
+        return None;
+    }
+    let thumbnail = best_image(data);
+    if uri.starts_with("spotify:playlist:") {
+        let owner = ptr(data, "/ownerV2/data/name").as_str().or_else(|| data["description"].as_str()).unwrap_or("");
+        Some(MusicItem {
+            kind: ItemKind::SpotifyPlaylist,
+            id: id.to_string(),
+            title: title.to_string(),
+            subtitle: if owner.is_empty() { "Playlist".into() } else { format!("Playlist • {owner}") },
+            artists: Vec::new(),
+            album: None,
+            thumbnail,
+            wide: false,
+            duration_sec: None,
+            explicit: false,
+        })
+    } else if uri.starts_with("spotify:album:") {
+        let artists = artist_refs(data);
+        let subtitle = if artists.is_empty() { "Album".into() } else { format!("Album • {}", model::join_artists(&artists)) };
+        Some(MusicItem {
+            kind: ItemKind::Album,
+            id: format!("{PREFIX}{id}"),
+            title: title.to_string(),
+            subtitle,
+            artists,
+            album: None,
+            thumbnail,
+            wide: false,
+            duration_sec: None,
+            explicit: false,
+        })
+    } else if uri.starts_with("spotify:artist:") {
+        Some(MusicItem {
+            kind: ItemKind::Artist,
+            id: format!("{PREFIX}{id}"),
+            title: title.to_string(),
+            subtitle: "Artist".into(),
+            artists: Vec::new(),
+            album: None,
+            thumbnail,
+            wide: false,
+            duration_sec: None,
+            explicit: false,
+        })
+    } else if uri.starts_with("spotify:track:") {
+        let artists = artist_refs(data);
+        let album = ptr(data, "/albumOfTrack/name").as_str().map(|name| {
+            let alb_id = ptr(data, "/albumOfTrack/uri").as_str().and_then(|u| u.strip_prefix("spotify:album:")).map(|s| format!("{PREFIX}{s}"));
+            AlbumRef { name: name.to_string(), id: alb_id }
+        });
+        let ms = ptr(data, "/trackDuration/totalMilliseconds").as_u64().or_else(|| ptr(data, "/duration/totalMilliseconds").as_u64());
+        let explicit = ptr(data, "/contentRating/label").as_str() == Some("EXPLICIT");
+        let subtitle = model::join_artists(&artists);
+        Some(MusicItem {
+            kind: ItemKind::Song,
+            id: format!("{PREFIX}{id}"),
+            title: title.to_string(),
+            subtitle,
+            artists,
+            album,
+            thumbnail,
+            wide: false,
+            duration_sec: ms.map(|m| (m / 1000) as u32),
+            explicit,
+        })
+    } else {
+        None
+    }
+}
+
+/// Parses Spotify's `home` GraphQL answer into Anora's [`HomePage`].
+pub fn parse_home(root: &Value) -> HomePage {
+    let home = ptr(root, "/data/home");
+    let greeting = ptr(home, "/greeting/transformedLabel")
+        .as_str()
+        .or_else(|| ptr(home, "/greeting/text").as_str())
+        .unwrap_or("Spotify")
+        .trim();
+    let sections = ptr(home, "/sectionContainer/sections/items").as_array().cloned().unwrap_or_default();
+    let mut shelves = Vec::new();
+    for section in sections {
+        let data = &section["data"];
+        let title = ptr(data, "/title/transformedLabel")
+            .as_str()
+            .or_else(|| ptr(data, "/title/text").as_str())
+            .unwrap_or("")
+            .trim();
+        let strapline = ptr(data, "/subtitle/transformedLabel")
+            .as_str()
+            .or_else(|| ptr(data, "/subtitle/text").as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from);
+        let items: Vec<MusicItem> = ptr(&section, "/sectionItems/items")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let content = &entry["content"];
+                let card = &content["data"];
+                let uri = card["uri"].as_str().or_else(|| content["uri"].as_str()).or_else(|| entry["uri"].as_str())?;
+                item_from_card(card, uri)
+            })
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        let all_artists = items.iter().all(|i| i.kind == ItemKind::Artist);
+        let all_songs = items.iter().all(|i| i.kind == ItemKind::Song);
+        let layout = if all_songs {
+            ShelfLayout::Tracks
+        } else if all_artists {
+            ShelfLayout::Circle
+        } else {
+            ShelfLayout::Square
+        };
+        let shelf_title = if title.is_empty() {
+            if shelves.is_empty() { greeting.to_string() } else { "Quick picks".into() }
+        } else {
+            title.to_string()
+        };
+        shelves.push(Shelf { title: shelf_title, strapline, layout, items, see_all: None });
+    }
+    HomePage { shelves }
+}
+
+/// Fetches Spotify's personalized home feed via the web player's `home` query.
+pub fn home(query: &dyn Fn(&str, Value) -> Result<Value>) -> Result<HomePage> {
+    let vars = json!({
+        "timeZone": "UTC",
+        "sp_t": "",
+        "facet": "",
+        "sectionItemsLimit": 10,
+        "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+        "includeEpisodeContentRatingsV2": false,
+        "includeHomeChapterVideoCards": false,
+    });
+    let root = query("home", vars)?;
+    Ok(parse_home(&root))
+}
+
+fn search_entries(section: &Value, key: &str) -> Vec<Value> {
+    let sec = &section[key];
+    let mut out = sec["items"].as_array().cloned().unwrap_or_default();
+    if let Some(v2) = sec["itemsV2"].as_array() {
+        out.extend(v2.iter().cloned());
+    }
+    out
+}
+
+fn unwrap_search_entity(entry: &Value) -> Option<(&Value, &str)> {
+    let item = entry.get("item").unwrap_or(entry);
+    let data = item.get("data").filter(|v| v.is_object()).unwrap_or(item);
+    let uri = data["uri"].as_str().or_else(|| item["uri"].as_str()).or_else(|| entry["uri"].as_str())?;
+    Some((data, uri))
+}
+
+/// Parses a `searchV2` section (from either per-tab search ops or `searchDesktop`).
+pub fn parse_search_section(section: &Value, out: &mut SearchResults, filter: Option<SearchFilter>) {
+    let want_songs = matches!(filter, None | Some(SearchFilter::Songs));
+    let want_albums = matches!(filter, None | Some(SearchFilter::Albums));
+    let want_artists = matches!(filter, None | Some(SearchFilter::Artists));
+    let want_playlists = matches!(filter, None | Some(SearchFilter::CommunityPlaylists | SearchFilter::FeaturedPlaylists));
+
+    let top_raw = search_entries(section, "topResultsV2");
+    let push_matching = |entry: &Value, dest: &mut Vec<MusicItem>, kind: ItemKind| {
+        if let Some((data, uri)) = unwrap_search_entity(entry) {
+            if let Some(item) = item_from_card(data, uri) {
+                if item.kind == kind && !dest.iter().any(|x| x.id == item.id) {
+                    dest.push(item);
+                }
+            }
+        }
+    };
+
+    if want_songs {
+        for e in search_entries(section, "tracksV2").iter().chain(top_raw.iter()) {
+            push_matching(e, &mut out.songs, ItemKind::Song);
+        }
+    }
+    if want_albums {
+        for e in search_entries(section, "albumsV2").iter().chain(top_raw.iter()) {
+            push_matching(e, &mut out.albums, ItemKind::Album);
+        }
+    }
+    if want_artists {
+        for e in search_entries(section, "artists").iter().chain(top_raw.iter()) {
+            push_matching(e, &mut out.artists, ItemKind::Artist);
+        }
+    }
+    if want_playlists {
+        for e in search_entries(section, "playlists").iter().chain(top_raw.iter()) {
+            push_matching(e, &mut out.playlists, ItemKind::SpotifyPlaylist);
+        }
+    }
+    if out.top.is_empty() && filter.is_none() {
+        for e in &top_raw {
+            if let Some((data, uri)) = unwrap_search_entity(e) {
+                if let Some(item) = item_from_card(data, uri) {
+                    if !out.top.iter().any(|x| x.id == item.id && x.kind == item.kind) {
+                        out.top.push(item);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Searches Spotify's catalogue through the web player's GraphQL operations.
+/// Tracks keep `spotify:<id>` IDs and are matched to YouTube Music when played.
+pub fn search(query: &dyn Fn(&str, Value) -> Result<Value>, term: &str, filter: Option<SearchFilter>) -> Result<SearchResults> {
+    let mut results = SearchResults::default();
+    if term.trim().is_empty() {
+        return Ok(results);
+    }
+    let ops: &[&str] = match filter {
+        Some(SearchFilter::Songs) => &["searchTracks"],
+        Some(SearchFilter::Albums) => &["searchAlbums"],
+        Some(SearchFilter::Artists) => &["searchArtists"],
+        Some(SearchFilter::CommunityPlaylists | SearchFilter::FeaturedPlaylists) => &["searchPlaylists"],
+        Some(SearchFilter::Videos) => return Ok(results),
+        None => &["searchTracks", "searchAlbums", "searchArtists", "searchPlaylists"],
+    };
+    let limit = if filter.is_none() { 10 } else { 25 };
+    let vars = json!({
+        "searchTerm": term,
+        "offset": 0,
+        "limit": limit,
+        "numberOfTopResults": 5,
+        "includeAudiobooks": false,
+        "includeAuthors": false,
+        "includePreReleases": false,
+        "includeAlbumPreReleases": false,
+        "includeEpisodeContentRatingsV2": false,
+    });
+
+    let mut answered = false;
+    let mut last_err = None;
+    for op in ops {
+        match query(op, vars.clone()) {
+            Ok(root) => {
+                let section = root.pointer("/data/searchV2").or_else(|| root.get("data")).unwrap_or(&root);
+                parse_search_section(section, &mut results, filter);
+                answered = true;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if !answered || results.is_empty() {
+        let fallback_vars = json!({
+            "searchTerm": term,
+            "term": term,
+            "offset": 0,
+            "limit": limit,
+            "numberOfTopResults": 5,
+            "includeAudiobooks": false,
+            "includeArtistHasConcertsField": false,
+            "includePreReleases": false,
+            "includeAlbumPreReleases": false,
+            "includeAuthors": false,
+            "includeEpisodeContentRatingsV2": false,
+        });
+        match query("searchDesktop", fallback_vars) {
+            Ok(root) => {
+                let section = root.pointer("/data/searchV2").or_else(|| root.get("data")).unwrap_or(&root);
+                parse_search_section(section, &mut results, filter);
+                answered = true;
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+
+    if !answered {
+        if let Some(e) = last_err {
+            return Err(e);
+        }
+    }
+    Ok(results)
+}
+
+/// Fetches a Spotify album page via `getAlbum` (`id` may include [`PREFIX`]).
+pub fn album(query: &dyn Fn(&str, Value) -> Result<Value>, id: &str) -> Result<AlbumPage> {
+    let bare = id.strip_prefix(PREFIX).unwrap_or(id);
+    let root = query(
+        "getAlbum",
+        json!({ "uri": format!("spotify:album:{bare}"), "locale": "", "offset": 0, "limit": 200 }),
+    )?;
+    let alb = ptr(&root, "/data/albumUnion");
+    if !alb.is_object() {
+        anyhow::bail!("Spotify album response was empty");
+    }
+    let title = alb["name"].as_str().unwrap_or("Album").to_string();
+    let artists = artist_refs(alb);
+    let thumbnail = best_image(alb);
+    let year = ptr(alb, "/date/isoString").as_str().and_then(|s| s.get(..4)).map(String::from);
+    let tracks: Vec<Track> = ptr(alb, "/tracksV2/items")
+        .as_array()
+        .or_else(|| ptr(alb, "/tracks/items").as_array())
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            let t = e.get("track").unwrap_or(e);
+            let uri = t["uri"].as_str()?;
+            let mut st = web_track(t, Some(uri))?;
+            if st.artists.is_empty() && !artists.is_empty() {
+                st.artists = artists.iter().map(|a| a.name.clone()).collect();
+            }
+            if st.album.is_none() {
+                st.album = Some(title.clone());
+            }
+            if st.image.is_none() {
+                st.image = thumbnail.clone();
+            }
+            let mut tr = st.as_pending_track();
+            tr.unavailable = None;
+            tr.index = Some((idx + 1) as u32);
+            Some(tr)
+        })
+        .collect();
+    let subtitle = model::join_artists(&artists);
+    let meta = match year {
+        Some(y) => format!("{y} • {} songs", tracks.len()),
+        None => format!("{} songs", tracks.len()),
+    };
+    Ok(AlbumPage {
+        id: format!("{PREFIX}{bare}"),
+        header: HeaderInfo {
+            title,
+            subtitle,
+            meta,
+            description: None,
+            thumbnail,
+            artists,
+            explicit: false,
+            library: None,
+        },
+        tracks,
+        playlist_id: None,
+        more: Vec::new(),
+    })
+}
+
+/// Fetches a Spotify artist page via `queryArtistOverview` (`id` may include [`PREFIX`]).
+pub fn artist(query: &dyn Fn(&str, Value) -> Result<Value>, id: &str) -> Result<ArtistPage> {
+    let bare = id.strip_prefix(PREFIX).unwrap_or(id);
+    let root = query(
+        "queryArtistOverview",
+        json!({ "uri": format!("spotify:artist:{bare}"), "locale": "", "includePrerelease": false }),
+    )?;
+    let a = ptr(&root, "/data/artistUnion");
+    if !a.is_object() {
+        anyhow::bail!("Spotify artist response was empty");
+    }
+    let name = ptr(a, "/profile/name").as_str().unwrap_or("Artist").to_string();
+    let description = ptr(a, "/profile/biography/text").as_str().filter(|s| !s.trim().is_empty()).map(String::from);
+    let hero_image = largest(ptr(a, "/visuals/headerImage/sources")).or_else(|| best_image(a));
+    let audience = ptr(a, "/stats/monthlyListeners").as_u64().map(|n| format!("{n} monthly listeners"));
+    let top_songs: Vec<Track> = ptr(a, "/discography/topTracks/items")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| {
+            let t = e.get("track").unwrap_or(e);
+            let uri = t["uri"].as_str()?;
+            let mut st = web_track(t, Some(uri))?;
+            if st.artists.is_empty() {
+                st.artists = vec![name.clone()];
+            }
+            let mut tr = st.as_pending_track();
+            tr.unavailable = None;
+            Some(tr)
+        })
+        .collect();
+
+    let mut shelves = Vec::new();
+    for (label, path) in [("Albums", "/discography/albums/items"), ("Singles & EPs", "/discography/singles/items")] {
+        let items: Vec<MusicItem> = ptr(a, path)
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                let rel = ptr(e, "/releases/items/0");
+                let uri = rel["uri"].as_str()?;
+                item_from_card(rel, uri)
+            })
+            .collect();
+        if !items.is_empty() {
+            shelves.push(Shelf { title: label.into(), strapline: None, layout: ShelfLayout::Square, items, see_all: None });
+        }
+    }
+
+    Ok(ArtistPage {
+        id: format!("{PREFIX}{bare}"),
+        name,
+        description,
+        hero_image,
+        audience,
+        top_songs,
+        top_songs_see_all: None,
+        shelves,
+    })
+}
+
 /// A Spotify row's YouTube Music counterpart: the same song by the same
 /// artist, never a cover or a namesake. The Songs search for "title artist"
 /// is tried first, then one that adds every artist and the album; a song
@@ -637,5 +1103,102 @@ mod web_tests {
         assert_eq!(t.image.as_deref(), Some("mid"));
         let liked = json!({"data": {"me": {"library": {"tracks": {"totalCount": 1, "items": [{"track": {"_uri": "spotify:track:t1", "data": data}}]}}}}});
         assert_eq!(parse_liked_page(&liked).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn parses_home_feed_and_skips_shows() {
+        let root = json!({
+            "data": {
+                "home": {
+                    "greeting": { "transformedLabel": "Good evening" },
+                    "sectionContainer": {
+                        "sections": {
+                            "items": [
+                                {
+                                    "data": { "title": { "transformedLabel": "" } },
+                                    "sectionItems": {
+                                        "items": [
+                                            { "content": { "data": {
+                                                "uri": "spotify:playlist:mix1",
+                                                "name": "Daily Mix 1",
+                                                "ownerV2": { "data": { "name": "Spotify" } },
+                                                "images": { "items": [{ "sources": [{ "url": "https://img/mix1", "width": 300 }] }] }
+                                            }}},
+                                            { "content": { "data": {
+                                                "uri": "spotify:show:pod1",
+                                                "name": "Some Podcast"
+                                            }}}
+                                        ]
+                                    }
+                                },
+                                {
+                                    "data": { "title": { "transformedLabel": "Made For You" } },
+                                    "sectionItems": {
+                                        "items": [
+                                            { "content": { "data": {
+                                                "uri": "spotify:album:alb1",
+                                                "name": "Blonde",
+                                                "artists": { "items": [{ "profile": { "name": "Frank Ocean" }, "uri": "spotify:artist:frank" }] },
+                                                "coverArt": { "sources": [{ "url": "https://img/alb1", "width": 640 }] }
+                                            }}}
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let page = parse_home(&root);
+        assert_eq!(page.shelves.len(), 2);
+        assert_eq!(page.shelves[0].title, "Good evening");
+        assert_eq!(page.shelves[0].items.len(), 1);
+        assert_eq!(page.shelves[0].items[0].kind, ItemKind::SpotifyPlaylist);
+        assert_eq!(page.shelves[0].items[0].id, "mix1");
+        assert_eq!(page.shelves[1].title, "Made For You");
+        assert_eq!(page.shelves[1].items[0].kind, ItemKind::Album);
+        assert_eq!(page.shelves[1].items[0].id, "spotify:alb1");
+    }
+
+    #[test]
+    fn parses_search_v2_sections() {
+        let section = json!({
+            "tracksV2": { "items": [{ "item": { "data": {
+                "uri": "spotify:track:t42",
+                "name": "Nights",
+                "artists": { "items": [{ "profile": { "name": "Frank Ocean" } }] },
+                "albumOfTrack": { "name": "Blonde", "coverArt": { "sources": [{ "url": "https://img/c", "width": 300 }] } },
+                "duration": { "totalMilliseconds": 307000 },
+                "contentRating": { "label": "EXPLICIT" }
+            }}}]},
+            "albumsV2": { "items": [{ "data": {
+                "uri": "spotify:album:alb1",
+                "name": "Blonde",
+                "artists": { "items": [{ "profile": { "name": "Frank Ocean" } }] }
+            }}]},
+            "artists": { "items": [{ "data": {
+                "uri": "spotify:artist:frank",
+                "profile": { "name": "Frank Ocean" }
+            }}]},
+            "playlists": { "items": [{ "data": {
+                "uri": "spotify:playlist:pl1",
+                "name": "Late Night",
+                "ownerV2": { "data": { "name": "Spotify" } }
+            }}]}
+        });
+        let mut results = SearchResults::default();
+        parse_search_section(&section, &mut results, None);
+        assert_eq!(results.songs.len(), 1);
+        assert_eq!(results.songs[0].id, "spotify:t42");
+        assert_eq!(results.songs[0].duration_sec, Some(307));
+        assert!(results.songs[0].explicit);
+        assert_eq!(results.albums.len(), 1);
+        assert_eq!(results.albums[0].id, "spotify:alb1");
+        assert_eq!(results.artists.len(), 1);
+        assert_eq!(results.artists[0].id, "spotify:frank");
+        assert_eq!(results.playlists.len(), 1);
+        assert_eq!(results.playlists[0].kind, ItemKind::SpotifyPlaylist);
+        assert_eq!(results.playlists[0].id, "pl1");
     }
 }

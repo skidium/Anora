@@ -48,14 +48,22 @@ struct WebPlayer {
     hashes: HashMap<&'static str, String>,
 }
 
-/// The last hashes known to work (the extension's `KNOWN_HASHES`).
-const KNOWN_HASHES: [(&str, &str); 6] = [
+/// The last hashes known to work (the extension's `KNOWN_HASHES` plus Home,
+/// Search, and Album catalogue queries).
+const KNOWN_HASHES: [(&str, &str); 13] = [
     ("libraryV3", "390c78e5b951029bad359785e69b07b536a509c581cbcd0aded5e5067f187455"),
     ("searchSuggestions", "384b40abf8539c17d0627bc004f87b92b98bead65ff7173f68895633c66b1c06"),
     ("queryArtistOverview", "eafb1620d783ece118e72fbfede2b0064483e029d3c1aafafa1c2de0e25a89e7"),
     ("fetchPlaylist", "21ea11a6ac75a5f3e01fd365d29c18e0a4a8b7dc09f89bbb5d73910190c6acaf"),
     ("fetchLibraryTracks", "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240"),
     ("profileAttributes", "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0"),
+    ("home", "5fb7da7a03ee2776c0670856609cb85a189a3cecc36cc160b91cde79063b9cf1"),
+    ("searchDesktop", "eef7cc54888d91bdd6802623477873caa3948ae173a0c34fd86827b267e94c03"),
+    ("searchTracks", "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"),
+    ("searchAlbums", "202cb3305e31e5a0767ba7925f28bd728cf8f8b0217e6da43909056071cd70e9"),
+    ("searchArtists", "7bf95d754fdbe32c8b161fbbe54d1ae50974900df4dce4c8f1afcbcad153224d"),
+    ("searchPlaylists", "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"),
+    ("getAlbum", "0b6ce3511e1b02e4a40fa95440f992acbe85080eb308af9194322d708fc1914f"),
 ];
 const PATHFINDER: &str = "https://api-partner.spotify.com/pathfinder/v2/query";
 const CLIENT_TOKEN: &str = "https://clienttoken.spotify.com/v1/clienttoken";

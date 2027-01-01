@@ -489,13 +489,42 @@ pub struct ContentSettings {
     pub share_listening_history: bool,
     /// Where an artist page's photograph and colours come from.
     pub artist_art: ArtistArtSource,
+    /// Where Home and Search come from (playback always uses YouTube Music).
+    pub catalogue: CatalogueSource,
     /// Albums with several discs show each under its own heading.
     pub album_discs: bool,
 }
 
 impl Default for ContentSettings {
     fn default() -> Self {
-        Self { language: "en".into(), region: "US".into(), hide_explicit: false, share_listening_history: true, artist_art: ArtistArtSource::default(), album_discs: true }
+        Self {
+            language: "en".into(),
+            region: "US".into(),
+            hide_explicit: false,
+            share_listening_history: true,
+            artist_art: ArtistArtSource::default(),
+            catalogue: CatalogueSource::default(),
+            album_discs: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CatalogueSource {
+    #[default]
+    YouTubeMusic,
+    Spotify,
+}
+
+impl CatalogueSource {
+    pub const ALL: [CatalogueSource; 2] = [Self::YouTubeMusic, Self::Spotify];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::YouTubeMusic => "YouTube Music",
+            Self::Spotify => "Spotify",
+        }
     }
 }
 

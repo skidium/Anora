@@ -713,6 +713,30 @@ impl Anora {
             ),
             row(
                 self,
+                "Catalogue",
+                match c.catalogue {
+                    state::CatalogueSource::Spotify if auth::spotify_web::signed_in() => "Home and Search come from Spotify; tracks match to YouTube Music when played.",
+                    state::CatalogueSource::Spotify => "Sign in to Spotify in Account to use its Home and Search (falling back to YouTube Music for now).",
+                    state::CatalogueSource::YouTubeMusic => "Home and Search come from YouTube Music.",
+                },
+                segmented(
+                    "catalogue-source",
+                    state::CatalogueSource::ALL.iter().map(|s| (*s, s.label().into())).collect(),
+                    &c.catalogue,
+                    self,
+                    |a, v, cx| {
+                        a.update_settings(cx, |s| s.content.catalogue = v);
+                        a.pages.retain(|k, _| k != "Home" && !k.starts_with("Search {"));
+                        if matches!(a.route, Route::Home | Route::Search { .. }) {
+                            a.load_route(a.route.clone(), cx);
+                        }
+                    },
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            row(
+                self,
                 "Artist pages",
                 match c.artist_art {
                     state::ArtistArtSource::Spotify => "Photograph and colours from Spotify (needs you signed in to Spotify; otherwise YouTube Music's)",
