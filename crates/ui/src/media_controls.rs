@@ -1,19 +1,26 @@
 //! Playback from outside the window: Windows' media controls (the keyboard's
 //! media keys, the media card by the volume flyout and on the lock screen)
-//! and the ⏮ ⏯ ⏭ buttons under the taskbar preview.
+//! and the ⏮ ⏯ ⏭ buttons under the taskbar preview; on a Mac, Now Playing
+//! (Control Center, the media keys and notch apps), which also seeks and
+//! shows the upcoming songs.
 //!
 //! Presses from either land in a queue that the playback tick drains
 //! (`take_commands`); the tick also hands over what's playing (`update`).
 
 use std::sync::Mutex;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum MediaCommand {
     PlayPause,
     Play,
     Pause,
     Next,
     Previous,
+    /// To this many seconds into the song.
+    Seek(f64),
+    /// The upcoming song with this entry id.
+    PlayItem(String),
 }
 
 static PENDING: Mutex<Vec<MediaCommand>> = Mutex::new(Vec::new());
@@ -39,9 +46,34 @@ pub struct MediaInfo {
     pub cover: Option<String>,
     pub playing: bool,
     pub has_track: bool,
+    /// Tells the same song played twice apart.
+    pub id: String,
+    /// Whole seconds: the engine refines the length a little as it loads.
+    pub duration_sec: u32,
+}
+
+/// Where the song is, and how fast it moves.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct Playhead {
+    pub position_sec: f64,
+    pub speed: f64,
+}
+
+/// An upcoming song.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub struct UpcomingSong {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub cover: Option<String>,
+    pub duration_sec: u32,
 }
 
 pub struct MediaControls {
+    #[cfg(not(target_os = "macos"))]
     last: Option<MediaInfo>,
     #[cfg(windows)]
     inner: Option<win::Controls>,
@@ -60,7 +92,7 @@ impl MediaControls {
         {
             let _ = window;
             let inner = mac::Controls::install();
-            Self { last: None, inner }
+            Self { inner }
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
@@ -69,7 +101,17 @@ impl MediaControls {
         }
     }
 
+    /// Shows where the song is and what comes after it, where the system has
+    /// a place for them; does nothing while the song just plays on.
+    #[cfg(target_os = "macos")]
+    pub fn update_playhead(&mut self, info: &MediaInfo, head: Playhead, upcoming: &[state::queue::QueueEntry]) {
+        if let Some(inner) = &mut self.inner {
+            inner.update(info, head, upcoming);
+        }
+    }
+
     /// Shows `info`; does nothing when it hasn't changed.
+    #[cfg(not(target_os = "macos"))]
     pub fn update(&mut self, info: MediaInfo) {
         if self.last.as_ref() == Some(&info) {
             return;
@@ -78,82 +120,139 @@ impl MediaControls {
         if let Some(inner) = &self.inner {
             inner.update(self.last.as_ref(), &info);
         }
-        #[cfg(target_os = "macos")]
-        if let Some(inner) = &mut self.inner {
-            inner.update(self.last.as_ref(), &info);
-        }
         self.last = Some(info);
     }
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{MediaCommand, MediaInfo, push};
-    use souvlaki::{MediaControlEvent, MediaControls as SysControls, MediaMetadata, MediaPlayback, PlatformConfig};
+    use super::{MediaInfo, Playhead, UpcomingSong, push};
+    use state::queue::QueueEntry;
+    use std::ffi::{CStr, c_char, c_int};
+    use std::time::Instant;
+
+    /// As many as a notch app asks for, and a few to spare.
+    const UPCOMING: usize = 30;
+    /// A position this far from where the system thinks it is gets told.
+    const DRIFT_SEC: f64 = 1.0;
+
+    unsafe extern "C" {
+        fn anora_now_playing_install(command: extern "C" fn(c_int, f64, *const c_char));
+        fn anora_now_playing_update(json: *const u8, length: usize);
+    }
+
+    extern "C" fn on_command(command: c_int, value: f64, item: *const c_char) {
+        let item = (!item.is_null()).then(|| unsafe { CStr::from_ptr(item) }.to_string_lossy().into_owned());
+        if let Some(c) = super::mac_command(command, value, item) {
+            push(c);
+        }
+    }
+
+    /// What the system was last told.
+    struct Told {
+        info: MediaInfo,
+        head: Playhead,
+        at: Instant,
+        upcoming: Vec<UpcomingSong>,
+    }
 
     pub struct Controls {
-        controls: SysControls,
+        told: Option<Told>,
     }
 
     impl Controls {
         pub fn install() -> Option<Self> {
-            let config = PlatformConfig {
-                dbus_name: "app.anora.desktop",
-                display_name: "Anora",
-                hwnd: None,
-            };
-            let mut controls = match SysControls::new(config) {
-                Ok(c) => c,
-                Err(e) => {
-                    log::warn!("macOS media controls unavailable: {e:?}");
-                    return None;
-                }
-            };
-            if let Err(e) = controls.attach(|event| {
-                let cmd = match event {
-                    MediaControlEvent::Toggle => MediaCommand::PlayPause,
-                    MediaControlEvent::Play => MediaCommand::Play,
-                    MediaControlEvent::Pause => MediaCommand::Pause,
-                    MediaControlEvent::Next => MediaCommand::Next,
-                    MediaControlEvent::Previous => MediaCommand::Previous,
-                    _ => return,
-                };
-                push(cmd);
-            }) {
-                log::warn!("macOS media controls attach failed: {e:?}");
-                return None;
-            }
-            Some(Self { controls })
+            unsafe { anora_now_playing_install(on_command) };
+            Some(Self { told: None })
         }
 
-        pub fn update(&mut self, prev: Option<&MediaInfo>, info: &MediaInfo) {
-            if !info.has_track {
-                let _ = self.controls.set_playback(MediaPlayback::Stopped);
-                return;
+        pub fn update(&mut self, info: &MediaInfo, head: Playhead, upcoming: &[QueueEntry]) {
+            let upcoming = &upcoming[..upcoming.len().min(UPCOMING)];
+            if let Some(t) = &self.told {
+                let moved = if t.info.playing { t.at.elapsed().as_secs_f64() * t.head.speed } else { 0.0 };
+                let in_place = !info.has_track || ((t.head.position_sec + moved - head.position_sec).abs() < DRIFT_SEC && t.head.speed == head.speed);
+                if t.info == *info && in_place && super::same_songs(&t.upcoming, upcoming) {
+                    return;
+                }
             }
-            let meta_changed = prev.is_none_or(|p| {
-                !p.has_track
-                    || p.title != info.title
-                    || p.artist != info.artist
-                    || p.album != info.album
-                    || p.cover != info.cover
-            });
-            if meta_changed {
-                let _ = self.controls.set_metadata(MediaMetadata {
-                    title: Some(&info.title),
-                    artist: Some(&info.artist),
-                    album: info.album.as_deref(),
-                    cover_url: info.cover.as_deref(),
-                    duration: None,
-                });
-            }
-            let playback = if info.playing {
-                MediaPlayback::Playing { progress: None }
-            } else {
-                MediaPlayback::Paused { progress: None }
-            };
-            let _ = self.controls.set_playback(playback);
+            let upcoming: Vec<UpcomingSong> = upcoming.iter().map(super::upcoming_song).collect();
+            let json = super::now_playing_json(info, head, &upcoming).to_string();
+            unsafe { anora_now_playing_update(json.as_ptr(), json.len()) };
+            self.told = Some(Told { info: info.clone(), head, at: Instant::now(), upcoming });
         }
+    }
+}
+
+/// The numbers `now_playing_macos.m` sends.
+#[cfg(target_os = "macos")]
+fn mac_command(command: i32, value: f64, item: Option<String>) -> Option<MediaCommand> {
+    Some(match command {
+        0 => MediaCommand::PlayPause,
+        1 => MediaCommand::Play,
+        2 => MediaCommand::Pause,
+        3 => MediaCommand::Next,
+        4 => MediaCommand::Previous,
+        5 if value.is_finite() => MediaCommand::Seek(value.max(0.0)),
+        6 => MediaCommand::PlayItem(item?),
+        _ => return None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn upcoming_song(e: &state::queue::QueueEntry) -> UpcomingSong {
+    UpcomingSong {
+        id: e.entry_id.clone(),
+        title: e.track.title.clone(),
+        artist: e.track.artist_line(),
+        album: e.track.album.as_ref().map(|a| a.name.clone()),
+        cover: e.track.thumbnail.clone(),
+        duration_sec: e.track.duration_sec.unwrap_or(0),
+    }
+}
+
+/// Checked every tick, so it compares without building anything.
+#[cfg(target_os = "macos")]
+fn same_songs(told: &[UpcomingSong], now: &[state::queue::QueueEntry]) -> bool {
+    told.len() == now.len() && told.iter().zip(now).all(|(t, e)| t.id == e.entry_id && t.title == e.track.title && t.cover == e.track.thumbnail)
+}
+
+#[cfg(target_os = "macos")]
+fn now_playing_json(info: &MediaInfo, head: Playhead, upcoming: &[UpcomingSong]) -> serde_json::Value {
+    use serde_json::json;
+    let song = |id: &str, title: &str, artist: &str, album: &Option<String>, cover: &Option<String>, duration: u32| {
+        json!({ "id": id, "title": title, "artist": artist, "album": album.as_deref().unwrap_or(""), "cover": cover.as_deref().unwrap_or(""), "duration": duration })
+    };
+    let mut songs = Vec::new();
+    if info.has_track {
+        songs.push(song(&info.id, &info.title, &info.artist, &info.album, &info.cover, info.duration_sec));
+        songs.extend(upcoming.iter().map(|u| song(&u.id, &u.title, &u.artist, &u.album, &u.cover, u.duration_sec)));
+    }
+    json!({ "songs": songs, "playing": info.playing, "position": head.position_sec, "rate": head.speed })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    #[test]
+    fn commands_carry_their_values() {
+        assert_eq!(mac_command(5, 42.5, None), Some(MediaCommand::Seek(42.5)));
+        assert_eq!(mac_command(5, -3.0, None), Some(MediaCommand::Seek(0.0)));
+        assert_eq!(mac_command(5, f64::NAN, None), None);
+        assert_eq!(mac_command(6, 0.0, Some("a-1".into())), Some(MediaCommand::PlayItem("a-1".into())));
+        assert_eq!(mac_command(6, 0.0, None), None);
+    }
+
+    #[test]
+    fn the_playing_song_comes_first() {
+        let info = MediaInfo { id: "a".into(), title: "One".into(), has_track: true, playing: true, duration_sec: 187, ..Default::default() };
+        let next = UpcomingSong { id: "b".into(), title: "Two".into(), artist: String::new(), album: None, cover: None, duration_sec: 90 };
+        let head = Playhead { position_sec: 12.0, speed: 1.0 };
+        let v = now_playing_json(&info, head, std::slice::from_ref(&next));
+        assert_eq!((v["songs"][0]["id"].as_str(), v["songs"][1]["id"].as_str()), (Some("a"), Some("b")));
+        assert_eq!((v["songs"][0]["duration"].as_u64(), v["position"].as_f64()), (Some(187), Some(12.0)));
+        // Nothing playing shows nothing, whatever is queued.
+        assert_eq!(now_playing_json(&MediaInfo::default(), head, &[next])["songs"].as_array().map(Vec::len), Some(0));
     }
 }
 
