@@ -65,7 +65,8 @@ jobs:
           ANDROID_LINEAGE_BASE64: ${{ secrets.ANDROID_LINEAGE_BASE64 }}
           ANDROID_OLD_KEYSTORE_BASE64: ${{ secrets.ANDROID_OLD_KEYSTORE_BASE64 }}
         run: |
-          v=$(grep -oE 'anoraVersionName"\] = "[^"]+"' android/build.gradle.kts | cut -d'"' -f4)
+          v=$(sed -n 's/.*anoraVersionName"\] = "\([^"]*\)".*/\1/p' android/build.gradle.kts | head -1)
+          test -n "$v"
           apk="Anora-Android-${v}.apk"
           keys="$RUNNER_TEMP/Anora-signing-key"
           mkdir -p "$keys"
