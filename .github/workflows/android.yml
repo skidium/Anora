@@ -46,6 +46,13 @@ jobs:
           echo "ANDROID_NDK_HOME=$SDK/ndk/27.2.12479018" >> "$GITHUB_ENV"
       - name: Build Rust mobile core
         run: sh android/core.sh
+      - name: Unpack Discord Social SDK
+        env:
+          ANDROID_DISCORD_AAR_PASSWORD: ${{ secrets.ANDROID_DISCORD_AAR_PASSWORD }}
+        run: |
+          mkdir -p android/app/libs
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:ANDROID_DISCORD_AAR_PASSWORD \
+            -in .github/discord-android.enc -out android/app/libs/discord_partner_sdk.aar
       - name: Build Android release APK
         run: |
           cd android
