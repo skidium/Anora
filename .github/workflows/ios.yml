@@ -1,0 +1,94 @@
+# Builds Anora for iPhone as an unsigned .ipa (a sideloading app signs it with
+# your own Apple ID) and walks through it in a simulator, keeping screenshots.
+name: iOS
+
+on:
+  push:
+    branches: [ios]
+    paths: ["ios/**", "crates/**", "!crates/ui/**", "Cargo.lock", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ANORA_LASTFM_API_KEY: ${{ secrets.ANORA_LASTFM_API_KEY }}
+  ANORA_LASTFM_SECRET: ${{ secrets.ANORA_LASTFM_SECRET }}
+  DISCORD_KIT_PASSWORD: ${{ secrets.DISCORD_KIT_PASSWORD }}
+  IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+jobs:
+  # One job: GitHub is often short of Macs, and a second one may never start.
+  iphone:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "aarch64-apple-ios,aarch64-apple-ios-sim" }
+      - uses: Swatinem/rust-cache@v2
+        with: { cache-on-failure: true }
+      - run: brew install xcodegen && cd ios && xcodegen
+      - run: sh .github/discord-kit.sh
+      - run: cargo build --release -p mobile --target aarch64-apple-ios
+      - run: >
+          xcodebuild build -project ios/Anora.xcodeproj -scheme Anora -configuration Release
+          -destination generic/platform=iOS -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet
+      - name: Package
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/Anora.app Payload/
+          # Nobody's signature, but it tells the sideloading app about the folder shared with the widgets.
+          kit=Payload/Anora.app/Frameworks/discord_partner_sdk.framework
+          # A real iPhone closes the app as it opens without this, and the simulator can't show it.
+          otool -l Payload/Anora.app/Anora | grep "path /usr/lib/swift "
+          if [ -d "$kit" ]; then codesign --force --sign - "$kit"; fi
+          for part in Payload/Anora.app/PlugIns/AnoraWidgets.appex Payload/Anora.app; do
+            codesign --force --sign - --entitlements ios/Anora/Anora.entitlements "$part"
+          done
+          zip -qry Anora-iOS-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with: { name: ipa, path: Anora-iOS-unsigned.ipa, if-no-files-found: error }
+
+      - run: cargo build --release -p mobile --target aarch64-apple-ios-sim
+      - name: Walk through the app
+        # Filmed, since animations don't show in screenshots.
+        run: |
+          phone=$(xcrun simctl list devices available | awk '/^-- /{on=/iOS 27.2/} on && /iPhone 18 Pro \(/' | grep -oE '[0-9A-F-]{36}' | head -1)
+          echo "PHONE=$phone" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl io "$phone" recordVideo --codec=h264 --force walk.mp4 &
+          film=$!
+          python3 .github/navidrome.py 2>/dev/null &
+          server=$!
+          passed=0
+          xcodebuild test -project ios/Anora.xcodeproj -scheme Anora \
+            -destination "platform=iOS Simulator,id=$phone" -resultBundlePath result.xcresult -quiet || passed=$?
+          kill -INT $film; wait $film || true
+          kill $server
+          exit $passed
+      - if: always()
+        continue-on-error: true
+        run: avconvert --source walk.mp4 --output film.mp4 --preset PresetHighestQuality
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: film, path: film.mp4 }
+      # The test run only names what failed, not why.
+      - if: failure()
+        run: xcrun xcresulttool get test-results summary --path result.xcresult
+      - if: always()
+        run: xcrun xcresulttool export attachments --path result.xcresult --output-path screenshots
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: screenshots, path: screenshots }
+      - name: Sound output in the simulator
+        run: |
+          xcrun simctl bootstatus "$PHONE" -b
+          cargo test --release -p mobile --lib --target aarch64-apple-ios-sim -- --ignored sound_output_runs
+        env: { CARGO_TARGET_AARCH64_APPLE_IOS_SIM_RUNNER: xcrun simctl spawn booted }

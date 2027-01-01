@@ -20,13 +20,21 @@ pub enum Media {
     Segments { urls: Vec<String>, durations: Vec<f64> },
 }
 
+static AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
+
 /// Shared keep-alive HTTP client so opening a track or advancing a window
 /// reuses existing TCP/TLS connections instead of handshaking every time.
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+fn agent() -> ureq::Agent {
+    let mut slot = AGENT.lock();
+    slot.get_or_insert_with(|| {
         ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(20)).build()
     })
+    .clone()
+}
+
+/// Drops pooled connections after the phone moves between Wi-Fi and mobile data.
+pub fn network_changed() {
+    *AGENT.lock() = None;
 }
 
 /// Worded without the URL: a stream address is long and only means
@@ -272,7 +280,7 @@ fn parse_fmp4_index(buf: &[u8]) -> Option<FragIndex> {
 /// Seeks instead reopen directly at the target `sidx` fragment offset with the
 /// cached init bytes spliced in front.
 pub struct HttpSource {
-    agent: &'static ureq::Agent,
+    agent: ureq::Agent,
     url: String,
     len: u64,
     pos: u64,
@@ -589,7 +597,7 @@ impl MediaSource for HttpSource {
 /// Segments read one after another as one stream. Not byte-seekable; the
 /// decoder seeks by reopening from the segment that holds the time.
 pub struct SegmentSource {
-    agent: &'static ureq::Agent,
+    agent: ureq::Agent,
     urls: Vec<String>,
     next: usize,
     current: Option<Box<dyn Read + Send + Sync>>,

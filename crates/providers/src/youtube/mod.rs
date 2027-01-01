@@ -456,6 +456,12 @@ impl YouTube {
         Ok(parse::radio(&resp))
     }
 
+    /// One song's metadata from `next`.
+    pub fn track(&self, video_id: &str) -> Result<Option<Track>> {
+        let next = self.call("next", json!({ "videoId": video_id, "isAudioOnly": true }))?;
+        Ok(parse::radio(&next).into_iter().find(|t| t.video_id == video_id))
+    }
+
     /// YouTube Music's kind for `video_id`: `MUSIC_VIDEO_TYPE_ATV` for a song,
     /// `_OMV` for an official music video, `_UGC` for an upload.
     pub fn music_video_type(&self, video_id: &str) -> Result<Option<String>> {

@@ -1,6 +1,6 @@
 //! One shared HTTP agent: connection reuse, sane timeouts, a desktop UA.
 
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -9,15 +9,23 @@ use serde_json::Value;
 pub const CHROME_UA: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
 
-pub fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
+static AGENT: Mutex<Option<ureq::Agent>> = Mutex::new(None);
+
+pub fn agent() -> ureq::Agent {
+    let mut slot = AGENT.lock().unwrap();
+    slot.get_or_insert_with(|| {
         ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(10))
             .timeout_read(Duration::from_secs(30))
             .user_agent(CHROME_UA)
             .build()
     })
+    .clone()
+}
+
+/// Drops pooled connections after the phone moves between Wi-Fi and mobile data.
+pub fn network_changed() {
+    *AGENT.lock().unwrap() = None;
 }
 
 /// Turns a ureq error into one that says what the server answered.

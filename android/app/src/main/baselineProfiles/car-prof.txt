@@ -1,0 +1,22 @@
+# Android Auto's start-up path. Profiles recorded from the phone UI (#2053) can't reach it:
+# only a trusted controller such as Android Auto may bind the library session, so the generator
+# can't record it. Without these rules the car path is only precompiled while a blanket
+# wildcard profile is in place.
+HSPLcom/anora/music/playback/PlaybackService$MediaLibraryCallback;->**(**)**
+HSPLcom/anora/music/playback/PlaybackService$MediaLibraryCallback$*;->**(**)**
+HSPLcom/anora/music/playback/CarArtwork;->**(**)**
+HSPLcom/anora/music/playback/CarArtworkProvider;->**(**)**
+HSPLcom/anora/music/playback/ShortLivedCache;->**(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*forCar*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*withInlineCovers*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*createFolderItem*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*createGridPlaylistItem*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*createInfoItem*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*loadFailedItem*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*autoBrowseItems*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*browsePage*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*fetchBrowsePage*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*browseItemToGridItem*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*buildContentStyleBundle*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*playableStyleFor*(**)**
+HSPLcom/anora/music/playback/PlaybackService;->*paginate*(**)**

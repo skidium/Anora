@@ -1,0 +1,77 @@
+# The Xcode project is generated from this file: `xcodegen` in this folder.
+# Build the Rust library first (see .github/workflows/ios.yml).
+name: Anora
+options:
+  bundleIdPrefix: app.anora
+  deploymentTarget: { iOS: "26.0" }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "1.13.3"
+    CURRENT_PROJECT_VERSION: "1"
+    ARCHS: arm64
+targets:
+  Anora:
+    type: application
+    platform: iOS
+    sources: [Anora, Shared]
+    dependencies:
+      - target: AnoraWidgets
+      # Discord's Social SDK, put there by .github/discord-kit.sh.
+      - { framework: DiscordKit/discord_partner_sdk.xcframework, embed: true }
+    # The folder the app and its widgets share.
+    entitlements: &shared
+      path: Anora/Anora.entitlements
+      properties: { com.apple.security.application-groups: [group.app.anora.ios] }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.anora.ios
+        SWIFT_OBJC_BRIDGING_HEADER: Anora/Bridge.h
+        CLANG_CXX_LANGUAGE_STANDARD: c++20
+        CLANG_ENABLE_OBJC_ARC: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # Discord's kit looks for one of Apple's Swift files through the app. Only on a real
+        # iPhone: without the first folder the app closes as it opens, though the simulator is fine.
+        LD_RUNPATH_SEARCH_PATHS: /usr/lib/swift @executable_path/Frameworks
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": $(SRCROOT)/../target/aarch64-apple-ios/release
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": $(SRCROOT)/../target/aarch64-apple-ios-sim/release
+        OTHER_LDFLAGS: -lanora_mobile -liconv -framework AudioToolbox -framework CoreAudio -framework Security
+    info:
+      path: Anora/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        CFBundleURLTypes: [{ CFBundleURLName: discord, CFBundleURLSchemes: [discord-1587182678476726466] }]
+        LSApplicationQueriesSchemes: [discord]
+        UIBackgroundModes: [audio]
+        NSLocalNetworkUsageDescription: To play and control the music on your computer, on the same Wi-Fi.
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+  AnoraWidgets:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    entitlements: *shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.anora.ios.widgets
+    info:
+      path: Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Anora
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+  AnoraUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies: [{ target: Anora }]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Anora:
+    build: { targets: { Anora: all, AnoraUITests: [test] } }
+    test: { targets: [AnoraUITests] }
