@@ -71,6 +71,13 @@ static id queue_command(void) {
     return [center respondsToSelector:sel] ? ((id(*)(id, SEL))objc_msgSend)(center, sel) : nil;
 }
 
+/// A cover is a web address or a file: a plain path, or `file://` and the
+/// path as it is, not escaped (as `art.rs` reads it).
+static NSURL *cover_url(NSString *address) {
+    if ([address hasPrefix:@"file://"]) address = [address substringFromIndex:7];
+    return [address hasPrefix:@"/"] ? [NSURL fileURLWithPath:address] : [NSURL URLWithString:address];
+}
+
 @implementation AnoraNowPlaying
 
 - (instancetype)init {
@@ -132,8 +139,7 @@ static id queue_command(void) {
     if (!address.length) return done(nil);
     NSImage *known = [self.covers objectForKey:address];
     if (known) return done(known);
-    BOOL web = [address hasPrefix:@"http://"] || [address hasPrefix:@"https://"];
-    NSURL *url = web ? [NSURL URLWithString:address] : [NSURL fileURLWithPath:address];
+    NSURL *url = cover_url(address);
     if (!url) return done(nil);
     [[self.session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
         NSImage *image = data.length ? [[NSImage alloc] initWithData:data] : nil;
