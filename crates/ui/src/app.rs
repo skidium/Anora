@@ -1133,7 +1133,7 @@ impl Anora {
         cx.spawn(async move |this, cx| {
             let job = {
                 let progress = progress.clone();
-                cx.background_executor().spawn(async move { crate::updater::download(&release, &progress) })
+                cx.background_executor().spawn(async move { crate::updater::download(&release, &progress).and_then(|file| crate::updater::prepare(&release, file)) })
             };
             let mut job = std::pin::pin!(job);
             let result = loop {

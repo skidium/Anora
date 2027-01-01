@@ -915,23 +915,47 @@ impl Anora {
                 MediaCommand::Next => self.press_next(cx),
                 MediaCommand::Previous => self.press_previous(cx),
                 MediaCommand::Play | MediaCommand::Pause => {}
+                MediaCommand::Seek(to) => self.press_seek(to, cx),
+                MediaCommand::PlayItem(id) => {
+                    // The phone's own queue isn't shown there.
+                    if self.phone_shown().is_none() && let Some(i) = self.player.queue.iter().position(|e| e.entry_id == id) {
+                        self.jump_to(i, cx);
+                    }
+                }
             }
             cx.notify();
         }
         let phone = self.phone_shown().and_then(|p| Some((state::NowPlaying::from_track(p.track.as_ref()?), p.is_playing())));
-        let here = self.player.now_playing.clone().filter(|_| self.player.current().is_some()).map(|np| (np, self.is_playing()));
+        let on_phone = phone.is_some();
+        let entry = self.player.current().map(|e| e.entry_id.clone());
+        let here = self.player.now_playing.clone().filter(|_| entry.is_some()).map(|np| (np, self.is_playing()));
+        // Not while the seek line is dragged: `duration` and the engine's
+        // position are the song's, `position` the hand's.
+        let (position, duration) = self.phone_shown().map_or_else(|| (self.player.position_sec, self.duration()), |p| (p.position(), p.duration()));
         let info = match phone.or(here) {
             Some((np, playing)) => crate::media_controls::MediaInfo {
+                id: entry.filter(|_| !on_phone).unwrap_or(np.video_id),
                 title: np.title,
                 artist: np.artist,
                 album: np.album,
                 cover: np.artwork_url,
                 playing,
                 has_track: true,
+                duration_sec: duration.round() as u32,
             },
             None => Default::default(),
         };
-        self.media_controls.update(info);
+        #[cfg(target_os = "macos")]
+        {
+            let speed = if on_phone { 1.0 } else { self.settings.playback.speed as f64 };
+            let upcoming = if on_phone { &[] } else { self.player.upcoming() };
+            self.media_controls.update_playhead(&info, crate::media_controls::Playhead { position_sec: position, speed }, upcoming);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = position;
+            self.media_controls.update(info);
+        }
     }
 
     pub fn play_pause(&mut self, cx: &mut Context<Self>) {

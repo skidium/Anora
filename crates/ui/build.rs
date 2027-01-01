@@ -40,6 +40,16 @@ fn main() {
         println!("cargo::rustc-link-lib=framework=Foundation");
     }
 
+    // Now Playing: Control Center, media keys, seeking and the upcoming songs.
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo::rerun-if-changed=src/now_playing_macos.m");
+        cc::Build::new().file("src/now_playing_macos.m").flag("-fobjc-arc").flag("-Wno-unused-parameter").compile("anora_now_playing_macos");
+        println!("cargo::rustc-link-lib=framework=AppKit");
+        println!("cargo::rustc-link-lib=framework=MediaPlayer");
+        println!("cargo::rustc-link-lib=framework=QuartzCore");
+    }
+
     // The exe's icon (resource 1, which the window and taskbar also use) and version info.
     #[cfg(windows)]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
