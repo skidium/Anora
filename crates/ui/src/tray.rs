@@ -45,13 +45,78 @@ impl WindowRef {
 
 }
 
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Audio files passed on the command line (either at launch or forwarded from
+/// a second instance via `WM_COPYDATA`).
+static PENDING_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Queues audio file paths to be opened and played by the main window.
+pub fn queue_files(files: Vec<PathBuf>) {
+    if files.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = PENDING_FILES.lock() {
+        q.extend(files);
+    }
+}
+
+/// Drains audio file paths queued to open, oldest first.
+pub fn take_pending_files() -> Vec<PathBuf> {
+    PENDING_FILES.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+}
+
+/// Collects valid audio file paths passed on the command line.
+fn cli_audio_files() -> Vec<PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| crate::default_player::is_audio_file(p))
+        .collect()
+}
+
+/// `COPYDATASTRUCT::dwData` tag for forwarding file paths to a running Anora.
+#[cfg(windows)]
+pub const COPYDATA_OPEN_FILES: usize = 0x414E_4F52;
+
+/// Decodes a `WM_COPYDATA` message sent by a second instance.
+#[cfg(windows)]
+pub fn handle_copydata(lparam: isize) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    let cds = unsafe { &*(lparam as *const win::CopyDataStruct) };
+    if cds.dw_data != COPYDATA_OPEN_FILES || cds.lp_data.is_null() || cds.cb_data == 0 {
+        return false;
+    }
+    let len = cds.cb_data as usize / 2;
+    let slice = unsafe { std::slice::from_raw_parts(cds.lp_data.cast::<u16>(), len) };
+    let text = String::from_utf16_lossy(slice);
+    let files: Vec<PathBuf> = text
+        .split('\n')
+        .map(|s| s.trim_matches('\0').trim())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| crate::default_player::is_audio_file(p))
+        .collect();
+    if files.is_empty() {
+        return false;
+    }
+    queue_files(files);
+    true
+}
+
 /// One Anora at a time: a second launch shows the running one's window (it
-/// may be hidden in the tray) and returns false so the newcomer exits.
+/// may be hidden in the tray), forwards any audio file arguments to it, and
+/// returns false so the newcomer exits.
 /// ANORA_MULTI_INSTANCE=1 skips this (test copies beside a running Anora).
 pub fn claim_single_instance() -> bool {
+    let files = cli_audio_files();
     #[cfg(windows)]
     {
         if std::env::var_os("ANORA_MULTI_INSTANCE").is_some() {
+            queue_files(files);
             return true;
         }
         let name: Vec<u16> = "Local\\app.anora.desktop.single-instance".encode_utf16().chain([0]).collect();
@@ -59,11 +124,33 @@ pub fn claim_single_instance() -> bool {
         if mutex != 0 && unsafe { win::GetLastError() } == win::ERROR_ALREADY_EXISTS {
             let title: Vec<u16> = "Anora".encode_utf16().chain([0]).collect();
             let hwnd = unsafe { win::FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd != 0 && !files.is_empty() {
+                let joined = files.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("\n");
+                let wide: Vec<u16> = joined.encode_utf16().collect();
+                let cds = win::CopyDataStruct {
+                    dw_data: COPYDATA_OPEN_FILES,
+                    cb_data: (wide.len() * 2) as u32,
+                    lp_data: wide.as_ptr().cast(),
+                };
+                let mut _result = 0usize;
+                unsafe {
+                    win::SendMessageTimeoutW(
+                        hwnd,
+                        win::WM_COPYDATA,
+                        0,
+                        (&cds as *const win::CopyDataStruct) as isize,
+                        win::SMTO_ABORTIFHUNG,
+                        2000,
+                        &mut _result,
+                    );
+                }
+            }
             WindowRef(hwnd).show();
             return false;
         }
         // The handle stays open for the process's life.
     }
+    queue_files(files);
     true
 }
 
@@ -72,12 +159,23 @@ mod win {
     pub const SW_HIDE: i32 = 0;
     pub const SW_SHOW: i32 = 5;
     pub const SW_RESTORE: i32 = 9;
+    pub const WM_COPYDATA: u32 = 0x004A;
+    pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+    #[repr(C)]
+    pub struct CopyDataStruct {
+        pub dw_data: usize,
+        pub cb_data: u32,
+        pub lp_data: *const core::ffi::c_void,
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         pub fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         pub fn SetForegroundWindow(hwnd: isize) -> i32;
         pub fn IsIconic(hwnd: isize) -> i32;
         pub fn FindWindowW(class: *const u16, title: *const u16) -> isize;
+        pub fn SendMessageTimeoutW(hwnd: isize, msg: u32, wp: usize, lp: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
     }
     pub const ERROR_ALREADY_EXISTS: u32 = 183;
     #[link(name = "kernel32")]

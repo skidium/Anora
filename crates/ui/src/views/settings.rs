@@ -1176,6 +1176,16 @@ impl Anora {
                 "Anora opens hidden in the notification area. Needs Minimize to tray on close.",
                 switch("start-minimized", d.start_minimized, self, |a, on, cx| a.update_settings(cx, |s| s.desktop.start_minimized = on), cx),
             ));
+            window_rows.push(row(
+                self,
+                "Default music player",
+                "Register Anora as a music player so you can pick it in Windows Settings and open audio files with it.",
+                pill_button("default-player", Some("external-link"), "Windows Settings", false, self, |a, _, _| {
+                    if !crate::default_player::open_windows_settings() {
+                        a.toast("Couldn't open Windows Default Apps settings");
+                    }
+                }, cx).into_any_element(),
+            ));
         }
         let window_group = (!window_rows.is_empty()).then(|| group(self, "Window", window_rows));
         let auto_update = !d.manual_updates;

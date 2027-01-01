@@ -4,7 +4,7 @@
 ; Output: target\installer\Anora-Setup-<version>.exe
 
 #define AppName "Anora"
-#define AppVersion "1.13.1"
+#define AppVersion "1.13.2"
 #define AppExe "anora.exe"
 #define AppGuid "{6F3C2B8E-4D1A-4E7B-9C55-5A0E2D9B7F31}"
 #define Root ".."
@@ -69,6 +69,56 @@ Type: files; Name: "{autodesktop}\Sonora.lnk"
 [Registry]
 ; "Start with Windows" (set from Anora's settings) goes with the app.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Anora"; Flags: uninsdeletevalue dontcreatekey
+
+; Default music player registration (Settings -> Apps -> Default apps & Open With).
+; Uses HKA so per-user installs write to HKCU (no admin prompt) and /ALLUSERS writes to HKLM.
+Root: HKA; Subkey: "Software\Classes\Anora.Audio"; ValueType: string; ValueData: "Anora Audio File"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Anora.Audio\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExe}"",0"
+Root: HKA; Subkey: "Software\Classes\Anora.Audio\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\DefaultIcon"; ValueType: string; ValueData: """{app}\{#AppExe}"",0"
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+
+Root: HKA; Subkey: "Software\Anora\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#AppName}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Anora\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Anora music player"
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Anora"; ValueData: "Software\Anora\Capabilities"; Flags: uninsdeletevalue
+
+Root: HKA; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.flac\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.m4a\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.aac\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.ogg\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.oga\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.opus\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.wav\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.aiff\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.aif\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.alac\OpenWithProgids"; ValueType: string; ValueName: "Anora.Audio"; ValueData: ""; Flags: uninsdeletevalue
+
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".mp3"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".flac"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".m4a"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".aac"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".ogg"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".oga"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".opus"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".wav"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".aiff"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".aif"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\SupportedTypes"; ValueType: string; ValueName: ".alac"; ValueData: ""
+
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mp3"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".flac"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".m4a"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".aac"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ogg"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".oga"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".opus"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".wav"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".aiff"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".aif"; ValueData: "Anora.Audio"
+Root: HKA; Subkey: "Software\Anora\Capabilities\FileAssociations"; ValueType: string; ValueName: ".alac"; ValueData: "Anora.Audio"
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

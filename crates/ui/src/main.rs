@@ -18,6 +18,7 @@ mod showcase;
 mod theme;
 mod autoscroll;
 mod autostart;
+mod default_player;
 mod edits;
 #[cfg(windows)]
 mod installer;

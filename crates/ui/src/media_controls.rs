@@ -8,6 +8,18 @@
 //! (`take_commands`); the tick also hands over what's playing (`update`).
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Where a media command came from (for cross-source deduplication on Windows,
+/// where both SMTC and global hotkeys may fire for the same physical key).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+enum MediaSource {
+    Smtc,
+    HotKey,
+    Taskbar,
+    Mac,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -23,17 +35,52 @@ pub enum MediaCommand {
     PlayItem(String),
 }
 
-static PENDING: Mutex<Vec<MediaCommand>> = Mutex::new(Vec::new());
+const DEDUP_WINDOW: Duration = Duration::from_millis(200);
 
+fn same_action(a: &MediaCommand, b: &MediaCommand) -> bool {
+    use MediaCommand::*;
+    matches!(
+        (a, b),
+        (Next, Next)
+            | (Previous, Previous)
+            | (Play | Pause | PlayPause, Play | Pause | PlayPause)
+    )
+}
+
+#[derive(Default)]
+struct CommandQueue {
+    items: Vec<MediaCommand>,
+    last: Option<(MediaSource, MediaCommand, Instant)>,
+}
+
+impl CommandQueue {
+    fn push_from(&mut self, source: MediaSource, command: MediaCommand, now: Instant) {
+        if let Some((prev_src, prev_cmd, prev_at)) = &self.last {
+            if *prev_src != source && now.duration_since(*prev_at) < DEDUP_WINDOW && same_action(prev_cmd, &command) {
+                return;
+            }
+        }
+        self.last = Some((source, command.clone(), now));
+        self.items.push(command);
+    }
+}
+
+static PENDING: Mutex<CommandQueue> = Mutex::new(CommandQueue { items: Vec::new(), last: None });
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn push(command: MediaCommand) {
+    push_from(MediaSource::Mac, command);
+}
+
+fn push_from(source: MediaSource, command: MediaCommand) {
     if let Ok(mut q) = PENDING.lock() {
-        q.push(command);
+        q.push_from(source, command, Instant::now());
     }
 }
 
 /// The presses since the last call, oldest first.
 pub fn take_commands() -> Vec<MediaCommand> {
-    PENDING.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default()
+    PENDING.lock().map(|mut q| std::mem::take(&mut q.items)).unwrap_or_default()
 }
 
 /// What the controls show.
@@ -256,10 +303,41 @@ mod mac_tests {
     }
 }
 
+#[cfg(test)]
+mod dedup_tests {
+    use super::*;
+
+    #[test]
+    fn suppresses_duplicate_from_different_source() {
+        let mut q = CommandQueue::default();
+        let t0 = Instant::now();
+        q.push_from(MediaSource::HotKey, MediaCommand::Next, t0);
+        q.push_from(MediaSource::Smtc, MediaCommand::Next, t0 + Duration::from_millis(40));
+        assert_eq!(q.items, vec![MediaCommand::Next]);
+
+        // PlayPause and Play/Pause share a group across sources.
+        q.push_from(MediaSource::HotKey, MediaCommand::PlayPause, t0 + Duration::from_millis(500));
+        q.push_from(MediaSource::Smtc, MediaCommand::Pause, t0 + Duration::from_millis(550));
+        assert_eq!(q.items.len(), 2);
+    }
+
+    #[test]
+    fn allows_rapid_taps_from_same_source_and_after_window() {
+        let mut q = CommandQueue::default();
+        let t0 = Instant::now();
+        q.push_from(MediaSource::HotKey, MediaCommand::Next, t0);
+        q.push_from(MediaSource::HotKey, MediaCommand::Next, t0 + Duration::from_millis(30));
+        assert_eq!(q.items.len(), 2);
+
+        q.push_from(MediaSource::Smtc, MediaCommand::Next, t0 + Duration::from_millis(300));
+        assert_eq!(q.items.len(), 3);
+    }
+}
+
 #[cfg(windows)]
 mod win {
-    use super::{MediaCommand, MediaInfo, push};
-    use std::cell::RefCell;
+    use super::{MediaCommand, MediaInfo, MediaSource, push_from};
+    use std::cell::{Cell, RefCell};
     use std::sync::mpsc;
     use windows::Foundation::{TypedEventHandler, Uri};
     use windows::Media::{
@@ -281,6 +359,33 @@ mod win {
     const ID_PREVIOUS: u32 = 1;
     const ID_PLAY_PAUSE: u32 = 2;
     const ID_NEXT: u32 = 3;
+
+    const WM_HOTKEY: u32 = 0x0312;
+    const WM_COPYDATA: u32 = 0x004A;
+    const MOD_NOREPEAT: u32 = 0x4000;
+
+    const VK_MEDIA_NEXT_TRACK: u32 = 0xB0;
+    const VK_MEDIA_PREV_TRACK: u32 = 0xB1;
+    const VK_MEDIA_STOP: u32 = 0xB2;
+    const VK_MEDIA_PLAY_PAUSE: u32 = 0xB3;
+
+    const HK_NEXT: i32 = 0x4101;
+    const HK_PREV: i32 = 0x4102;
+    const HK_PLAY_PAUSE: i32 = 0x4103;
+    const HK_STOP: i32 = 0x4104;
+
+    const HOTKEYS: [(i32, u32, &str); 4] = [
+        (HK_NEXT, VK_MEDIA_NEXT_TRACK, "next"),
+        (HK_PREV, VK_MEDIA_PREV_TRACK, "previous"),
+        (HK_PLAY_PAUSE, VK_MEDIA_PLAY_PAUSE, "play/pause"),
+        (HK_STOP, VK_MEDIA_STOP, "stop"),
+    ];
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn RegisterHotKey(hwnd: HWND, id: i32, fs_modifiers: u32, vk: u32) -> i32;
+        fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
+    }
 
     #[derive(Clone, Copy, PartialEq)]
     enum Glyph {
@@ -307,6 +412,13 @@ mod win {
     pub struct Controls {
         hwnd: HWND,
         smtc: Option<mpsc::Sender<MediaInfo>>,
+        hotkeys_active: Cell<bool>,
+    }
+
+    impl Drop for Controls {
+        fn drop(&mut self) {
+            self.set_hotkeys(false);
+        }
     }
 
     impl Controls {
@@ -333,10 +445,41 @@ mod win {
                     None
                 }
             };
-            Some(Self { hwnd, smtc })
+            Some(Self { hwnd, smtc, hotkeys_active: Cell::new(false) })
+        }
+
+        /// Registers global media key hotkeys while a track is loaded so
+        /// previous/next/play-pause keep working even inside fullscreen games
+        /// where Windows stops routing SMTC events. Unregisters them when
+        /// idle so other apps still receive media keys.
+        fn set_hotkeys(&self, enable: bool) {
+            if self.hotkeys_active.get() == enable {
+                return;
+            }
+            self.hotkeys_active.set(enable);
+            if enable {
+                let mut registered = 0;
+                for (id, vk, name) in HOTKEYS {
+                    if unsafe { RegisterHotKey(self.hwnd, id, MOD_NOREPEAT, vk) } != 0 {
+                        registered += 1;
+                    } else {
+                        log::debug!("media hotkey '{name}' already registered by another app");
+                    }
+                }
+                if registered > 0 {
+                    log::info!("registered {registered}/{} global media key hotkeys", HOTKEYS.len());
+                }
+            } else {
+                for (id, _, _) in HOTKEYS {
+                    unsafe {
+                        let _ = UnregisterHotKey(self.hwnd, id);
+                    }
+                }
+            }
         }
 
         pub fn update(&self, last: Option<&MediaInfo>, info: &MediaInfo) {
+            self.set_hotkeys(info.has_track);
             if let Some(tx) = &self.smtc {
                 let _ = tx.send(info.clone());
             }
@@ -360,19 +503,20 @@ mod win {
         smtc.SetIsEnabled(true)?;
         smtc.SetIsPlayEnabled(true)?;
         smtc.SetIsPauseEnabled(true)?;
+        smtc.SetIsStopEnabled(true)?;
         smtc.SetIsNextEnabled(true)?;
         smtc.SetIsPreviousEnabled(true)?;
         smtc.ButtonPressed(&TypedEventHandler::<SystemMediaTransportControls, SystemMediaTransportControlsButtonPressedEventArgs>::new(|_, args| {
             if let Some(args) = args.as_ref() {
                 let command = match args.Button()? {
                     SystemMediaTransportControlsButton::Play => Some(MediaCommand::Play),
-                    SystemMediaTransportControlsButton::Pause => Some(MediaCommand::Pause),
+                    SystemMediaTransportControlsButton::Pause | SystemMediaTransportControlsButton::Stop => Some(MediaCommand::Pause),
                     SystemMediaTransportControlsButton::Next => Some(MediaCommand::Next),
                     SystemMediaTransportControlsButton::Previous => Some(MediaCommand::Previous),
                     _ => None,
                 };
                 if let Some(c) = command {
-                    push(c);
+                    push_from(MediaSource::Smtc, c);
                 }
             }
             Ok(())
@@ -459,11 +603,22 @@ mod win {
                 }
             });
             unsafe { add_buttons(hwnd) };
+        } else if msg == WM_HOTKEY {
+            match wp.0 as i32 {
+                HK_PREV => push_from(MediaSource::HotKey, MediaCommand::Previous),
+                HK_PLAY_PAUSE => push_from(MediaSource::HotKey, MediaCommand::PlayPause),
+                HK_NEXT => push_from(MediaSource::HotKey, MediaCommand::Next),
+                HK_STOP => push_from(MediaSource::HotKey, MediaCommand::Pause),
+                _ => return unsafe { DefSubclassProc(hwnd, msg, wp, lp) },
+            }
+            return LRESULT(0);
+        } else if msg == WM_COPYDATA && crate::tray::handle_copydata(lp.0) {
+            return LRESULT(1);
         } else if msg == WM_COMMAND && ((wp.0 >> 16) & 0xffff) as u32 == THBN_CLICKED {
             match (wp.0 & 0xffff) as u32 {
-                ID_PREVIOUS => push(MediaCommand::Previous),
-                ID_PLAY_PAUSE => push(MediaCommand::PlayPause),
-                ID_NEXT => push(MediaCommand::Next),
+                ID_PREVIOUS => push_from(MediaSource::Taskbar, MediaCommand::Previous),
+                ID_PLAY_PAUSE => push_from(MediaSource::Taskbar, MediaCommand::PlayPause),
+                ID_NEXT => push_from(MediaSource::Taskbar, MediaCommand::Next),
                 _ => {}
             }
             return LRESULT(0);

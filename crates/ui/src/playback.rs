@@ -902,9 +902,49 @@ impl Anora {
         matches!(self.player.status, PlayerStatus::Playing | PlayerStatus::Buffering | PlayerStatus::Loading)
     }
 
+    /// Opens and plays audio files passed on the command line (or forwarded
+    /// from Explorer / another app to the running window).
+    fn open_external_files(&mut self, paths: Vec<std::path::PathBuf>, cx: &mut Context<Self>) {
+        let covers = storage::covers_dir();
+        let mut tracks = Vec::with_capacity(paths.len());
+        for path in paths {
+            let track = if let Some(scanned) = providers::local::read_file(&path, &covers) {
+                library::local_row(scanned).to_track()
+            } else {
+                let title = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Unknown").to_string();
+                let path_str = path.to_string_lossy().into_owned();
+                Track {
+                    video_id: format!("local:{path_str}"),
+                    title,
+                    artists: vec![model::ArtistRef { name: "Unknown Artist".into(), id: None }],
+                    album: None,
+                    duration_sec: None,
+                    explicit: false,
+                    thumbnail: None,
+                    index: None,
+                    plays: None,
+                    unavailable: None,
+                    local_path: Some(path_str),
+                    video: Some(false),
+                }
+            };
+            tracks.push(track);
+        }
+        if !tracks.is_empty() {
+            let title = if tracks.len() == 1 { tracks[0].title.clone() } else { "Opened Files".into() };
+            let source = state::queue::QueueSource { title, kind: state::queue::SourceType::Local, id: None };
+            self.play_list(&tracks, 0, source, cx);
+            cx.notify();
+        }
+    }
+
     /// Presses of the media keys and the taskbar buttons, and what those
-    /// controls show.
+    /// controls show. Also plays audio files opened from Explorer / other apps.
     fn poll_media_controls(&mut self, cx: &mut Context<Self>) {
+        let opened = crate::tray::take_pending_files();
+        if !opened.is_empty() {
+            self.open_external_files(opened, cx);
+        }
         use crate::media_controls::MediaCommand;
         for command in crate::media_controls::take_commands() {
             let playing = self.phone_shown().map_or_else(|| self.is_playing(), |p| p.is_playing());
