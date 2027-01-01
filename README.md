@@ -101,7 +101,7 @@ Anora is a native music player that does what only a desktop app can: its own au
 - **Last.fm and ListenBrainz scrobbling**: pauses count, skips after the threshold still count. The mask beside the settings cog starts a private session that sends nothing.
 - **Edit a song's info**: fix the title, artist or album of what's playing (player's … menu → Edit Song Info). Anora shows and scrobbles your version every time it plays; Settings › Edited Songs lists them to change or revert.
 - **Discord presence** through the local Discord app. Anora never asks for your Discord token.
-- **Updates itself** on Windows when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
+- **Updates itself** on Windows and macOS when it starts, and tells you while it's open; turn it off in Settings › Desktop to choose when.
 - **Sign in with your name and password**: YouTube Music and Spotify open their own sign-in pages. Nothing to install, and Anora never sees your password.
 - **Collapsible sidebar**: slide it down to a strip of icons, or back.
 - **Custom title bar**, light and dark themes, keyboard shortcuts for everything.
@@ -134,7 +134,7 @@ On Ubuntu, Debian, Mint or Pop!_OS, download `anora_<version>_amd64.deb` and ope
 
 On any other distribution, download `Anora-<version>-x86_64.AppImage`, make it executable (`chmod +x Anora-*.AppImage`) and run it. It needs glibc 2.35 or later, ALSA and xkbcommon, which desktop installs already have.
 
-On macOS and Linux, Anora doesn't update itself yet: download the new version from the releases page. The notification-area icon, Start with Windows and the system media controls are Windows only.
+On Linux, Anora doesn't update itself yet: download the new version from the releases page. The notification-area icon and Start with Windows are Windows only. The system media controls work on Windows and macOS; on macOS, Control Center and notch apps can also seek, and notch apps that show a queue get the upcoming songs.
 
 ### Sign in
 
